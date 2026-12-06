@@ -103,6 +103,34 @@ ComfyUI 默认地址为 `127.0.0.1:8188`，可在 `app.py` 顶部的路径常量
 
 如果不想在本机开 SSH，需要把 `app.py` 里的 `_ssh` / `scp` 调用改成直接访问 `http://127.0.0.1:8188`；当前版本没有内置这种本地直连模式。
 
+## 用户系统
+
+公开注册需要 HTTPS；HTTP 下不要开放注册。
+
+首次启动前设置管理员：
+
+```bash
+export ADMIN_EMAIL=admin@example.com
+export ADMIN_PASSWORD='change-me-please'
+```
+
+启动后：
+
+- 邮箱 + 密码注册；带有效邀请码直接激活，否则为 `pending`
+- 管理员在「管理后台」审批、封禁、充值积分、生成邀请码
+- 生成前预扣积分；系统执行失败自动返还，用户取消或内容违规不返还
+- 本系统不包含支付、订单或现金退款
+
+迁移旧任务和素材（先备份）：
+
+```bash
+export ADMIN_EMAIL=admin@example.com
+export ADMIN_PASSWORD='change-me-please'
+python scripts/migrate_user_data.py
+```
+
+普通用户只能看到自己的任务、结果、历史、收藏和私有素材；内置素材公开。
+
 ## 后端接入
 
 推理由 ComfyUI 完成，Flask 通过 SSH 管理后端。后端可以在另一台机器，也可以和 Flask 在同一台本机；区别只在 `BACKEND_HOST`。Flask 只负责任务队列、素材库、提示词和结果转发。

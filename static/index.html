@@ -9377,7 +9377,7 @@ $('#profile-save').addEventListener('click', () => {
     toast('个人资料已保存');
   } catch (e) { toast('保存失败：' + e.message); }
 });
-$('#profile-login').addEventListener('click', () => toast('登录 / 注册功能开发中'));
+$('#profile-login').addEventListener('click', () => showAuthGate());
 $('#profile-avatar-pick').addEventListener('click', () => $('#profile-avatar-file').click());
 $('#profile-avatar-file').addEventListener('change', () => {
   const file = $('#profile-avatar-file').files[0];

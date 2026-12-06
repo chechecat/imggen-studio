@@ -353,8 +353,9 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         token, csrf = store.create_session(user["id"], request.remote_addr or "",
                                            request.user_agent.string)
         resp = jsonify({"user": _public_user(user), "csrf": csrf})
+        secure = request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
         resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
-                        secure=request.is_secure, max_age=30 * 86400)
+                        secure=secure, max_age=30 * 86400)
         return resp
 
     @bp.post("/logout")

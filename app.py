@@ -2213,6 +2213,8 @@ def api_prompt_example_delete():
     name = str(data.get("name") or "")
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
         return jsonify({"error": "提示词名不合法"}), 400
+    if not _prompt_entry_editable(_read_prompt_meta().get(name, {})):
+        return jsonify({"error": "无权修改该提示词"}), 403
     (PROMPT_EXAMPLE_DIR / f"{Path(name).stem}.webp").unlink(missing_ok=True)
     return jsonify({"ok": True})
 
@@ -2848,7 +2850,12 @@ def api_studio_create():
         return jsonify({"error": "积分不足"}), 402
     job["credits_charged"] = cost
     job["credits_refunded"] = False
-    _enqueue_generation(job)
+    try:
+        _enqueue_generation(job)
+    except Exception:  # noqa: BLE001
+        USER_STORE.refund_credits(g.user["id"], cost, job_id)
+        job["credits_refunded"] = True
+        return jsonify({"error": "任务入队失败，积分已返还"}), 500
     return jsonify({"job_id": job_id, "total": len(items), "platform": platform,
                     "instance": instance_id, **_generation_position(job)})
 
@@ -2931,8 +2938,9 @@ def api_ref_costumes():
              if re.fullmatch(r"[a-f0-9]{24}\.webp", path.name) and path.is_file()
              and _ref_item_visible(metadata.get(path.stem, {}))]
     files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    visible_meta = {k: v for k, v in metadata.items() if _ref_item_visible(v)}
     return jsonify({"costumes": [{"name": path.name, "label": f"个人服装 · {path.stem[:6]}"} for path in files],
-                    "metadata": metadata, "outfits": _list_costume_outfits()})
+                    "metadata": visible_meta, "outfits": _list_costume_outfits()})
 
 
 def _ensure_costume_outfit_schema(db):
