@@ -880,6 +880,26 @@ body:has(.workbench-drawer[open]){overflow:hidden}
 @media(max-width:1180px){.pref-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:700px){.pref-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:480px){.pref-grid{grid-template-columns:1fr}}
+.account-box{display:flex;align-items:center;gap:8px;margin-top:auto;padding:8px;border-top:1px solid #e6e0f2;flex-wrap:wrap}
+.account-main{display:flex;flex-direction:column;min-width:0;flex:1}
+.account-main b{font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.account-main span{font-size:11px;color:var(--muted)}
+.auth-gate{position:fixed;inset:0;z-index:300;display:grid;place-items:center;background:#1b1526e8;backdrop-filter:blur(8px);padding:20px}
+.auth-gate[hidden]{display:none!important}
+.auth-card{width:min(380px,100%);display:flex;flex-direction:column;gap:12px;padding:24px;border-radius:18px;background:#fff;box-shadow:0 20px 60px #0005}
+.auth-card h2{margin:0}
+.auth-card label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)}
+.auth-card input{min-height:40px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;font:inherit}
+.auth-card .generate{margin:4px 0 0;min-height:42px}
+.auth-error{min-height:18px;margin:0;color:#b2405c;font-size:12px}
+.admin-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.admin-head h2{margin:0;font-size:16px}
+.admin-list{display:flex;flex-direction:column;gap:8px}
+.admin-row{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px;flex-wrap:wrap}
+.admin-row .grow{flex:1;min-width:160px}
+.admin-row b{font-size:13px}
+.admin-row span{font-size:11px;color:var(--muted);display:block}
+.admin-row .actions{display:flex;gap:6px;flex-wrap:wrap}
 .switch{display:inline-flex;align-items:center;gap:7px;border:0;background:none;cursor:pointer;padding:0;color:var(--muted);font:inherit}
 .switch i{width:42px;height:24px;border-radius:999px;background:#d8d2e6;position:relative;transition:background .15s}
 .switch i::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s}
@@ -1127,8 +1147,26 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       <button type="button" data-view="history" title="生成记录"><svg class="studio-icon" aria-hidden="true"><use href="#studio-clock"></use></svg><span class="sidebar-label">生成记录</span></button>
       <button type="button" data-view="favorites" title="我的收藏"><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg><span class="sidebar-label">我的收藏</span></button>
       <button type="button" data-view="settings" title="个人设置"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg><span class="sidebar-label">个人设置</span></button>
+      <button type="button" data-view="admin" id="admin-nav" title="管理后台" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span class="sidebar-label">管理后台</span></button>
+    </div>
+    <div class="account-box" id="account-box" hidden>
+      <div class="account-main"><b id="account-email"></b><span id="account-credits"></span></div>
+      <button type="button" class="mini" id="account-logout">退出</button>
     </div>
   </nav>
+  <div class="auth-gate" id="auth-gate" hidden>
+    <form class="auth-card" id="auth-form">
+      <h2 id="auth-title">登录</h2>
+      <p class="hint" id="auth-subtitle">登录后使用工作台</p>
+      <label>邮箱<input id="auth-email" type="email" autocomplete="username" required></label>
+      <label>密码<input id="auth-password" type="password" autocomplete="current-password" required minlength="8"></label>
+      <label id="auth-name-row" hidden>昵称<input id="auth-name" autocomplete="nickname"></label>
+      <label id="auth-invite-row" hidden>邀请码（可选）<input id="auth-invite" autocomplete="off"></label>
+      <p class="auth-error" id="auth-error" role="alert"></p>
+      <button type="submit" class="generate" id="auth-submit">登录</button>
+      <button type="button" class="mini" id="auth-switch">没有账号？注册</button>
+    </form>
+  </div>
   <main>
     <!-- 创作工作台 -->
     <section class="view" id="view-workbench">
@@ -1848,6 +1886,19 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
     </section>
 
     <!-- 个人设置 -->
+    <section class="view" id="view-admin" hidden>
+      <h1>管理后台</h1>
+      <p class="sub">用户审核、额度和管理</p>
+      <section class="card">
+        <div class="admin-head"><h2>邀请码</h2><button type="button" class="mini" id="admin-invite-create">生成邀请码</button></div>
+        <div id="admin-invites" class="admin-list"></div>
+      </section>
+      <section class="card" style="margin-top:16px">
+        <div class="admin-head"><h2>用户</h2><button type="button" class="mini" id="admin-users-refresh">刷新</button></div>
+        <div id="admin-users" class="admin-list"></div>
+      </section>
+    </section>
+
     <section class="view" id="view-settings" hidden>
       <div class="profile-hero">
         <span class="profile-hero-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg></span>
@@ -2386,9 +2437,14 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
 <script>
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
+let csrfToken = '';
 const api = async (path, opts) => {
+  if (csrfToken && opts && opts.method && !['GET', 'HEAD'].includes(String(opts.method).toUpperCase())) {
+    opts = { ...opts, headers: { ...(opts.headers || {}), 'X-CSRF-Token': csrfToken } };
+  }
   const r = await fetch(path, opts);
   const body = await r.json().catch(() => ({}));
+  if (r.status === 401) showAuthGate();
   if (!r.ok) throw new Error(body.error || body.detail || r.statusText);
   return body;
 };
@@ -3085,6 +3141,7 @@ function showView(name) {
   }
   if (name === 'favorites') renderFavorites();
   if (name === 'settings') loadSettings();
+  if (name === 'admin') loadAdmin();
 }
 $$('button[data-view]').forEach(b => b.addEventListener('click', () => {
   showView(b.dataset.view);
@@ -9320,7 +9377,7 @@ $('#profile-save').addEventListener('click', () => {
     toast('个人资料已保存');
   } catch (e) { toast('保存失败：' + e.message); }
 });
-$('#profile-login').addEventListener('click', () => toast('登录 / 注册功能开发中'));
+$('#profile-login').addEventListener('click', () => showAuthGate());
 $('#profile-avatar-pick').addEventListener('click', () => $('#profile-avatar-file').click());
 $('#profile-avatar-file').addEventListener('change', () => {
   const file = $('#profile-avatar-file').files[0];
@@ -9527,6 +9584,154 @@ async function checkEnv() {
 $('#set-env-check').addEventListener('click', checkEnv);
 $('#set-env-go').addEventListener('click', startEnv);
 
+
+/* ---------- 用户与管理员 ---------- */
+let currentUser = null;
+let authRegisterMode = false;
+
+function showAuthGate() {
+  const gate = $('#auth-gate');
+  if (gate) gate.hidden = false;
+}
+
+function hideAuthGate() {
+  const gate = $('#auth-gate');
+  if (gate) gate.hidden = true;
+}
+
+function renderAccount() {
+  const box = $('#account-box');
+  if (!box || !currentUser) return;
+  box.hidden = false;
+  $('#account-email').textContent = currentUser.email;
+  $('#account-credits').textContent =
+    currentUser.status === 'active' ? `积分 ${currentUser.credits}` :
+    currentUser.status === 'pending' ? '待管理员审核' : '已封禁';
+  const admin = currentUser.role === 'admin';
+  const adminNav = $('#admin-nav');
+  if (adminNav) adminNav.hidden = !admin;
+}
+
+async function refreshAuth() {
+  try {
+    const r = await fetch('api/auth/me', { cache: 'no-store' });
+    if (!r.ok) { currentUser = null; showAuthGate(); return false; }
+    const data = await r.json();
+    currentUser = data.user;
+    csrfToken = data.csrf || '';
+    hideAuthGate();
+    renderAccount();
+    return true;
+  } catch (e) {
+    showAuthGate();
+    return false;
+  }
+}
+
+$('#auth-switch').addEventListener('click', () => {
+  authRegisterMode = !authRegisterMode;
+  $('#auth-title').textContent = authRegisterMode ? '注册' : '登录';
+  $('#auth-subtitle').textContent = authRegisterMode ? '注册后需管理员审核或使用邀请码' : '登录后使用工作台';
+  $('#auth-submit').textContent = authRegisterMode ? '注册' : '登录';
+  $('#auth-name-row').hidden = $('#auth-invite-row').hidden = !authRegisterMode;
+  $('#auth-switch').textContent = authRegisterMode ? '已有账号？登录' : '没有账号？注册';
+  $('#auth-error').textContent = '';
+});
+
+$('#auth-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const mode = authRegisterMode ? 'register' : 'login';
+  const body = {
+    email: $('#auth-email').value.trim(),
+    password: $('#auth-password').value,
+    display_name: $('#auth-name').value.trim(),
+    invite_code: $('#auth-invite').value.trim(),
+  };
+  $('#auth-error').textContent = '';
+  try {
+    const r = await fetch('api/auth/' + mode, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || '操作失败');
+    window.location.reload();
+  } catch (e) {
+    $('#auth-error').textContent = e.message;
+  }
+});
+
+$('#account-logout').addEventListener('click', async () => {
+  await fetch('api/auth/logout', { method: 'POST' });
+  window.location.reload();
+});
+
+function adminRow(user) {
+  const row = document.createElement('div');
+  row.className = 'admin-row';
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits}</span></div>`;
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const add = (label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'mini'; b.textContent = label;
+    b.onclick = fn; actions.appendChild(b);
+  };
+  if (user.status !== 'active') add('通过', () => adminAction(user.id, 'approve'));
+  if (user.status !== 'blocked') add('封禁', () => adminAction(user.id, 'block'));
+  if (user.status === 'blocked') add('解封', () => adminAction(user.id, 'unblock'));
+  add('加积分', () => {
+    const value = prompt('增加多少积分？', '10');
+    if (value !== null) adminAction(user.id, 'credits', { delta: Number(value) || 0 });
+  });
+  add('重置密码', () => {
+    const value = prompt('输入新密码（至少 8 位）');
+    if (value) adminAction(user.id, 'reset-password', { password: value });
+  });
+  row.appendChild(actions);
+  return row;
+}
+
+async function adminAction(userId, action, body = {}) {
+  try {
+    await api(`api/admin/users/${userId}/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    await loadAdmin();
+  } catch (e) { toast(e.message, 'warn'); }
+}
+
+async function loadAdmin() {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  try {
+    const users = await api('api/admin/users');
+    const box = $('#admin-users');
+    box.replaceChildren(...users.users.map(adminRow));
+    const invites = await api('api/admin/invites');
+    const invBox = $('#admin-invites');
+    invBox.replaceChildren(...invites.invites.map(item => {
+      const row = document.createElement('div');
+      row.className = 'admin-row';
+      row.innerHTML = `<div class="grow"><b>${esc(item.code)}</b><span>剩余 ${item.uses_left} 次</span></div>`;
+      return row;
+    }));
+    if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无邀请码</p>';
+  } catch (e) { toast(e.message, 'warn'); }
+}
+
+$('#admin-users-refresh').addEventListener('click', loadAdmin);
+$('#admin-invite-create').addEventListener('click', async () => {
+  try {
+    await api('api/admin/invites', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uses_left: 1 }),
+    });
+    await loadAdmin();
+  } catch (e) { toast(e.message, 'warn'); }
+});
+
 /* ---------- 初始化 ---------- */
 setPlatform(state.platform);
 let initMode = 'compose';
@@ -9597,6 +9802,7 @@ loadSettings();
 applyAdultGate();
 restoreWorkbenchJobs();
 restoreDraftFiles();
+refreshAuth();
 </script>
 </body>
 </html>

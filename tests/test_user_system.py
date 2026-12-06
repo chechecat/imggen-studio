@@ -1,0 +1,94 @@
+import pytest
+from flask import Flask
+
+from user_system import (SESSION_COOKIE, UserStore, create_admin_blueprint,
+                         create_auth_blueprint, job_credit_cost,
+                         material_visible, can_access_job)
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = UserStore(tmp_path / "app.db")
+    s.init_db()
+    return s
+
+
+@pytest.fixture
+def client(store):
+    app = Flask(__name__)
+    app.secret_key = "test"
+    app.extensions["user_store"] = store
+    app.register_blueprint(create_auth_blueprint(store))
+    app.register_blueprint(create_admin_blueprint(store))
+    return app.test_client()
+
+
+def register(client, email="a@example.com", password="password123", **extra):
+    return client.post("/api/auth/register", json={
+        "email": email, "password": password, "display_name": "Alice", **extra,
+    })
+
+
+def test_register_pending_and_login(client, store):
+    r = register(client)
+    assert r.status_code == 201
+    assert r.get_json()["user"]["status"] == "pending"
+    r = client.post("/api/auth/login", json={"email": "a@example.com", "password": "password123"})
+    assert r.status_code == 200
+    assert r.get_json()["csrf"]
+    me = client.get("/api/auth/me").get_json()
+    assert me["user"]["email"] == "a@example.com"
+    assert me["csrf"]
+
+
+def test_invite_registers_active(client, store):
+    code = store.create_invite(created_by=1, uses_left=1)
+    r = register(client, "b@example.com", invite_code=code)
+    assert r.get_json()["user"]["status"] == "active"
+
+
+def test_credits_reserve_and_refund(store):
+    user = store.create_user("c@example.com", "password123", "C", status="active", credits=10)
+    assert store.reserve_credits(user["id"], 4, "job-1") is True
+    assert store.get_user(user["id"])["credits"] == 6
+    store.refund_credits(user["id"], 4, "job-1")
+    assert store.get_user(user["id"])["credits"] == 10
+
+
+def test_admin_approve_and_credit(client, store):
+    admin = store.create_user("admin@example.com", "password123", "Admin",
+                              role="admin", status="active")
+    login = client.post("/api/auth/login", json={
+        "email": "admin@example.com", "password": "password123",
+    }).get_json()
+    csrf = login["csrf"]
+    u = store.create_user("u@example.com", "password123", "User")
+    r = client.post(f"/api/admin/users/{u['id']}/approve", headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    r = client.post(f"/api/admin/users/{u['id']}/credits", json={"delta": 20},
+                    headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    assert store.get_user(u["id"])["credits"] == 20
+
+
+def test_admin_requires_csrf_and_role(client, store):
+    store.create_user("admin@example.com", "password123", "Admin", role="admin", status="active")
+    store.create_user("u@example.com", "password123", "User", status="active")
+    client.post("/api/auth/login", json={"email": "u@example.com", "password": "password123"})
+    assert client.get("/api/admin/users").status_code == 403
+
+
+def test_job_and_material_visibility():
+    assert can_access_job({"id": 1, "role": "user"}, {"owner_id": 1})
+    assert not can_access_job({"id": 2, "role": "user"}, {"owner_id": 1})
+    assert can_access_job({"id": 2, "role": "admin"}, {"owner_id": 1})
+    user = {"id": 2, "role": "user"}
+    assert material_visible(user, {"visibility": "public", "owner_id": None})
+    assert material_visible(user, {"visibility": "private", "owner_id": 2})
+    assert not material_visible(user, {"visibility": "private", "owner_id": 1})
+
+
+def test_job_cost():
+    assert job_credit_cost("edit", 1, 0) == 1
+    assert job_credit_cost("compose_none", 4, 0) == 4
+    assert job_credit_cost("i2v", 1, 3) == 15
