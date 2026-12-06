@@ -274,6 +274,26 @@ def _require_login():
     g.user = user
     return None
 
+def _adult_access() -> bool:
+    if not g.user.get("adult_allowed"):
+        return False
+    return USER_STORE.adult_from_session(request.cookies.get(SESSION_COOKIE, ""))
+
+
+@app.post("/api/adult/unlock")
+def api_adult_unlock():
+    if not g.user.get("adult_allowed"):
+        return jsonify({"error": "需要管理员开通高级权限（18+）"}), 403
+    USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), True)
+    return jsonify({"ok": True, "adult_unlocked": True})
+
+
+@app.post("/api/adult/lock")
+def api_adult_lock():
+    USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), False)
+    return jsonify({"ok": True, "adult_unlocked": False})
+
+
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.RLock()
 SCRIPTED_CANCEL_ROUTES = {"i2v", "t2i", "edit", "faceswap", "compose_both", "compose_identity",
@@ -1715,6 +1735,16 @@ def _read_pose_people() -> dict:
     return annotations
 
 
+_COSTUME_ADULT_RE = re.compile(
+    r"无内衣|裸|透视|蕾丝|无下装|无内裤|裸露|丁字裤|吊带袜|渔网|半罩杯|无肩带|"
+    r"性感|诱惑|纯欲|超短|热裤|迷你|睡裙|睡衣|抹胸|吊带|内衣|内裤|bralette|"
+    r"连体衣|敞开|半透|短款上衣|旗袍|眼罩|项圈|长手套", re.I)
+
+
+def _costume_text_adult(*parts) -> bool:
+    return bool(_COSTUME_ADULT_RE.search(" ".join(str(p or "") for p in parts)))
+
+
 def _ref_item_visible(it: dict) -> bool:
     return material_visible(g.user, {
         "owner_id": it.get("owner_id"),
@@ -1729,6 +1759,8 @@ def _ref_item_editable(it: dict) -> bool:
 
 @app.get("/api/ref_poses")
 def api_ref_poses():
+    if not _adult_access():
+        return jsonify({"poses": [], "categories": []})
     meta = _pose_meta()
     try:
         annotations = _read_pose_people()
@@ -1777,6 +1809,8 @@ def api_ref_pose_people():
     path = REF_POSE_DIR / name
     if not path.is_file():
         return jsonify({"error": "姿势不存在"}), 404
+    if not _adult_access():
+        return jsonify({"error": "需要开通高级权限（18+）"}), 403
     if not _ref_item_editable(_pose_meta().get(path.stem, {})):
         return jsonify({"error": "无权修改该姿势"}), 403
     family, code = _pose_ref_group(path.stem, _pose_meta().get(path.stem, {}))
@@ -1831,6 +1865,8 @@ def api_ref_pose_img(name: str):
 def api_ref_pose_thumb(name: str):
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(png|webp)", name):
         abort(400)
+    if not _adult_access():
+        abort(404)
     if not _ref_item_visible(_pose_meta().get(Path(name).stem, {})):
         abort(404)
     thumb = REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp"
@@ -2032,6 +2068,15 @@ def _prompt_preset_fields(meta: dict, title: str, category: str) -> dict:
     return {"generation_preset": preset, "effective_generation_preset": preset or category_default}
 
 
+_SAFE_PROMPT_RE = re.compile(r"动漫转真人|高清化|高清修复|超分|画质提升|放大")
+
+
+def _prompt_is_adult(m: dict, title: str = "", category: str = "") -> bool:
+    if isinstance(m.get("nsfw"), bool):
+        return m["nsfw"]
+    return not _SAFE_PROMPT_RE.search(f"{title} {category}")
+
+
 def _prompt_entry_visible(m: dict) -> bool:
     return material_visible(g.user, {
         "owner_id": m.get("owner_id"),
@@ -2064,6 +2109,8 @@ def api_prompts():
                 ex = PROMPT_EXAMPLE_DIR / f"{p.stem}.webp"
                 title = m.get("title") or p.stem.replace("_", " ")
                 category = m.get("category") or "其他"
+                if _prompt_is_adult(m, title, category) and not _adult_access():
+                    continue
                 rows.append({
                     "name": p.name,
                     "title": title,
@@ -2139,6 +2186,8 @@ def api_prompt(name: str):
         meta = _read_prompt_meta().get(name, {})
         if not _prompt_entry_visible(meta):
             return jsonify({"error": "提示词不存在"}), 404
+        if _prompt_is_adult(meta, meta.get("title", ""), meta.get("category", "")) and not _adult_access():
+            return jsonify({"error": "提示词不存在"}), 404
         text = p.read_text(encoding="utf-8")
     if "negative" in meta:
         negative = meta["negative"]
@@ -2160,6 +2209,8 @@ def api_prompt_example(name: str):
     with PROMPT_META_LOCK:
         meta = _read_prompt_meta().get(stem + ".txt", {})
     if not _prompt_entry_visible(meta):
+        abort(404)
+    if _prompt_is_adult(meta, meta.get("title", ""), meta.get("category", "")) and not _adult_access():
         abort(404)
     return send_from_directory(PROMPT_EXAMPLE_DIR, name, mimetype="image/webp")
 
@@ -2445,6 +2496,8 @@ def api_pose_import():
 
 @app.get("/api/poses")
 def api_poses():
+    if not _adult_access():
+        return jsonify({"groups": []})
     if request.args.get("platform") == "autodl":
         try:
             return jsonify({"groups": autodl_pose_groups(), "source": "autodl"})
@@ -2940,9 +2993,13 @@ def api_ref_costumes():
     metadata = _read_costume_metadata()
     files = [path for path in REF_COSTUME_DIR.glob("*.webp")
              if re.fullmatch(r"[a-f0-9]{24}\.webp", path.name) and path.is_file()
-             and _ref_item_visible(metadata.get(path.stem, {}))]
+             and _ref_item_visible(metadata.get(path.stem, {}))
+             and (_adult_access() or not _costume_text_adult(
+                 metadata.get(path.stem, {}).get("label"), metadata.get(path.stem, {}).get("prompt")))]
     files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-    visible_meta = {k: v for k, v in metadata.items() if _ref_item_visible(v)}
+    visible_meta = {k: v for k, v in metadata.items()
+                    if _ref_item_visible(v)
+                    and (_adult_access() or not _costume_text_adult(v.get("label"), v.get("prompt")))}
     return jsonify({"costumes": [{"name": path.name, "label": f"个人服装 · {path.stem[:6]}"} for path in files],
                     "metadata": visible_meta, "outfits": _list_costume_outfits()})
 
@@ -2959,7 +3016,9 @@ def _list_costume_outfits() -> list:
     with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
         _ensure_costume_outfit_schema(db)
         rows = db.execute("SELECT details FROM outfits ORDER BY updated DESC").fetchall()
-    return [d for d in (json.loads(row[0]) for row in rows) if _ref_item_visible(d)]
+    return [d for d in (json.loads(row[0]) for row in rows)
+            if _ref_item_visible(d)
+            and (_adult_access() or not _costume_text_adult(d.get("label"), d.get("notes"), d.get("tags")))]
 
 
 @app.post("/api/ref_costumes/outfits")
@@ -3038,7 +3097,12 @@ def api_costume_outfit_img(name: str):
         abort(404)
     with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
         details_row = db.execute("SELECT details FROM outfits WHERE id=?", (Path(name).stem,)).fetchone()
-    if not details_row or not _ref_item_visible(json.loads(details_row[0])):
+    if not details_row:
+        abort(404)
+    details = json.loads(details_row[0])
+    if not _ref_item_visible(details):
+        abort(404)
+    if not _adult_access() and _costume_text_adult(details.get("label"), details.get("notes"), details.get("tags")):
         abort(404)
     response = send_file(io.BytesIO(row[0]), mimetype="image/webp")
     response.cache_control.no_store = True
@@ -3092,7 +3156,10 @@ def api_ref_costume_metadata():
 def api_ref_costume_img(name: str):
     if not re.fullmatch(r"[a-f0-9]{24}\.webp", name):
         abort(404)
-    if not _ref_item_visible(_read_costume_metadata().get(Path(name).stem, {})):
+    meta = _read_costume_metadata().get(Path(name).stem, {})
+    if not _ref_item_visible(meta):
+        abort(404)
+    if not _adult_access() and _costume_text_adult(meta.get("label"), meta.get("prompt")):
         abort(404)
     return send_from_directory(REF_COSTUME_DIR, name, mimetype="image/webp")
 

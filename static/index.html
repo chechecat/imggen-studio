@@ -3013,7 +3013,6 @@ function applyNsfw() {
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
 }
 let adultUnlocked = false;
-try { adultUnlocked = localStorage.getItem('studio.adultUnlocked') === '1'; } catch (e) { /* 忽略 */ }
 function applyAdultGate() {
   document.body.classList.toggle('adult-locked', !adultUnlocked);
   if (!adultUnlocked) {
@@ -3035,15 +3034,20 @@ function applyAdultGate() {
   }
   if (typeof renderPicks === 'function') renderPicks();
 }
-function unlockAdult() {
+async function unlockAdult() {
   if (adultUnlocked) return;
   if (!currentUser || !currentUser.adult_allowed) {
     toast('需要管理员开通高级权限（18+）', 'warn');
     return;
   }
   if (!confirm('本平台包含成人内容，请确认你已满 18 岁并继续。')) return;
+  try {
+    await api('api/adult/unlock', { method: 'POST' });
+  } catch (e) {
+    toast(e.message, 'warn');
+    return;
+  }
   adultUnlocked = true;
-  try { localStorage.setItem('studio.adultUnlocked', '1'); } catch (e) { /* 忽略 */ }
   applyAdultGate();
 }
 document.querySelectorAll('[data-adult-unlock]').forEach(b => b.addEventListener('click', unlockAdult));
@@ -9456,9 +9460,9 @@ $('#pref-adult').addEventListener('click', () => {
   }
   if (adultUnlocked) {
     adultUnlocked = false;
-    try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
     applyAdultGate();
     loadPrefs();
+    api('api/adult/lock', { method: 'POST' }).catch(() => {});
     toast('已关闭成人内容');
     return;
   }
@@ -9650,11 +9654,8 @@ async function refreshAuth() {
     hideAuthGate();
     renderAccount();
     loadFavoritesForUser();
-    if (!currentUser.adult_allowed) {
-      adultUnlocked = false;
-      try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
-      applyAdultGate();
-    }
+    adultUnlocked = Boolean(currentUser.adult_allowed && data.adult_unlocked);
+    applyAdultGate();
     return true;
   } catch (e) {
     showAuthGate();

@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id INTEGER NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   csrf_token TEXT NOT NULL,
+  adult_unlocked INTEGER NOT NULL DEFAULT 0,
   expires_at TEXT NOT NULL,
   ip TEXT NOT NULL DEFAULT '',
   user_agent TEXT NOT NULL DEFAULT '',
@@ -132,6 +133,9 @@ class UserStore:
             cols = {row[1] for row in con.execute("PRAGMA table_info(users)").fetchall()}
             if "adult_allowed" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
+            scols = {row[1] for row in con.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "adult_unlocked" not in scols:
+                con.execute("ALTER TABLE sessions ADD COLUMN adult_unlocked INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _row(row) -> dict | None:
@@ -196,6 +200,8 @@ class UserStore:
         with self.lock, self.connect() as con:
             con.execute("UPDATE users SET adult_allowed=? WHERE id=?",
                         (1 if allowed else 0, user_id))
+            if not allowed:
+                con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=?", (user_id,))
 
     def set_password(self, user_id: int, password: str) -> None:
         if len(str(password)) < 8:
@@ -268,6 +274,18 @@ class UserStore:
     def csrf_from_session(self, token: str) -> str:
         row = self._session_row(token)
         return row["csrf_token"] if row else ""
+
+    def adult_from_session(self, token: str) -> bool:
+        row = self._session_row(token)
+        return bool(row and row["adult_unlocked"])
+
+    def set_session_adult(self, token: str, unlocked: bool) -> None:
+        if not token:
+            return
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE sessions SET adult_unlocked=? WHERE token_hash=?",
+                        (1 if unlocked else 0, token_hash))
 
     def delete_session(self, token: str) -> None:
         if not token:
@@ -389,7 +407,7 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         _clear_rate("login:" + ip)
         token, csrf = store.create_session(user["id"], request.remote_addr or "",
                                            request.user_agent.string)
-        resp = jsonify({"user": _public_user(user), "csrf": csrf})
+        resp = jsonify({"user": _public_user(user), "csrf": csrf, "adult_unlocked": False})
         secure = request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
         resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
                         secure=secure, max_age=30 * 86400)
@@ -407,8 +425,10 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         user = _cookie_user(store)
         if not user:
             return jsonify({"error": "未登录"}), 401
-        csrf = store.csrf_from_session(request.cookies.get(SESSION_COOKIE, ""))
-        return jsonify({"user": _public_user(user), "csrf": csrf})
+        token = request.cookies.get(SESSION_COOKIE, "")
+        csrf = store.csrf_from_session(token)
+        return jsonify({"user": _public_user(user), "csrf": csrf,
+                        "adult_unlocked": store.adult_from_session(token)})
 
     return bp
 
