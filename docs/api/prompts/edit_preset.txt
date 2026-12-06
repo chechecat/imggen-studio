@@ -1,0 +1,1 @@
+{"text": "Strictly follow the original image: keep the same person, pose, facial features, hairstyle, expression, lighting, composition and background; only change the clothing according to the outfit description or reference image. Keep natural skin texture and realistic fabric details."}
