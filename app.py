@@ -255,7 +255,7 @@ def _bootstrap_admin() -> None:
     email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
     password = os.environ.get("ADMIN_PASSWORD", "")
     if email and password and not USER_STORE.get_user_by_email(email):
-        USER_STORE.create_user(email, password, "管理员", role="admin", status="active")
+        USER_STORE.create_user(email, password, "管理员", role="admin", status="active", adult_allowed=1)
 
 
 _bootstrap_admin()

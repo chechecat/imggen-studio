@@ -45,8 +45,9 @@ def main() -> int:
     store.init_db()
     admin = store.get_user_by_email(email)
     if not admin:
-        admin = store.create_user(email, password, "管理员", role="admin", status="active")
+        admin = store.create_user(email, password, "管理员", role="admin", status="active", adult_allowed=1)
     admin_id = admin["id"]
+    store.set_adult_allowed(admin_id, True)
 
     jobs_path = DATA / "jobs.json"
     jobs = json.loads(jobs_path.read_text(encoding="utf-8")) if jobs_path.exists() else {}

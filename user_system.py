@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS users (
   display_name TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',
   status TEXT NOT NULL DEFAULT 'pending',
+  adult_allowed INTEGER NOT NULL DEFAULT 0,
   credits INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   approved_at TEXT,
@@ -128,13 +129,16 @@ class UserStore:
     def init_db(self) -> None:
         with self.lock, self.connect() as con:
             con.executescript(SCHEMA)
+            cols = {row[1] for row in con.execute("PRAGMA table_info(users)").fetchall()}
+            if "adult_allowed" not in cols:
+                con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _row(row) -> dict | None:
         return dict(row) if row else None
 
     def create_user(self, email, password, display_name, role="user",
-                    status="pending", credits=0) -> dict:
+                    status="pending", credits=0, adult_allowed=0) -> dict:
         email = str(email).strip().lower()
         if "@" not in email:
             raise ValueError("邮箱不合法")
@@ -144,10 +148,10 @@ class UserStore:
             raise ValueError("非法角色或状态")
         with self.lock, self.connect() as con:
             cur = con.execute(
-                "INSERT INTO users (email, password_hash, display_name, role, status, credits, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (email, password_hash, display_name, role, status, adult_allowed, credits, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (email, generate_password_hash(str(password)),
-                 str(display_name).strip() or email, role, status, int(credits), utcnow()),
+                 str(display_name).strip() or email, role, status, int(bool(adult_allowed)), int(credits), utcnow()),
             )
             row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
             return dict(row)
@@ -172,7 +176,7 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,email,display_name,role,status,credits,created_at "
+                "SELECT id,email,display_name,role,status,adult_allowed,credits,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
@@ -187,6 +191,11 @@ class UserStore:
             )
             if status == "blocked":
                 con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    def set_adult_allowed(self, user_id: int, allowed: bool) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE users SET adult_allowed=? WHERE id=?",
+                        (1 if allowed else 0, user_id))
 
     def set_password(self, user_id: int, password: str) -> None:
         if len(str(password)) < 8:
@@ -341,7 +350,7 @@ def csrf_required(fn):
 
 
 def _public_user(user: dict) -> dict:
-    return {k: user[k] for k in ("id", "email", "display_name", "role", "status", "credits")}
+    return {k: user[k] for k in ("id", "email", "display_name", "role", "status", "adult_allowed", "credits")}
 
 
 def create_auth_blueprint(store: UserStore) -> Blueprint:
@@ -449,6 +458,14 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"ok": True, "credits": balance})
+
+    @bp.post("/users/<int:user_id>/adult")
+    @admin_required
+    @csrf_required
+    def adult(user_id):
+        data = request.get_json(silent=True) or {}
+        store.set_adult_allowed(user_id, bool(data.get("allowed")))
+        return jsonify({"ok": True})
 
     @bp.post("/users/<int:user_id>/reset-password")
     @admin_required

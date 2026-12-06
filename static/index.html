@@ -3037,6 +3037,10 @@ function applyAdultGate() {
 }
 function unlockAdult() {
   if (adultUnlocked) return;
+  if (!currentUser || !currentUser.adult_allowed) {
+    toast('需要管理员开通高级权限（18+）', 'warn');
+    return;
+  }
   if (!confirm('本平台包含成人内容，请确认你已满 18 岁并继续。')) return;
   adultUnlocked = true;
   try { localStorage.setItem('studio.adultUnlocked', '1'); } catch (e) { /* 忽略 */ }
@@ -9337,8 +9341,15 @@ function loadPrefs() {
   $('#pref-video-size').value = [...$('#pref-video-size').options].some(o => o.value === videoSize) ? videoSize : '448p';
   $('#pref-nsfw').setAttribute('aria-checked', String(nsfwOn));
   $('#pref-nsfw-state').textContent = nsfwOn ? '开' : '关';
+  const adultAllowed = Boolean(currentUser?.adult_allowed);
+  if (!adultAllowed && adultUnlocked) {
+    adultUnlocked = false;
+    try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
+    applyAdultGate();
+  }
+  $('#pref-adult').disabled = !adultAllowed;
   $('#pref-adult').setAttribute('aria-checked', String(adultUnlocked));
-  $('#pref-adult-state').textContent = adultUnlocked ? '开' : '关';
+  $('#pref-adult-state').textContent = !adultAllowed ? '未开通' : (adultUnlocked ? '开' : '关');
 }
 async function loadUsage() {
   try {
@@ -9439,6 +9450,10 @@ $('#pref-nsfw').addEventListener('click', () => {
   loadPrefs();
 });
 $('#pref-adult').addEventListener('click', () => {
+  if (!currentUser || !currentUser.adult_allowed) {
+    toast('需要管理员开通高级权限（18+）', 'warn');
+    return;
+  }
   if (adultUnlocked) {
     adultUnlocked = false;
     try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
@@ -9635,6 +9650,11 @@ async function refreshAuth() {
     hideAuthGate();
     renderAccount();
     loadFavoritesForUser();
+    if (!currentUser.adult_allowed) {
+      adultUnlocked = false;
+      try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
+      applyAdultGate();
+    }
     return true;
   } catch (e) {
     showAuthGate();
@@ -9684,7 +9704,7 @@ $('#account-logout').addEventListener('click', async () => {
 function adminRow(user) {
   const row = document.createElement('div');
   row.className = 'admin-row';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits}</span></div>`;
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 18+ ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {
@@ -9695,6 +9715,7 @@ function adminRow(user) {
   if (user.status !== 'active') add('通过', () => adminAction(user.id, 'approve'));
   if (user.status !== 'blocked') add('封禁', () => adminAction(user.id, 'block'));
   if (user.status === 'blocked') add('解封', () => adminAction(user.id, 'unblock'));
+  add(user.adult_allowed ? '禁止18+' : '允许18+', () => adminAction(user.id, 'adult', { allowed: !user.adult_allowed }));
   add('加积分', () => {
     const value = prompt('增加多少积分？', '10');
     if (value !== null) adminAction(user.id, 'credits', { delta: Number(value) || 0 });
