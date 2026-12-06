@@ -32,9 +32,27 @@
       '</figure>';
   }
 
+  function injectSources() {
+    const links =
+      '<a href="https://github.com/Arekejoker/qwen21-nsfw-pose-skill" target="_blank" rel="noopener">qwen21-nsfw-pose-skill</a>' +
+      '<a href="https://github.com/anhao/ai-pose-gallery-zh" target="_blank" rel="noopener">ai-pose-gallery-zh</a>' +
+      '<a href="https://ai-pose-gallery.anhao.app/" target="_blank" rel="noopener">在线姿势图库</a>';
+    for (const [id, label] of [['view-avatars', '头像'], ['view-poses', '姿势']]) {
+      const view = document.getElementById(id);
+      if (!view || view.querySelector('.demo-source')) continue;
+      const head = view.querySelector('.library-catalog-head');
+      if (!head) continue;
+      const box = document.createElement('div');
+      box.className = 'demo-source';
+      box.innerHTML = '<b>' + label + '数据来源（仅链接，本仓库不复制图片）：</b>' + links;
+      head.insertAdjacentElement('afterend', box);
+    }
+  }
+
   function inject() {
     injectRecent();
     injectStage();
+    injectSources();
   }
 
   function openSample(index) {

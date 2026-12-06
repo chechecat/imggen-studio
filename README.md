@@ -75,6 +75,14 @@ DEPLOYMENT.md          部署示例（systemd + Nginx）
 
 GitHub Pages 预览页额外使用了 8 张 CC0 公共领域照片作为「生成结果 / 最近生成」示例，来源和授权见 [`docs/samples/ATTRIBUTION.md`](docs/samples/ATTRIBUTION.md)。
 
+## 相关项目与数据来源
+
+姿势 / 头像目录与参考图来自以下项目。本仓库只保留链接，不复制其中的图片；图片授权以各项目说明为准：
+
+- [Arekejoker/qwen21-nsfw-pose-skill](https://github.com/Arekejoker/qwen21-nsfw-pose-skill)：Apache-2.0（仅覆盖代码与文档；第三方姿势图片版权归原作者）
+- [anhao/ai-pose-gallery-zh](https://github.com/anhao/ai-pose-gallery-zh)：MIT（仅覆盖源代码；`img/`、`data/` 不适用 MIT）
+- [AI Pose Gallery](https://ai-pose-gallery.anhao.app/)：在线姿势参考图库
+
 ## 密钥
 
 仓库不包含 SSH 私钥、AutoDL Token 或 Hugging Face Token。密钥路径通过环境变量配置（见上表），需要自行创建对应文件，并建议设置为仅 owner 可读：
