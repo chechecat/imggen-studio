@@ -1062,6 +1062,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
 @media(max-width:720px){.outfit-layout{grid-template-columns:minmax(0,1fr)}.outfit-layout .outfit-panel:first-child{grid-row:auto}#outfit-palette{max-height:290px}}
 </style>
 <link rel="stylesheet" href="demo.css">
+<script src="demo-api.js"></script>
 </head>
 <body>
 <div class="app">
@@ -5744,7 +5745,6 @@ function renderPoseTabs() {
   const box = $('#pose-tabs');
   if (!box) return;
   box.replaceChildren();
-  if (!adultUnlocked) return;
 
   const groups = new Map();
   for (const pose of state.poses) {
@@ -5822,11 +5822,6 @@ function renderPoseTabs() {
 
 function renderPosesScr(filter) {
   const box = $('#pose-grid');
-  if (!adultUnlocked) {
-    box.innerHTML = '<div class="empty">暂无姿势</div>';
-    renderPager($('#pose-pager'), 0, 1, 18, () => {});
-    return;
-  }
   const f = filter.trim().toLowerCase();
   const cat = state.poseTab === 'all' ? '' : state.poseTab;
   const view = $('#pose-view').value;

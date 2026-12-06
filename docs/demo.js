@@ -13,12 +13,29 @@
   function injectRecent() {
     const box = document.querySelector('#recent-images');
     if (!box) return;
+    const i2v = !document.querySelector('#i2v-options')?.hidden;
     box.innerHTML = samples.map((s, i) =>
       '<div class="recent-item" data-demo-index="' + i + '">' +
         '<div class="recent-preview"><img class="nsfw-media" loading="lazy" src="' + s.file + '" alt="' + s.title + '"></div>' +
+        (i2v ? '<button type="button" class="mini recent-action demo-first-frame">用作首帧</button>' : '') +
       '</div>').join('');
     const more = document.querySelector('#recent-images-more');
     if (more) more.hidden = true;
+  }
+
+  async function useDemoFirstFrame(index) {
+    try {
+      const sample = samples[index] || samples[0];
+      const response = await fetch(sample.file);
+      const blob = await response.blob();
+      const file = new File([blob], sample.file.split('/').pop(), { type: blob.type || 'image/webp' });
+      setUpload('i2vImage', file);
+      renderPreviews();
+      updateHint();
+      toast('已用作首帧（示例）');
+    } catch (error) {
+      toast('示例首帧加载失败：' + error.message, 'warn');
+    }
   }
 
   function injectStage() {
@@ -44,7 +61,7 @@
       if (!head) continue;
       const box = document.createElement('div');
       box.className = 'demo-source';
-      box.innerHTML = '<b>' + label + '数据来源（仅链接，本仓库不复制图片）：</b>' + links;
+      box.innerHTML = '<b>' + label + '数据来源参考（仅链接，本页使用 CC0 占位图）：</b>' + links;
       head.insertAdjacentElement('afterend', box);
     }
   }
@@ -70,7 +87,9 @@
         if (!item) return;
         event.stopImmediatePropagation();
         event.preventDefault();
-        openSample(Number(item.dataset.demoIndex) || 0);
+        const index = Number(item.dataset.demoIndex) || 0;
+        if (event.target.closest('.demo-first-frame')) useDemoFirstFrame(index);
+        else openSample(index);
       }, true);
     }
     const stage = document.querySelector('#stage');

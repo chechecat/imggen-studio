@@ -20,3 +20,18 @@
 - 原始缩略图由 Openverse 提供，仓库内为 600px 宽的 WebP 派生版本。
 - CC0 授权不覆盖肖像权/人格权；这些图片仅作为界面占位示例，不代表图片中人物的任何 endorsement。
 - 如需替换，直接替换 `docs/samples/sample-*.webp` 并同步更新本文件即可。
+
+## 姿势示例（`docs/api/ref_pose_*.webp`）
+
+同样来自 Openverse，授权均为 CC0 1.0：
+
+| 文件 | 标题 | 作者 | 授权 | Openverse ID | 原始页面 |
+|---|---|---|---|---|---|
+| `demo-pose-1.webp` | yoga pose | sashameel | CC0 1.0 | `2fa29a58-dacf-48d7-a876-44ed10e6859f` | https://www.flickr.com/photos/75221149@N00/29662641301 |
+| `demo-pose-2.webp` | Yoga Pose | Aral Tasher | CC0 1.0 | `a4328131-e220-4104-b734-56d5a5edb5f8` | https://stocksnap.io/photo/yoga-pose-PDCKFINKM5 |
+| `demo-pose-3.webp` | Yoga Pose | Aral Tasher | CC0 1.0 | `11f2a0cd-ee69-4ed2-9ccb-4dd0c3ca06ce` | https://stocksnap.io/photo/yoga-pose-UY7MJEK8M8 |
+| `demo-pose-4.webp` | Yoga Pose | Burst | CC0 1.0 | `aa374d60-0b06-448b-93d4-3dd676ea442e` | https://stocksnap.io/photo/yoga-pose-USCQIUGHQW |
+| `demo-pose-5.webp` | Free woman doing yoga pose | rawpixel | CC0 1.0 | `9d97de84-8f24-4bd2-b4e4-3860a31226f9` | https://www.rawpixel.com/image/5917773/image-public-domain-person-yoga |
+| `demo-pose-6.webp` | Yoga Pose | rawpixel | CC0 1.0 | `278915d9-2b67-4936-bc50-a8f39514af04` | https://www.rawpixel.com/image/5969981/yoga-pose |
+
+头像示例 `docs/api/ref_portrait_*.webp` 直接复用了上面的 `sample-1` 到 `sample-8`。
