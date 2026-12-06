@@ -9,3 +9,4 @@
 .demo-source b{color:#3f3556;font-weight:650}
 .demo-source a{color:#6a3fc4;text-decoration:none;font-weight:600}
 .demo-source a:hover{text-decoration:underline}
+@media(min-width:1181px){#view-settings .pref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}

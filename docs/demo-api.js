@@ -1,6 +1,7 @@
 /* 仅用于 GitHub Pages 静态预览：用内存数据模拟只读接口。 */
 (function () {
   try {
+    localStorage.removeItem('studio.adultUnlocked');
     localStorage.setItem('studio.nsfw', '0');
   } catch (e) { /* 忽略 */ }
 
@@ -87,6 +88,37 @@
       example: 'samples/sample-6.webp', nsfw: false },
   ];
 
+
+  const demoHistory = [
+    { file: 'demo-history-1.webp', sample: 'samples/sample-1.webp', mode: '智能换衣', route: 'edit', created: '2026-12-06 20:41', secs: 18, title: '示例任务 · 车窗换衣' },
+    { file: 'demo-history-2.webp', sample: 'samples/sample-2.webp', mode: '智能换衣', route: 'edit', created: '2026-12-06 20:38', secs: 21, title: '示例任务 · 街角大衣' },
+    { file: 'demo-history-3.webp', sample: 'samples/sample-3.webp', mode: '智能换脸', route: 'faceswap', created: '2026-12-06 20:35', secs: 16, title: '示例任务 · 暖光换脸' },
+    { file: 'demo-history-4.webp', sample: 'samples/sample-8.webp', mode: '智能换脸', route: 'faceswap', created: '2026-12-06 20:31', secs: 19, title: '示例任务 · 冬日街拍换脸' },
+    { file: 'demo-history-5.webp', sample: 'api/ref_pose_img/demo-pose-4.webp', mode: '智能姿势', route: 'pose', created: '2026-12-06 20:27', secs: 24, title: '示例任务 · 岩石冥想' },
+    { file: 'demo-history-6.webp', sample: 'samples/sample-6.webp', mode: '智能姿势', route: 'pose', created: '2026-12-06 20:24', secs: 22, title: '示例任务 · 林间漫步' },
+    { file: 'demo-history-7.webp', sample: 'samples/sample-5.webp', mode: '自由组合', route: 'compose_none', created: '2026-12-06 20:20', secs: 28, title: '示例任务 · 暖光人像' },
+    { file: 'demo-history-8.webp', sample: 'samples/sample-7.webp', mode: '自由组合', route: 'compose_none', created: '2026-12-06 20:16', secs: 26, title: '示例任务 · 墨镜反光' },
+  ];
+
+  const demoJobs = demoHistory.map((row, i) => ({
+    id: `demo-${String(i + 1).padStart(3, '0')}`,
+    mode: row.mode,
+    route: row.route,
+    created: row.created,
+    prompt_template: '示例模板',
+    meta: { mode: row.mode, route: row.route, prompt_template: '示例模板', steps: 20, model: '示例模型' },
+    params: { steps: 20, model: '示例模型' },
+    items: [{
+      status: 'done',
+      file: row.file,
+      gen_seconds: row.secs,
+      prompt: row.title,
+      prompt_template: '示例模板',
+    }],
+  }));
+
+  window.demoHistory = demoHistory;
+
   const portraits = Array.from({ length: 8 }, (_, i) => ({
     name: `demo-avatar-${i + 1}.webp`,
     label: `示例头像 ${String(i + 1).padStart(2, '0')}`,
@@ -135,6 +167,9 @@
         const name = decodeURIComponent(single[1]);
         const prompt = prompts.find(p => p.name === name);
         return Promise.resolve(prompt ? json({ ...prompt, negative: '' }) : json({ error: '提示词不存在' }));
+      }
+      if (/^\/api\/jobs$/.test(path)) {
+        return Promise.resolve(json(demoJobs));
       }
       if (/^\/api\/ref_portraits$/.test(path)) {
         return Promise.resolve(json({ portraits, ...avatarMeta }));

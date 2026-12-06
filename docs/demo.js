@@ -49,6 +49,46 @@
       '</figure>';
   }
 
+
+  function historyRows() { return window.demoHistory || []; }
+  function openHistory(index) {
+    const rows = historyRows();
+    const row = rows[index];
+    if (!row) return;
+    openLightbox(row.sample, row.title, null, false, {
+      list: rows.map(item => ({ url: item.sample, cap: item.title })),
+      index,
+    });
+  }
+  function fixHistory() {
+    const grid = document.querySelector('#history-images');
+    if (!grid) return;
+    grid.querySelectorAll('.tile').forEach(tile => {
+      const img = tile.querySelector('img');
+      if (!img) return;
+      const source = img.getAttribute('src') || '';
+      const match = source.match(/[?&]file=([^&]+)/);
+      if (!match) return;
+      const file = decodeURIComponent(match[1]);
+      tile.dataset.demoFile = file;
+      const row = historyRows().find(item => item.file === file);
+      if (row && img.getAttribute('src') !== row.sample) img.src = row.sample;
+    });
+    grid.querySelectorAll('.libdel').forEach(button => { button.hidden = true; });
+    if (!grid.dataset.demoBound) {
+      grid.dataset.demoBound = '1';
+      grid.addEventListener('click', event => {
+        const tile = event.target.closest('.tile');
+        if (!tile) return;
+        const file = tile.dataset.demoFile;
+        const index = file ? historyRows().findIndex(item => item.file === file) : -1;
+        event.stopImmediatePropagation();
+        event.preventDefault();
+        if (index >= 0) openHistory(index);
+      }, true);
+    }
+  }
+
   function injectSources() {
     const links =
       '<a href="https://github.com/Arekejoker/qwen21-nsfw-pose-skill" target="_blank" rel="noopener">qwen21-nsfw-pose-skill</a>' +
@@ -107,6 +147,16 @@
   function start() {
     inject();
     bind();
+    fixHistory();
+    const renderHistory = window.renderHistory;
+    if (typeof renderHistory === 'function' && !renderHistory.demoWrapped) {
+      window.renderHistory = function () {
+        const result = renderHistory.apply(this, arguments);
+        setTimeout(fixHistory, 0);
+        return result;
+      };
+      window.renderHistory.demoWrapped = true;
+    }
     const render = window.renderRecentGrids;
     if (typeof render === 'function' && !render.demoWrapped) {
       window.renderRecentGrids = function () {

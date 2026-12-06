@@ -1901,7 +1901,6 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <label class="pref-item"><span>默认生成数量</span><select id="pref-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
           <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="true"><i></i><em id="pref-nsfw-state">开</em></button></div>
-          <div class="pref-item"><span>成人内容（18+）</span><button type="button" class="switch" id="pref-adult" role="switch" aria-checked="false"><i></i><em id="pref-adult-state">关</em></button></div>
         </div>
       </section>
       <div class="settings-bottom">
@@ -3492,12 +3491,9 @@ const composeOutfits = {
   workwear: ['通勤装', 'wearing a tailored blazer, a light button-up shirt, straight-leg trousers, and loafers'],
   dress: ['连衣裙', 'wearing a solid-color midi dress with a softly draped skirt'],
   denim: ['牛仔穿搭', 'wearing a light blue denim jacket, a plain T-shirt, and dark straight-leg jeans'],
-  sheer_sleepwear: ['半透明睡衣', 'wearing semi-transparent sleepwear made of lightweight sheer fabric'],
-  lace_underwear: ['蕾丝内衣', 'wearing lace underwear with a delicate floral lace pattern'],
-  no_clothing: ['无衣物', 'unclothed'],
 };
 
-const adjustableUnderwear = ['普通内裤', '蕾丝内裤', '丁字裤'];
+const adjustableUnderwear = [];
 function currentSmartOutfit() {
   return state.promptDrafts.smart_pose?.outfitChoices || {};
 }
@@ -3545,44 +3541,29 @@ function addCostumeExamples(kind, category, sheet, entries) {
   }
 }
 addCostumeExamples('part', '上身', 'upper', [
-  [null, '无内衣裸上身'], [0, 'T恤 / 短袖'], [1, '白衬衫'], [2, '格子衬衫'], [3, '宽松衬衫'],
-  [4, '细吊带'], [5, '丝绸吊带'], [6, '蕾丝吊带'], [7, '毛衣'], [8, '针织上衣'], [9, '高领毛衣'],
-  [10, '蕾丝上衣'], [11, '透视上衣'], [12, '抹胸'], [13, '敞开式开衫'], [14, '敞开式外套'], [15, '黑色短款上衣'],
-]);
-addCostumeExamples('part', '上身', 'underwear', [
-  [0, '普通内衣'], [1, '蕾丝 bralette'], [2, '运动内衣'], [3, '半罩杯内衣'], [4, '无肩带内衣'],
+  [0, 'T恤 / 短袖'], [1, '白衬衫'], [2, '格子衬衫'], [3, '宽松衬衫'], [7, '毛衣'], [8, '针织上衣'], [9, '高领毛衣'],
 ]);
 addCostumeExamples('part', '下身', 'underwear', [
-  [null, '无下装'], [null, '无内裤，裸露下身'], [5, '普通内裤', '下身穿普通内裤，可掀开'],
-  [6, '蕾丝内裤', '下身穿蕾丝内裤，可掀开'], [7, '丁字裤', '下身穿丁字裤，可掀开'],
   [8, '牛仔短裙'], [9, '百褶裙'], [10, '包臀裙'], [11, '格子短裙'], [12, 'A字裙'],
   [13, '网球裙'], [14, '皮质短裙'], [15, '丝绸短裙'],
 ]);
-addCostumeExamples('part', '下身', 'dresses', [[0, '牛仔短裤'], [1, '热裤'], [2, '超短裙 / 迷你裙']]);
+addCostumeExamples('part', '下身', 'dresses', [[0, '牛仔短裤']]);
 addCostumeExamples('part', '连体', 'dresses', [
-  [3, '短款连衣裙'], [4, '吊带裙'], [5, '蕾丝吊带裙'], [6, '宽松衬衫裙'], [7, '毛衣裙'],
-  [8, '连体衣'], [9, '工装连体裤'], [10, '短款旗袍'], [11, '连体睡衣'], [12, '睡裙'],
+  [3, '短款连衣裙'], [6, '宽松衬衫裙'], [7, '毛衣裙'], [9, '工装连体裤'],
 ]);
 addCostumeExamples('part', '丝袜与袜子', 'leg', [
-  [null, '无丝袜'], [0, '黑色过膝丝袜'], [1, '黑色连裤丝袜'], [2, '半透黑色丝袜'], [3, '白色过膝丝袜'],
-  [4, '过膝白袜'], [5, '吊带袜'], [6, '渔网袜'], [7, '肉色丝袜'], [8, '过膝袜'],
-  [9, '中筒袜'], [10, '蕾丝花边丝袜'],
+  [null, '无丝袜'], [0, '黑色过膝丝袜'], [1, '黑色连裤丝袜'], [3, '白色过膝丝袜'],
+  [4, '过膝白袜'], [7, '肉色丝袜'], [8, '过膝袜'], [9, '中筒袜'],
 ]);
 addCostumeExamples('part', '鞋子', 'leg', [
   [null, '赤脚'], [11, '高跟鞋'], [12, '运动鞋'], [13, '玛丽珍鞋'], [14, '靴子'], [15, '拖鞋'],
 ]);
 addCostumeExamples('part', '配饰', 'accessories', [
-  [0, '眼罩'], [1, '面具'], [2, '项圈 / Choker'], [3, '长手套'], [4, '蕾丝手套'],
-  [5, '发带'], [6, '蝴蝶结'], [7, '发卡'], [8, '眼镜'], [9, '项链'], [10, '耳环'],
+  [1, '面具'], [5, '发带'], [6, '蝴蝶结'], [7, '发卡'], [8, '眼镜'], [9, '项链'], [10, '耳环'],
 ]);
 for (const [category, entries] of [
-  ['清纯学生风', [[0, '白衬衫与格子裙', '白衬衫，格子短裙，白色丝袜'], [1, '吊带与百褶裙', '细吊带上衣，百褶裙，过膝白袜']]],
-  ['性感纯欲风', [[13, '蕾丝上衣与迷你裙', '蕾丝 bralette，敞开的黑色开衫，超短裙，黑丝，无内裤'], [2, '蕾丝吊带裙与吊带袜', '蕾丝吊带裙，黑色吊带袜']]],
+  ['清纯学生风', [[0, '白衬衫与格子裙', '白衬衫，格子短裙，白色丝袜']]],
   ['日常休闲风', [[3, '白T恤与牛仔短裙', '白色短袖 T 恤，牛仔短裙，无丝袜'], [4, '宽松衬衫裙', '淡蓝色宽松衬衫裙']]],
-  ['暗黑酷女孩风', [[5, '黑色短上衣与皮裙', '黑色短款上衣，皮质短裙，渔网袜'], [6, '黑色连体衣', '黑色连体衣，黑色连裤丝袜']]],
-  ['运动活力风', [[7, '运动内衣与网球裙', '运动内衣，网球裙，白色中筒袜'], [null, '运动上衣（无下装）', '蓝色运动上衣，无下装']]],
-  ['居家软妹风', [[8, '毛衣裙与白丝', '灰色毛衣裙，白色丝袜'], [9, '粉色睡裙', '粉色睡裙，无丝袜'], [10, '针织上衣与短裤', '奶油色针织上衣，居家短裤']]],
-  ['制服诱惑风', [[11, '白衬衫与黑丝吊带袜', '解开几颗纽扣的白衬衫，短裙，黑丝吊带袜'], [12, '短款旗袍与黑丝', '红色短款旗袍，黑色丝袜']]],
 ]) addCostumeExamples('style', category, 'styles', entries);
 const builtinCostumeCount = smartCostumes.length;
 const savedCostumeFiles = new WeakSet();
@@ -3615,7 +3596,7 @@ function costumeIndex(id) {
   return smartCostumes.findIndex((costume, index) => costumeId(index, costume) === id);
 }
 
-const ADULT_COSTUME_RE = /无内衣|裸|透视|蕾丝|无下装|无内裤|裸露|丁字裤|吊带袜|渔网|半罩杯|无肩带|性感|诱惑|纯欲|超短|热裤|迷你|睡裙|睡衣|抹胸|吊带|内衣|内裤|bralette|连体衣|敞开/;
+const ADULT_COSTUME_RE = /无内衣|裸|透视|蕾丝|无下装|无内裤|裸露|丁字裤|吊带袜|渔网|半罩杯|无肩带|性感|诱惑|纯欲|超短|热裤|迷你|睡裙|睡衣|抹胸|吊带|内衣|内裤|bralette|连体衣|敞开|半透|短款上衣|旗袍|眼罩|项圈|长手套/;
 function costumeIsAdult(index) {
   const [name, prompt] = costumeDetails(index);
   const category = costumeCategories[index] || '';
@@ -9263,8 +9244,6 @@ function loadPrefs() {
   $('#pref-video-size').value = [...$('#pref-video-size').options].some(o => o.value === videoSize) ? videoSize : '448p';
   $('#pref-nsfw').setAttribute('aria-checked', String(nsfwOn));
   $('#pref-nsfw-state').textContent = nsfwOn ? '开' : '关';
-  $('#pref-adult').setAttribute('aria-checked', String(adultUnlocked));
-  $('#pref-adult-state').textContent = adultUnlocked ? '开' : '关';
 }
 async function loadUsage() {
   try {
@@ -9362,18 +9341,6 @@ $('#pref-nsfw').addEventListener('click', () => {
   nsfwOn = !nsfwOn;
   try { localStorage.setItem('studio.nsfw', nsfwOn ? '1' : '0'); } catch (e) { /* 忽略 */ }
   applyNsfw();
-  loadPrefs();
-});
-$('#pref-adult').addEventListener('click', () => {
-  if (adultUnlocked) {
-    adultUnlocked = false;
-    try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
-    applyAdultGate();
-    loadPrefs();
-    toast('已关闭成人内容');
-    return;
-  }
-  unlockAdult();
   loadPrefs();
 });
 $('#set-save').addEventListener('click', async () => {
