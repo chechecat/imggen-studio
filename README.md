@@ -73,6 +73,8 @@ DEPLOYMENT.md          部署示例（systemd + Nginx）
 
 `static/index.html` 内嵌的服装示例图由项目作者使用 AI 生成，仅用于界面演示；仓库不包含任何用户上传的照片或生成结果。
 
+GitHub Pages 预览页额外使用了 8 张 CC0 公共领域照片作为「生成结果 / 最近生成」示例，来源和授权见 [`docs/samples/ATTRIBUTION.md`](docs/samples/ATTRIBUTION.md)。
+
 ## 密钥
 
 仓库不包含 SSH 私钥、AutoDL Token 或 Hugging Face Token。密钥路径通过环境变量配置（见上表），需要自行创建对应文件，并建议设置为仅 owner 可读：
