@@ -74,6 +74,123 @@ tmp/             临时文件
 
 ComfyUI 默认地址为 `127.0.0.1:8188`，可在 `app.py` 顶部的路径常量中调整。远端工作目录、Python 路径和启动脚本同样在 `app.py` 顶部集中定义。
 
+## 后端接入
+
+这个项目不做本地推理，而是通过 SSH 把任务交给一台已经装好 ComfyUI 的 Linux GPU 服务器。Flask 只负责任务队列、素材库、提示词和结果转发。
+
+### 1. 后端需要具备什么
+
+- 一台 Linux GPU 服务器，能通过 SSH 登录
+- Python 环境：默认使用 `/root/miniconda3/bin/python`
+- ComfyUI 目录：默认 `/root/ComfyUI`
+- 启动脚本：默认 `/root/start_comfy.sh`，用于在 ComfyUI 未启动时拉起服务
+- VNCCS 姿势节点：`/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils`
+- 姿势技能目录：默认 `/root/pose-skill`
+
+这些路径都集中在 `app.py` 顶部，如果服务器目录不同，改常量即可：
+
+```python
+AUTODL_PY = "/root/miniconda3/bin/python"
+AUTODL_START = "/root/start_comfy.sh"
+AUTODL_COMFY = "/root/ComfyUI"
+AUTODL_VNCCS_LIB = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
+POSE_SKILL = "/root/pose-skill"
+```
+
+### 2. ComfyUI 启动脚本
+
+`/root/start_comfy.sh` 需要做到“已经在跑就退出，没在跑就启动”，示例：
+
+```bash
+#!/usr/bin/env bash
+set -e
+if pgrep -f 'ComfyUI/main.py' >/dev/null 2>&1; then exit 0; fi
+cd /root/ComfyUI
+nohup /root/miniconda3/bin/python main.py \
+  --listen 127.0.0.1 --port 8188 \
+  > /root/comfyui.log 2>&1 &
+```
+
+应用会在任务提交前检查 `http://127.0.0.1:8188/system_stats`，不可用时执行这个脚本。
+
+### 3. 生图模型
+
+图片路线默认需要以下文件（放在 ComfyUI 的 `models/` 下）：
+
+| 用途 | 远端路径 |
+|---|---|
+| 生图底模 Noct | `diffusion_models/NoctQ_V4_int8_convrot.safetensors` |
+| 生图底模 ChatR | `diffusion_models/qwen-image-2.1-step90000-INT8-ConvRot-comfy.safetensors` |
+| 文本编码器 | `text_encoders/qwen3vl_8b_int8_convrot.safetensors` |
+| VAE | `vae/qwen_image_2.1_vae_bf16.safetensors` |
+| 默认 NSFW LoRA | `loras/qwen2_1-femaledVaginus-nsfw-v1.3-fine.safetensors` |
+| 改图 LoRA | `loras/qwen21-nsfw-image-edit.safetensors` |
+| 姿势 LoRA | `loras/VNCCS_QI2_PoseStudioV1.1.safetensors` |
+
+如果文件名不同，在 `app.py` 的 `QWEN_MODELS`、`MODEL_FILES` 和 `LORA_PRESETS` 中调整。
+
+### 4. 视频模型（可选）
+
+当前前端只暴露 MiniMax H3。需要：
+
+| 内容 | 远端路径 |
+|---|---|
+| MiniMax 主模型 / 文本编码器 | `/root/autodl-tmp/minimax-h3-trial/` |
+| MiniMax VAE / 视频 LoRA | `/root/autodl-fs/bench-i2v-20261205/sulphur/models/` |
+| 视频 worker | `/root/autodl-fs/tools/run_sulphur_i2v.py` |
+| 隔离 ComfyUI | `127.0.0.1:8189` |
+
+视频路线依赖 `run_sulphur_i2v.py` 和它使用的 Python 环境；不使用视频模式时可以忽略，生图不受影响。TurboWan / 旧 Wan 2.2 已不在当前配置中。
+
+### 5. Web 服务器配置
+
+在运行 Flask 的机器上准备 SSH 私钥，并设置：
+
+```bash
+export BACKEND_HOST=your-backend.example.com
+export BACKEND_PORT=22
+export SSH_KEY=/root/.ssh/id_ed25519
+```
+
+可选：
+
+```bash
+# 有后端 API Token 时，支持从系统设置里远程关机
+export BACKEND_TOKEN_FILE=/root/imggen-studio/data/backend_token
+
+# 大文件走 Hugging Face 桶中转时使用
+export HF_BUCKET=hf://buckets/<user>/<bucket>
+export HF_TOKEN_FILE=/root/imggen-studio/data/hf_token
+export HF_TOKEN_REMOTE=~/.hf_token
+```
+
+也可以在前端「个人设置」里填写后端地址和端口；后端地址会保存在 `data/autodl.json`。
+
+### 6. 验证是否接通
+
+```bash
+# 1. 后端 ComfyUI 是否正常
+ssh -i ~/.ssh/id_ed25519 -p 22 root@your-backend.example.com \
+  'curl -s http://127.0.0.1:8188/system_stats | head -c 120'
+
+# 2. 应用是否能通过 SSH 检查后端
+curl -s http://127.0.0.1:18700/api/autodl/status
+```
+
+返回 `"ssh": true`、`"comfy": true` 就说明后端已接通。然后打开工作台提交一张图测试。
+
+### 7. 常见问题
+
+| 现象 | 检查 |
+|---|---|
+| `ssh: false` | `BACKEND_HOST` / `BACKEND_PORT` 是否正确，私钥是否 600，后端是否允许 root SSH |
+| `comfy: false` | 远端 ComfyUI 是否在 8188，`/root/start_comfy.sh` 是否能启动 |
+| 找不到模型 | 文件名和目录是否与上表一致，或修改 `app.py` 常量 |
+| 视频失败 | MiniMax 的 worker、8189 隔离 ComfyUI 和模型文件是否存在 |
+| 大文件传输慢 | 配置 `HF_BUCKET` 和 `HF_TOKEN_FILE`，否则会回退到直连 scp |
+
+> 后端密钥、Token 不要提交到仓库；SSH 私钥建议权限 `600`。如果不使用远程关机，可以不配置 `BACKEND_TOKEN_FILE`。
+
 ## 目录结构
 
 ```text
