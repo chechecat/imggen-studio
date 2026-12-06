@@ -1,0 +1,460 @@
+"""User accounts, sessions, invitations, credits and admin API.
+
+This module is intentionally independent of app.py so it can be tested
+without starting the generation workers.
+"""
+from __future__ import annotations
+
+import hashlib
+import secrets
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from pathlib import Path
+
+from flask import Blueprint, current_app, g, jsonify, request
+from werkzeug.security import check_password_hash, generate_password_hash
+
+SESSION_COOKIE = "imggen_session"
+CREDIT_COST_IMAGE = 1
+CREDIT_COST_VIDEO_SECOND = 5
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',
+  status TEXT NOT NULL DEFAULT 'pending',
+  credits INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  approved_at TEXT,
+  approved_by INTEGER
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  csrf_token TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invites (
+  code TEXT PRIMARY KEY,
+  created_by INTEGER NOT NULL,
+  uses_left INTEGER NOT NULL DEFAULT 1,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  delta INTEGER NOT NULL,
+  balance_after INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  job_id TEXT,
+  created_at TEXT NOT NULL
+);
+"""
+
+
+def job_credit_cost(route: str, count: int, video_seconds: float = 0) -> int:
+    """Credits charged for one submitted job."""
+    if route == "i2v":
+        return max(1, int(round(float(video_seconds) * CREDIT_COST_VIDEO_SECOND)))
+    return max(1, int(count) * CREDIT_COST_IMAGE)
+
+
+def can_access_job(user: dict | None, job: dict | None) -> bool:
+    if not user or not job:
+        return False
+    if user.get("role") == "admin":
+        return True
+    return job.get("owner_id") == user.get("id")
+
+
+def material_visible(user: dict | None, item: dict | None) -> bool:
+    if not user or not item:
+        return False
+    if user.get("role") == "admin":
+        return True
+    if item.get("visibility", "public") == "public":
+        return True
+    return item.get("owner_id") == user.get("id")
+
+
+class UserStore:
+    def __init__(self, db_path: Path | str):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+
+    def connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.db_path, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        return con
+
+    def init_db(self) -> None:
+        with self.lock, self.connect() as con:
+            con.executescript(SCHEMA)
+
+    @staticmethod
+    def _row(row) -> dict | None:
+        return dict(row) if row else None
+
+    def create_user(self, email, password, display_name, role="user",
+                    status="pending", credits=0) -> dict:
+        email = str(email).strip().lower()
+        if "@" not in email:
+            raise ValueError("邮箱不合法")
+        if len(str(password)) < 8:
+            raise ValueError("密码至少 8 位")
+        if role not in ("admin", "user") or status not in ("pending", "active", "blocked"):
+            raise ValueError("非法角色或状态")
+        with self.lock, self.connect() as con:
+            cur = con.execute(
+                "INSERT INTO users (email, password_hash, display_name, role, status, credits, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (email, generate_password_hash(str(password)),
+                 str(display_name).strip() or email, role, status, int(credits), utcnow()),
+            )
+            row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    def get_user(self, user_id: int) -> dict | None:
+        with self.connect() as con:
+            return self._row(con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+    def get_user_by_email(self, email: str) -> dict | None:
+        with self.connect() as con:
+            return self._row(con.execute(
+                "SELECT * FROM users WHERE email=?", (str(email).strip().lower(),)).fetchone())
+
+    def authenticate(self, email: str, password: str) -> dict | None:
+        user = self.get_user_by_email(email)
+        if not user or user["status"] == "blocked":
+            return None
+        if check_password_hash(user["password_hash"], str(password)):
+            return user
+        return None
+
+    def list_users(self) -> list[dict]:
+        with self.connect() as con:
+            rows = con.execute(
+                "SELECT id,email,display_name,role,status,credits,created_at "
+                "FROM users ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
+
+    def set_status(self, user_id: int, status: str) -> None:
+        if status not in ("pending", "active", "blocked"):
+            raise ValueError("非法状态")
+        with self.lock, self.connect() as con:
+            con.execute(
+                "UPDATE users SET status=?, approved_at=CASE WHEN ?='active' THEN ? ELSE approved_at END "
+                "WHERE id=?",
+                (status, status, utcnow(), user_id),
+            )
+            if status == "blocked":
+                con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    def set_password(self, user_id: int, password: str) -> None:
+        if len(str(password)) < 8:
+            raise ValueError("密码至少 8 位")
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE users SET password_hash=? WHERE id=?",
+                        (generate_password_hash(str(password)), user_id))
+
+    def _ledger(self, con, user_id, delta, reason, job_id=None) -> int:
+        row = con.execute("SELECT credits FROM users WHERE id=?", (user_id,)).fetchone()
+        if row is None:
+            raise ValueError("用户不存在")
+        balance = int(row["credits"]) + int(delta)
+        if balance < 0:
+            raise ValueError("余额不足")
+        con.execute("UPDATE users SET credits=? WHERE id=?", (balance, user_id))
+        con.execute(
+            "INSERT INTO credit_ledger (user_id, delta, balance_after, reason, job_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, int(delta), balance, reason, job_id, utcnow()),
+        )
+        return balance
+
+    def add_credits(self, user_id, delta, reason, job_id=None) -> int:
+        with self.lock, self.connect() as con:
+            return self._ledger(con, user_id, delta, reason, job_id)
+
+    def reserve_credits(self, user_id, amount, job_id) -> bool:
+        amount = int(amount)
+        if amount <= 0:
+            return True
+        with self.lock, self.connect() as con:
+            row = con.execute("SELECT credits FROM users WHERE id=?", (user_id,)).fetchone()
+            if row is None or int(row["credits"]) < amount:
+                return False
+            self._ledger(con, user_id, -amount, "job_reserve", job_id)
+            return True
+
+    def refund_credits(self, user_id, amount, job_id) -> None:
+        if int(amount) > 0:
+            with self.lock, self.connect() as con:
+                self._ledger(con, user_id, int(amount), "job_refund", job_id)
+
+    def create_session(self, user_id, ip="", user_agent="") -> tuple[str, str]:
+        token = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(24)
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(timespec="seconds")
+        with self.lock, self.connect() as con:
+            con.execute(
+                "INSERT INTO sessions (user_id, token_hash, csrf_token, expires_at, ip, user_agent, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, token_hash, csrf, expires, ip, user_agent, utcnow()),
+            )
+        return token, csrf
+
+    def _session_row(self, token: str):
+        if not token:
+            return None
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        with self.connect() as con:
+            return con.execute(
+                "SELECT s.*, u.id AS uid FROM sessions s JOIN users u ON u.id=s.user_id "
+                "WHERE s.token_hash=? AND s.expires_at>?", (token_hash, utcnow())).fetchone()
+
+    def user_from_session(self, token: str) -> dict | None:
+        row = self._session_row(token)
+        return self.get_user(row["uid"]) if row else None
+
+    def csrf_from_session(self, token: str) -> str:
+        row = self._session_row(token)
+        return row["csrf_token"] if row else ""
+
+    def delete_session(self, token: str) -> None:
+        if not token:
+            return
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+
+    def delete_user_sessions(self, user_id: int) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
+        code = secrets.token_urlsafe(9)
+        with self.lock, self.connect() as con:
+            con.execute(
+                "INSERT INTO invites (code, created_by, uses_left, expires_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (code, created_by, int(uses_left), expires_at, utcnow()),
+            )
+        return code
+
+    def consume_invite(self, code: str) -> bool:
+        if not code:
+            return False
+        with self.lock, self.connect() as con:
+            row = con.execute("SELECT * FROM invites WHERE code=?", (code,)).fetchone()
+            if not row or int(row["uses_left"]) <= 0:
+                return False
+            if row["expires_at"] and row["expires_at"] < utcnow():
+                return False
+            con.execute("UPDATE invites SET uses_left=uses_left-1 WHERE code=?", (code,))
+            return True
+
+    def list_invites(self) -> list[dict]:
+        with self.connect() as con:
+            rows = con.execute("SELECT * FROM invites ORDER BY created_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_invite(self, code: str) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM invites WHERE code=?", (code,))
+
+
+def _cookie_user(store: UserStore) -> dict | None:
+    return store.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
+
+
+def login_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        store: UserStore = current_app.extensions["user_store"]
+        user = _cookie_user(store)
+        if not user:
+            return jsonify({"error": "未登录"}), 401
+        g.user = user
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def admin_required(fn):
+    @wraps(fn)
+    @login_required
+    def wrapper(*args, **kwargs):
+        if g.user["role"] != "admin":
+            return jsonify({"error": "需要管理员权限"}), 403
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def csrf_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        store: UserStore = current_app.extensions["user_store"]
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if request.headers.get("X-CSRF-Token") != store.csrf_from_session(token):
+            return jsonify({"error": "CSRF 校验失败"}), 403
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def _public_user(user: dict) -> dict:
+    return {k: user[k] for k in ("id", "email", "display_name", "role", "status", "credits")}
+
+
+def create_auth_blueprint(store: UserStore) -> Blueprint:
+    bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+    @bp.post("/register")
+    def register():
+        data = request.get_json(silent=True) or {}
+        email = str(data.get("email") or "").strip().lower()
+        password = str(data.get("password") or "")
+        name = str(data.get("display_name") or "").strip()
+        if "@" not in email or len(password) < 8:
+            return jsonify({"error": "邮箱或密码不合法"}), 400
+        if store.get_user_by_email(email):
+            return jsonify({"error": "注册失败"}), 409
+        invited = store.consume_invite(str(data.get("invite_code") or ""))
+        try:
+            user = store.create_user(email, password, name,
+                                     status="active" if invited else "pending")
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"user": _public_user(user)}), 201
+
+    @bp.post("/login")
+    def login():
+        data = request.get_json(silent=True) or {}
+        user = store.authenticate(str(data.get("email") or ""), str(data.get("password") or ""))
+        if not user:
+            return jsonify({"error": "邮箱或密码错误"}), 401
+        token, csrf = store.create_session(user["id"], request.remote_addr or "",
+                                           request.user_agent.string)
+        resp = jsonify({"user": _public_user(user), "csrf": csrf})
+        resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
+                        secure=request.is_secure, max_age=30 * 86400)
+        return resp
+
+    @bp.post("/logout")
+    def logout():
+        store.delete_session(request.cookies.get(SESSION_COOKIE, ""))
+        resp = jsonify({"ok": True})
+        resp.delete_cookie(SESSION_COOKIE)
+        return resp
+
+    @bp.get("/me")
+    def me():
+        user = _cookie_user(store)
+        if not user:
+            return jsonify({"error": "未登录"}), 401
+        csrf = store.csrf_from_session(request.cookies.get(SESSION_COOKIE, ""))
+        return jsonify({"user": _public_user(user), "csrf": csrf})
+
+    return bp
+
+
+def create_admin_blueprint(store: UserStore) -> Blueprint:
+    bp = Blueprint("admin", __name__, url_prefix="/api/admin")
+
+    @bp.get("/users")
+    @admin_required
+    def users():
+        return jsonify({"users": store.list_users()})
+
+    @bp.post("/users/<int:user_id>/approve")
+    @admin_required
+    @csrf_required
+    def approve(user_id):
+        store.set_status(user_id, "active")
+        return jsonify({"ok": True})
+
+    @bp.post("/users/<int:user_id>/block")
+    @admin_required
+    @csrf_required
+    def block(user_id):
+        store.set_status(user_id, "blocked")
+        return jsonify({"ok": True})
+
+    @bp.post("/users/<int:user_id>/unblock")
+    @admin_required
+    @csrf_required
+    def unblock(user_id):
+        store.set_status(user_id, "active")
+        return jsonify({"ok": True})
+
+    @bp.post("/users/<int:user_id>/credits")
+    @admin_required
+    @csrf_required
+    def credits(user_id):
+        data = request.get_json(silent=True) or {}
+        try:
+            delta = int(data.get("delta"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "积分必须是整数"}), 400
+        if delta == 0:
+            return jsonify({"error": "积分不能为 0"}), 400
+        try:
+            balance = store.add_credits(user_id, delta, "admin")
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "credits": balance})
+
+    @bp.post("/users/<int:user_id>/reset-password")
+    @admin_required
+    @csrf_required
+    def reset_password(user_id):
+        data = request.get_json(silent=True) or {}
+        password = str(data.get("password") or "")
+        if len(password) < 8:
+            return jsonify({"error": "密码至少 8 位"}), 400
+        store.set_password(user_id, password)
+        store.delete_user_sessions(user_id)
+        return jsonify({"ok": True})
+
+    @bp.get("/invites")
+    @admin_required
+    def list_invites():
+        return jsonify({"invites": store.list_invites()})
+
+    @bp.post("/invites")
+    @admin_required
+    @csrf_required
+    def create_invite():
+        data = request.get_json(silent=True) or {}
+        try:
+            uses = max(1, min(100, int(data.get("uses_left") or 1)))
+        except (TypeError, ValueError):
+            uses = 1
+        code = store.create_invite(g.user["id"], uses)
+        return jsonify({"code": code, "uses_left": uses}), 201
+
+    @bp.post("/invites/<code>/revoke")
+    @admin_required
+    @csrf_required
+    def revoke_invite(code):
+        store.revoke_invite(code)
+        return jsonify({"ok": True})
+
+    return bp
