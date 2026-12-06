@@ -9,6 +9,7 @@ import hashlib
 import secrets
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -17,6 +18,26 @@ from flask import Blueprint, current_app, g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 SESSION_COOKIE = "imggen_session"
+_ATTEMPT_LOCK = threading.Lock()
+_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _rate_allowed(key: str, limit: int = 10, window: int = 60) -> bool:
+    now = time.time()
+    with _ATTEMPT_LOCK:
+        hits = [t for t in _ATTEMPTS.get(key, []) if now - t < window]
+        if len(hits) >= limit:
+            _ATTEMPTS[key] = hits
+            return False
+        hits.append(now)
+        _ATTEMPTS[key] = hits
+        return True
+
+
+def _clear_rate(key: str) -> None:
+    with _ATTEMPT_LOCK:
+        _ATTEMPTS.pop(key, None)
+
 CREDIT_COST_IMAGE = 1
 CREDIT_COST_VIDEO_SECOND = 5
 
@@ -328,6 +349,9 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
 
     @bp.post("/register")
     def register():
+        ip = request.remote_addr or "unknown"
+        if not _rate_allowed("register:" + ip, limit=5):
+            return jsonify({"error": "注册过于频繁，请稍后再试"}), 429
         data = request.get_json(silent=True) or {}
         email = str(data.get("email") or "").strip().lower()
         password = str(data.get("password") or "")
@@ -346,10 +370,14 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
 
     @bp.post("/login")
     def login():
+        ip = request.remote_addr or "unknown"
+        if not _rate_allowed("login:" + ip):
+            return jsonify({"error": "尝试过于频繁，请稍后再试"}), 429
         data = request.get_json(silent=True) or {}
         user = store.authenticate(str(data.get("email") or ""), str(data.get("password") or ""))
         if not user:
             return jsonify({"error": "邮箱或密码错误"}), 401
+        _clear_rate("login:" + ip)
         token, csrf = store.create_session(user["id"], request.remote_addr or "",
                                            request.user_agent.string)
         resp = jsonify({"user": _public_user(user), "csrf": csrf})

@@ -2955,7 +2955,7 @@ def _list_costume_outfits() -> list:
     with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
         _ensure_costume_outfit_schema(db)
         rows = db.execute("SELECT details FROM outfits ORDER BY updated DESC").fetchall()
-    return [json.loads(row[0]) for row in rows]
+    return [d for d in (json.loads(row[0]) for row in rows) if _ref_item_visible(d)]
 
 
 @app.post("/api/ref_costumes/outfits")
@@ -3001,10 +3001,18 @@ def api_save_costume_outfit():
     details = {
         "id": outfit_id or uuid.uuid4().hex[:24], "label": label, "notes": notes,
         "tags": list(dict.fromkeys(tag.strip() for tag in tags)), "items": items,
+        "owner_id": g.user["id"], "visibility": "private",
     }
     COSTUME_OUTFIT_DB.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
         _ensure_costume_outfit_schema(db)
+        if outfit_id:
+            old = db.execute("SELECT details FROM outfits WHERE id=?", (outfit_id,)).fetchone()
+            if old:
+                old_details = json.loads(old[0])
+                if not _ref_item_editable(old_details):
+                    abort(403)
+                details = {**old_details, **details}
         values = (json.dumps(details, ensure_ascii=False), preview.getvalue(), time.time(), details["id"])
         if outfit_id:
             updated = db.execute("UPDATE outfits SET details = ?, preview = ?, updated = ? WHERE id = ?", values)
@@ -3023,6 +3031,10 @@ def api_costume_outfit_img(name: str):
         _ensure_costume_outfit_schema(db)
         row = db.execute("SELECT preview FROM outfits WHERE id = ?", (Path(name).stem,)).fetchone()
     if row is None:
+        abort(404)
+    with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
+        details_row = db.execute("SELECT details FROM outfits WHERE id=?", (Path(name).stem,)).fetchone()
+    if not details_row or not _ref_item_visible(json.loads(details_row[0])):
         abort(404)
     response = send_file(io.BytesIO(row[0]), mimetype="image/webp")
     response.cache_control.no_store = True
