@@ -52,6 +52,10 @@ tmp/             临时文件
 |---|---|
 | `AUTODL_HOST` | AutoDL 实例 SSH 地址 |
 | `AUTODL_PORT` | AutoDL 实例 SSH 端口 |
+| `SSH_KEY` | SSH 私钥路径，默认 `~/.ssh/id_ed25519` |
+| `AUTODL_TOKEN_FILE` | AutoDL API Token 文件，默认 `data/autodl_token` |
+| `HF_TOKEN_FILE` | 本机 Hugging Face Token 文件，默认 `data/hf_token` |
+| `HF_TOKEN_REMOTE` | 远端实例上的 HF Token 路径，默认 `~/.hf_token` |
 | `HF_BUCKET` | 可选，Hugging Face 桶地址（`hf://buckets/<user>/<bucket>`），用于大文件中转 |
 
 ComfyUI 默认地址为 `127.0.0.1:8188`，可在 `app.py` 顶部的路径常量中调整。远端工作目录、Python 路径和启动脚本同样在 `app.py` 顶部集中定义。
@@ -71,10 +75,10 @@ DEPLOYMENT.md          部署示例（systemd + Nginx）
 
 ## 密钥
 
-仓库不包含 SSH 私钥、AutoDL Token 或 Hugging Face Token。代码中的 `/root/.ssh/id_ed25519`、`/root/.autodl_token`、`/root/.hf_token` 只是运行时路径，需要自行创建，并建议设置为仅 owner 可读：
+仓库不包含 SSH 私钥、AutoDL Token 或 Hugging Face Token。密钥路径通过环境变量配置（见上表），需要自行创建对应文件，并建议设置为仅 owner 可读：
 
 ```bash
-chmod 600 /root/.ssh/id_ed25519 /root/.autodl_token /root/.hf_token
+chmod 600 ~/.ssh/id_ed25519 data/autodl_token data/hf_token
 ```
 
 ## 说明

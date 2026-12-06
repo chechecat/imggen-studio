@@ -41,7 +41,7 @@ for _d in (OUT_DIR, TMP_DIR, OUT_THUMB_DIR):
     _d.mkdir(exist_ok=True)
 
 VAST = "/root/venv/bin/vastai"
-SSH_KEY = "/root/.ssh/id_ed25519"
+SSH_KEY = os.environ.get("SSH_KEY", str(Path.home() / ".ssh" / "id_ed25519"))
 POSE_SKILL = "/root/pose-skill"
 REMOTE_PY = "/venv/main/bin/python"
 REMOTE_COMFY = "/workspace/ComfyUI"
@@ -213,6 +213,7 @@ MAX_ITEMS = 50
 HF_CLI = "/root/venv/bin/hf"
 HF_CLI_REMOTE = "/venv/main/bin/hf"
 HF_BUCKET = os.environ.get("HF_BUCKET", "").rstrip("/")
+HF_TOKEN_REMOTE = os.environ.get("HF_TOKEN_REMOTE", "~/.hf_token")
 DIRECT_MAX = 64 * 1024          # ≤64KB 才尝试直连 scp
 IMG_COMPRESS_MIN = 256 * 1024   # 大于 256KB 的输入图先转 JPEG
 IMG_JPEG_QUALITY = 92
@@ -231,7 +232,8 @@ AUTODL_DEFAULT = {
 }
 AUTODL_ROUTES = ("t2i", "edit", "pose", "vnccs")
 AUTODL_API_BASE = "https://api.autodl.com"
-AUTODL_TOKEN = Path("/root/.autodl_token")
+AUTODL_TOKEN = Path(os.environ.get("AUTODL_TOKEN_FILE", str(APP_DIR / "data" / "autodl_token")))
+HF_TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", str(APP_DIR / "data" / "hf_token")))
 
 app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
 
@@ -424,7 +426,7 @@ def autodl_save(host: str, port: int, inst_uuid: str | None = None) -> None:
 
 def _autodl_api(path: str, body: dict) -> dict:
     if not AUTODL_TOKEN.is_file():
-        raise RuntimeError("未配置 AutoDL API Token（/root/.autodl_token），无法自动关机")
+        raise RuntimeError(f"未配置 AutoDL API Token（{AUTODL_TOKEN}），无法自动关机")
     token = AUTODL_TOKEN.read_text(encoding="utf-8").strip()
     req = urllib.request.Request(
         AUTODL_API_BASE + path,
@@ -561,7 +563,7 @@ def _hf_env() -> dict:
         env.pop(k, None)
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
         env[k] = "http://127.0.0.1:7890"
-    token_file = Path("/root/.hf_token")
+    token_file = HF_TOKEN_FILE
     if token_file.is_file():
         env["HF_TOKEN"] = token_file.read_text().strip()
     return env
@@ -579,7 +581,7 @@ def _push_via_bucket(host: str, port: int, local: str, job_id: str) -> None:
         raise RuntimeError(f"上传到桶失败: {(p.stderr or p.stdout).strip()[-300:]}")
     rc, out, err = _ssh(
         host, port,
-        f"mkdir -p /root/jobs/{job_id}/in && HF_TOKEN=$(cat /root/.hf_token) "
+        f"mkdir -p /root/jobs/{job_id}/in && HF_TOKEN=$(cat {HF_TOKEN_REMOTE}) "
         f"/venv/main/bin/hf buckets cp {HF_BUCKET}/{rel} /root/jobs/{job_id}/in/{name}",
         timeout=180,
     )
@@ -616,7 +618,7 @@ def _fetch_via_bucket(host: str, port: int, remote: str, local: str, job_id: str
     rel = f"out/{job_id}/{Path(remote).name}"
     rc, out, err = _ssh(
         host, port,
-        f"HF_TOKEN=$(cat /root/.hf_token) /venv/main/bin/hf buckets cp "
+        f"HF_TOKEN=$(cat {HF_TOKEN_REMOTE}) /venv/main/bin/hf buckets cp "
         f"{shlex.quote(remote)} {HF_BUCKET}/{rel}",
         timeout=180,
     )
@@ -640,10 +642,10 @@ def _hf_cp(src: str, dst: str, timeout: int = 300) -> None:
 
 
 def _pod_hf_cp(host: str, port: int, src: str, dst: str, timeout: int = 300) -> None:
-    """实例内 hf buckets cp（需要 /root/.hf_token）。"""
+    """实例内 hf buckets cp（需要 HF_TOKEN_REMOTE 指向的 token 文件）。"""
     rc, out, err = _ssh(
         host, port,
-        f"HF_TOKEN=$(cat /root/.hf_token) {HF_CLI_REMOTE} buckets cp "
+        f"HF_TOKEN=$(cat {HF_TOKEN_REMOTE}) {HF_CLI_REMOTE} buckets cp "
         f"{shlex.quote(src)} {shlex.quote(dst)}",
         timeout=timeout,
     )
@@ -719,7 +721,7 @@ def _stage_inputs_via_bucket(job: dict, host: str, port: int) -> None:
     rc, out, err = _ssh(
         host, port,
         f"mkdir -p {root}/in && rm -f /tmp/inputs.tar.gz && "
-        f"HF_TOKEN=$(cat /root/.hf_token) {HF_CLI_REMOTE} buckets cp "
+        f"HF_TOKEN=$(cat {HF_TOKEN_REMOTE}) {HF_CLI_REMOTE} buckets cp "
         f"{HF_BUCKET}/{rel} /tmp/inputs.tar.gz && "
         f"tar xzf /tmp/inputs.tar.gz -C {root}/in && ls {root}/in",
         timeout=300,
@@ -788,7 +790,7 @@ def _fetch_outputs_via_bucket(job: dict, host: str, port: int,
         host, port,
         f"cd {root} && fail=0; pids=\"\"; "
         f"for p in outputs.part.*; do "
-        f"HF_TOKEN=$(cat /root/.hf_token) {HF_CLI_REMOTE} buckets cp \"$p\" "
+        f"HF_TOKEN=$(cat {HF_TOKEN_REMOTE}) {HF_CLI_REMOTE} buckets cp \"$p\" "
         f"\"{HF_BUCKET}/out/{job_id}/$p\" >/dev/null 2>&1 & "
         f"pids=\"$pids $!\"; done; "
         f"for pid in $pids; do wait $pid || fail=$((fail+1)); done; "
