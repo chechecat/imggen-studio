@@ -341,6 +341,14 @@ JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 def _save_jobs() -> None:
     with JOBS_LOCK:
+        for _job in JOBS.values():
+            if (_job.get("status") == "failed" and not _job.get("cancel")
+                    and _job.get("credits_charged") and not _job.get("credits_refunded")):
+                amount = int(_job.get("credits_charged") or 0)
+                owner = _job.get("owner_id")
+                if amount > 0 and owner:
+                    USER_STORE.refund_credits(owner, amount, _job.get("id"))
+                _job["credits_refunded"] = True
         try:
             tmp = JOBS_FILE.with_suffix(".tmp")
             tmp.write_text(json.dumps(JOBS, ensure_ascii=False), encoding="utf-8")
@@ -1707,6 +1715,18 @@ def _read_pose_people() -> dict:
     return annotations
 
 
+def _ref_item_visible(it: dict) -> bool:
+    return material_visible(g.user, {
+        "owner_id": it.get("owner_id"),
+        "visibility": it.get("visibility", "public"),
+    })
+
+
+def _ref_item_editable(it: dict) -> bool:
+    return bool(g.user.get("role") == "admin" or (
+        it.get("owner_id") is not None and it.get("owner_id") == g.user.get("id")))
+
+
 @app.get("/api/ref_poses")
 def api_ref_poses():
     meta = _pose_meta()
@@ -1721,6 +1741,8 @@ def api_ref_poses():
                 continue
             stem = p.stem
             it = meta.get(stem, {})
+            if not _ref_item_visible(it):
+                continue
             suffix = stem.rsplit("_", 1)[-1]
             family, code = _pose_ref_group(stem, it)
             guidance = annotations.get(f"details:{p.name}", {})
@@ -1755,6 +1777,8 @@ def api_ref_pose_people():
     path = REF_POSE_DIR / name
     if not path.is_file():
         return jsonify({"error": "姿势不存在"}), 404
+    if not _ref_item_editable(_pose_meta().get(path.stem, {})):
+        return jsonify({"error": "无权修改该姿势"}), 403
     family, code = _pose_ref_group(path.stem, _pose_meta().get(path.stem, {}))
     key = f"{family}|{code}"
     guidance = {}
@@ -1807,6 +1831,8 @@ def api_ref_pose_img(name: str):
 def api_ref_pose_thumb(name: str):
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(png|webp)", name):
         abort(400)
+    if not _ref_item_visible(_pose_meta().get(Path(name).stem, {})):
+        abort(404)
     thumb = REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp"
     if thumb.is_file():
         return send_from_directory(REF_POSE_THUMB_DIR, thumb.name, mimetype="image/webp")
@@ -1817,6 +1843,27 @@ def api_ref_pose_thumb(name: str):
 
 
 _PORTRAIT_META_CACHE: dict = {"mtime": 0.0, "map": {}}
+
+
+def _update_pose_meta(stem: str, updates: dict) -> None:
+    raw = []
+    if POSE_META_FILE.is_file():
+        try:
+            data = json.loads(POSE_META_FILE.read_text(encoding="utf-8"))
+            raw = data if isinstance(data, list) else []
+        except Exception:  # noqa: BLE001
+            raw = []
+    for it in raw:
+        if isinstance(it, dict) and str(it.get("id") or "") == stem:
+            it.update(updates)
+            break
+    else:
+        raw.append({"id": stem, **updates})
+    POSE_META_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = POSE_META_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(POSE_META_FILE)
+    _POSE_META_CACHE["mtime"] = 0.0
 
 
 def _portrait_meta() -> dict:
@@ -1870,6 +1917,8 @@ def api_ref_portraits():
                 continue
             stem = p.stem
             it = meta.get(stem, {})
+            if not _ref_item_visible(it):
+                continue
             rows.append({
                 "name": p.name,
                 "id": stem,
@@ -1896,6 +1945,8 @@ def api_ref_portrait_meta():
     if not (REF_PORTRAIT_DIR / name).is_file():
         return jsonify({"error": "头像不存在"}), 404
     stem = Path(name).stem
+    if not _ref_item_editable(_portrait_meta().get(stem, {})):
+        return jsonify({"error": "无权修改该头像"}), 403
     updates: dict = {}
     for src, dst, limit in (("label", "标题", 100), ("category", "分区", 40),
                             ("hair", "发长", 40), ("hairstyle", "发型名称", 100)):
@@ -1927,6 +1978,8 @@ def api_ref_portrait_img(name: str):
         abort(400)
     if not (REF_PORTRAIT_DIR / name).is_file():
         abort(404)
+    if not _ref_item_visible(_portrait_meta().get(Path(name).stem, {})):
+        abort(404)
     return send_from_directory(REF_PORTRAIT_DIR, name, mimetype="image/webp")
 
 
@@ -1935,6 +1988,8 @@ def api_ref_portrait_thumb(name: str):
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.webp", name):
         abort(400)
     if not (REF_PORTRAIT_DIR / name).is_file():
+        abort(404)
+    if not _ref_item_visible(_portrait_meta().get(Path(name).stem, {})):
         abort(404)
     return send_from_directory(REF_PORTRAIT_DIR, name, mimetype="image/webp")
 
@@ -1977,6 +2032,18 @@ def _prompt_preset_fields(meta: dict, title: str, category: str) -> dict:
     return {"generation_preset": preset, "effective_generation_preset": preset or category_default}
 
 
+def _prompt_entry_visible(m: dict) -> bool:
+    return material_visible(g.user, {
+        "owner_id": m.get("owner_id"),
+        "visibility": m.get("visibility", "public"),
+    })
+
+
+def _prompt_entry_editable(m: dict) -> bool:
+    return bool(g.user.get("role") == "admin" or (
+        m.get("owner_id") is not None and m.get("owner_id") == g.user.get("id")))
+
+
 @app.get("/api/prompts")
 def api_prompts():
     meta = _read_prompt_meta()
@@ -1985,6 +2052,8 @@ def api_prompts():
         for p in sorted(PROMPT_DIR.glob("*.txt")):
             if re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", p.name):
                 m = meta.get(p.name, {}) if isinstance(meta, dict) else {}
+                if not _prompt_entry_visible(m):
+                    continue
                 try:
                     raw = p.read_text(encoding="utf-8")
                 except OSError:
@@ -2038,7 +2107,13 @@ def api_prompt_save():
         if data.get("create_only") and p.exists():
             return jsonify({"error": "同名提示词已存在，请换个文件名"}), 409
         meta = _read_prompt_meta()
-        entry = {**meta.get(name, {}), "title": title, "category": category, "description": description}
+        old_entry = meta.get(name, {})
+        if old_entry and not _prompt_entry_editable(old_entry):
+            return jsonify({"error": "无权修改该提示词"}), 403
+        entry = {**old_entry, "title": title, "category": category, "description": description}
+        if not old_entry:
+            entry["owner_id"] = g.user["id"]
+            entry["visibility"] = "private"
         if negative is None:
             text, legacy_negative = split_legacy_prompt(text)
             negative = legacy_negative or entry.get("negative", "")
@@ -2062,6 +2137,8 @@ def api_prompt(name: str):
         if not p.is_file():
             return jsonify({"error": "提示词不存在"}), 404
         meta = _read_prompt_meta().get(name, {})
+        if not _prompt_entry_visible(meta):
+            return jsonify({"error": "提示词不存在"}), 404
         text = p.read_text(encoding="utf-8")
     if "negative" in meta:
         negative = meta["negative"]
@@ -2079,6 +2156,11 @@ def api_prompt_example(name: str):
         abort(400)
     if not (PROMPT_EXAMPLE_DIR / name).is_file():
         abort(404)
+    stem = Path(name).stem
+    with PROMPT_META_LOCK:
+        meta = _read_prompt_meta().get(stem + ".txt", {})
+    if not _prompt_entry_visible(meta):
+        abort(404)
     return send_from_directory(PROMPT_EXAMPLE_DIR, name, mimetype="image/webp")
 
 
@@ -2088,6 +2170,9 @@ def api_prompt_example_upload():
     up = request.files.get("file")
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name) or not (PROMPT_DIR / name).is_file():
         return jsonify({"error": "提示词不存在"}), 404
+    with PROMPT_META_LOCK:
+        if not _prompt_entry_editable(_read_prompt_meta().get(name, {})):
+            return jsonify({"error": "无权修改该提示词"}), 403
     if not up or not up.filename:
         return jsonify({"error": "缺少图片"}), 400
     try:
@@ -2112,6 +2197,8 @@ def api_prompt_delete():
     if not p.is_file():
         return jsonify({"error": "提示词不存在"}), 404
     with PROMPT_META_LOCK:
+        if not _prompt_entry_editable(_read_prompt_meta().get(name, {})):
+            return jsonify({"error": "无权删除该提示词"}), 403
         p.unlink()
         meta = _read_prompt_meta()
         meta.pop(name, None)
@@ -2416,6 +2503,8 @@ def _lib_image_ref(field: str, directory: Path) -> str | None:
 
 @app.post("/api/studio/jobs")
 def api_studio_create():
+    if g.user.get("status") != "active":
+        return jsonify({"error": "账号未通过审核或已被封禁"}), 403
     mode = request.form.get("mode", "compose").strip()
     generic = mode == "compose" and request.form.get("reference_layout") == "generic"
     prompt = (request.form.get("prompt") or "").strip()[:2000]
@@ -2754,6 +2843,11 @@ def api_studio_create():
         "created": datetime.now().isoformat(timespec="seconds"),
         "items": items,
     }
+    cost = job_credit_cost(route, count, video_seconds if mode == "i2v" else 0)
+    if not USER_STORE.reserve_credits(g.user["id"], cost, job_id):
+        return jsonify({"error": "积分不足"}), 402
+    job["credits_charged"] = cost
+    job["credits_refunded"] = False
     _enqueue_generation(job)
     return jsonify({"job_id": job_id, "total": len(items), "platform": platform,
                     "instance": instance_id, **_generation_position(job)})
@@ -2781,6 +2875,7 @@ def api_library_save():
         _update_portrait_meta(Path(name).stem, {
             "标题": f"个人补充 {stamp}", "分区": "个人补充",
             "发长": "未标注", "发型名称": "",
+            "owner_id": g.user["id"], "visibility": "private",
         })
         return jsonify({"ok": True, "name": name})
     if kind == "pose":
@@ -2789,6 +2884,10 @@ def api_library_save():
         name = f"user_{stamp}_{uuid.uuid4().hex[:6]}.png"
         import shutil
         shutil.copy2(src, REF_POSE_DIR / name)
+        _update_pose_meta(Path(name).stem, {
+            "owner_id": g.user["id"], "visibility": "private",
+            "分类": "个人补充",
+        })
         try:
             from PIL import Image
             with Image.open(src) as im:
@@ -2816,6 +2915,9 @@ def api_library_delete():
         return jsonify({"error": "未知类型"}), 400
     if not target.is_file():
         return jsonify({"error": "素材不存在"}), 404
+    meta = _portrait_meta() if kind == "avatar" else _pose_meta()
+    if not _ref_item_editable(meta.get(Path(name).stem, {})):
+        return jsonify({"error": "无权删除该素材"}), 403
     target.unlink()
     if kind == "pose":
         (REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp").unlink(missing_ok=True)
@@ -2824,11 +2926,13 @@ def api_library_delete():
 
 @app.get("/api/ref_costumes")
 def api_ref_costumes():
+    metadata = _read_costume_metadata()
     files = [path for path in REF_COSTUME_DIR.glob("*.webp")
-             if re.fullmatch(r"[a-f0-9]{24}\.webp", path.name) and path.is_file()]
+             if re.fullmatch(r"[a-f0-9]{24}\.webp", path.name) and path.is_file()
+             and _ref_item_visible(metadata.get(path.stem, {}))]
     files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     return jsonify({"costumes": [{"name": path.name, "label": f"个人服装 · {path.stem[:6]}"} for path in files],
-                    "metadata": _read_costume_metadata(), "outfits": _list_costume_outfits()})
+                    "metadata": metadata, "outfits": _list_costume_outfits()})
 
 
 def _ensure_costume_outfit_schema(db):
@@ -2940,10 +3044,16 @@ def api_ref_costume_metadata():
     label, prompt = label.strip(), prompt.strip()
     if not label or len(label) > 80 or len(prompt) > 600:
         return jsonify({"error": "请填写服装名称，提示词最多 600 字"}), 400
-    details = {"label": label, "prompt": prompt}
     try:
         with COSTUME_META_LOCK:
             metadata = _read_costume_metadata()
+            old = metadata.get(key, {})
+            if old and not _ref_item_editable(old):
+                return jsonify({"error": "无权修改该服装"}), 403
+            details = {**old, "label": label, "prompt": prompt}
+            if not old:
+                details["owner_id"] = g.user["id"]
+                details["visibility"] = "private"
             metadata[key] = details
             REF_COSTUME_DIR.mkdir(parents=True, exist_ok=True)
             pending = COSTUME_META_FILE.with_suffix(".tmp")
@@ -2957,6 +3067,8 @@ def api_ref_costume_metadata():
 @app.get("/api/ref_costume_img/<name>")
 def api_ref_costume_img(name: str):
     if not re.fullmatch(r"[a-f0-9]{24}\.webp", name):
+        abort(404)
+    if not _ref_item_visible(_read_costume_metadata().get(Path(name).stem, {})):
         abort(404)
     return send_from_directory(REF_COSTUME_DIR, name, mimetype="image/webp")
 
@@ -2993,6 +3105,15 @@ def api_library_upload():
                         temporary.replace(target)
                     finally:
                         temporary.unlink(missing_ok=True)
+            with COSTUME_META_LOCK:
+                metadata = _read_costume_metadata()
+                metadata[Path(name).stem] = {
+                    "label": f"个人服装 · {name[:6]}", "prompt": "",
+                    "owner_id": g.user["id"], "visibility": "private",
+                }
+                pending = COSTUME_META_FILE.with_suffix(".tmp")
+                pending.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+                pending.replace(COSTUME_META_FILE)
             return jsonify({"ok": True, "name": name, "label": f"个人服装 · {name[:6]}"})
         if kind == "avatar":
             REF_PORTRAIT_DIR.mkdir(parents=True, exist_ok=True)
@@ -3002,12 +3123,17 @@ def api_library_upload():
             _update_portrait_meta(Path(name).stem, {
                 "标题": f"个人补充 {stamp}", "分区": "个人补充",
                 "发长": "未标注", "发型名称": "",
+                "owner_id": g.user["id"], "visibility": "private",
             })
             return jsonify({"ok": True, "name": name})
         if kind == "pose":
             REF_POSE_DIR.mkdir(parents=True, exist_ok=True)
             REF_POSE_THUMB_DIR.mkdir(parents=True, exist_ok=True)
             name = f"user_{stamp}_{uid}.png"
+            _update_pose_meta(Path(name).stem, {
+                "owner_id": g.user["id"], "visibility": "private",
+                "分类": "个人补充",
+            })
             with Image.open(up.stream) as im:
                 im = im.convert("RGB")
                 im.save(REF_POSE_DIR / name, "PNG")
