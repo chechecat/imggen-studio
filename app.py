@@ -1,0 +1,3729 @@
+#!/usr/bin/env python3
+"""极简出图服务：Flask 单文件，调度 Vast 实例跑 qwen21-nsfw-pose 四条路线。
+
+路线：t2i（纯提示词）/ edit（保脸改图）/ pose（姿势迁移）/ vnccs（姿势库）。
+只接受 running 的实例；任务串行执行；状态放内存，重启即丢，结果图留在 out/。
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import sqlite3
+import tarfile
+import tempfile
+import time
+import subprocess
+import threading
+import urllib.request
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+
+try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
+    from PIL import Image, ImageOps
+except Exception:  # noqa: BLE001
+    Image = None
+    ImageOps = None
+
+APP_DIR = Path(__file__).resolve().parent
+OUT_DIR = APP_DIR / "out"
+OUT_THUMB_DIR = APP_DIR / "data" / "out_thumbs"
+TMP_DIR = APP_DIR / "tmp"
+for _d in (OUT_DIR, TMP_DIR, OUT_THUMB_DIR):
+    _d.mkdir(exist_ok=True)
+
+VAST = "/root/venv/bin/vastai"
+SSH_KEY = "/root/.ssh/id_ed25519"
+POSE_SKILL = "/root/pose-skill"
+REMOTE_PY = "/venv/main/bin/python"
+REMOTE_COMFY = "/workspace/ComfyUI"
+REMOTE_VNCCS_LIB = "/workspace/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
+POSE_LIB = Path("/root/pose-skill/pose_library")
+POSE_LABELS_FILE = APP_DIR / "pose_labels.json"
+POSE_THUMBS = APP_DIR / "data" / "pose_thumbs"
+PROMPT_DIR = APP_DIR / "data" / "prompts"
+PROMPT_META_FILE = APP_DIR / "data" / "prompt_meta.json"
+PROMPT_EXAMPLE_DIR = APP_DIR / "data" / "prompts" / "examples"
+PROMPT_EXAMPLE_SOURCE_DIR = APP_DIR / "data" / "prompts" / "examples_source"
+PROMPT_META_LOCK = threading.Lock()
+REF_POSE_DIR = APP_DIR / "data" / "ref_poses"
+REF_COSTUME_DIR = APP_DIR / "data" / "ref_costumes"
+COSTUME_META_FILE = REF_COSTUME_DIR / "metadata.json"
+COSTUME_OUTFIT_DB = REF_COSTUME_DIR / "outfits.sqlite3"
+COSTUME_META_LOCK = threading.Lock()
+REF_POSE_THUMB_DIR = APP_DIR / "data" / "ref_pose_thumbs"
+REF_PORTRAIT_DIR = APP_DIR / "data" / "ref_portraits"
+POSE_META_FILE = APP_DIR / "data" / "pose_zh.json"
+POSE_PEOPLE_FILE = POSE_META_FILE.with_name("pose_people.json")
+POSE_PEOPLE_LOCK = threading.Lock()
+PORTRAIT_META_FILE = APP_DIR / "data" / "portrait_zh.json"
+AUTODL_POSELIB_DIR = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
+LORA = "qwen2_1-femaledVaginus-nsfw-v1.3-fine.safetensors"
+LORA_PRESETS = [
+    {"file": LORA,
+     "label": "femaledVaginus v1.3（完整版）", "strength": 1.0, "cfg": 2.5,
+     "width": 1184, "height": 1776, "steps": 20},
+    {"file": "qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors", "manual": False,
+     "label": "femaledVaginus v1.3b（L22-31）", "strength": 1.0, "cfg": 2.5,
+     "width": 1184, "height": 1776, "steps": 20},
+    {"file": "thesealpacas-nsfw-v2.safetensors",
+     "label": "TheseAlpacas v2（网红脸/更露）", "strength": 0.8, "cfg": 4.0,
+     "width": 1152, "height": 1728, "steps": 20},
+    {"file": "Qwen21-Cameltoe.safetensors", "manual": False,
+     "label": "Cameltoe 骆驼趾（触发词 cameltoe）", "strength": 0.8, "cfg": 2.5,
+     "width": 1184, "height": 1776, "steps": 20},
+    {"file": "qwen21-nsfw-image-edit.safetensors", "manual": False,
+     "label": "Image Edit（改图用）", "strength": 0.8, "cfg": 2.5,
+     "width": 1184, "height": 1776, "steps": 20},
+    {"file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
+     "label": "ChatR Turbo 4步（仅 ChatR 底模）", "strength": 1.0, "cfg": 1.0,
+     "width": 1184, "height": 1776, "steps": 4, "sampler": "euler", "scheduler": "simple",
+     "model": "chatr"},
+    {"file": "chatrlabs-omni-turbo-8step-fp32.safetensors", "manual": False,
+     "label": "ChatR Turbo 8步（仅 ChatR 底模）", "strength": 1.0, "cfg": 1.0,
+     "width": 1184, "height": 1776, "steps": 8, "sampler": "euler", "scheduler": "simple",
+     "model": "chatr"},
+]
+QWEN_MODELS = {
+    "noct": ("Noct Q Uncensored（默认）", "NoctQ_V4_int8_convrot.safetensors"),
+    "chatr": ("ChatR Omni Uncensored", "qwen-image-2.1-step90000-INT8-ConvRot-comfy.safetensors"),
+}
+MODEL_ALIASES = {"qwen": "noct"}
+DEFAULT_STEPS, DEFAULT_CFG = 20, 2.5
+COMPOSE_IDENTITY_CFG = 2.5
+COMPOSE_BOTH_NEGATIVE_CFG = 2.5
+DEFAULT_W, DEFAULT_H = 1184, 1776
+TIMEOUT = 900
+# 路线③完成后可选的内容改写（第二段用②的 Edit LoRA，比直接改③提示词可靠）
+POSE_CONTENT_PRESETS = {
+    "naked": "nude, naked, no clothes",
+    "underwear": "wearing underwear",
+    "lingerie": "wearing lace lingerie",
+    "swimsuit": "wearing a swimsuit",
+    "formal": "wearing a formal suit",
+}
+
+STUDIO_RATIOS = {
+    "original": (None, None),
+    "3:4": (1152, 1536),
+    "1:1": (1024, 1024),
+    "4:3": (1536, 1152),
+    "9:16": (864, 1536),
+    "16:9": (1536, 864),
+}
+MINIMAX_VIDEO_STEPS = {"448p": (3,), "544p": (4, 8)}
+VIDEO_SIZES = {
+    "448p": {"landscape": (800, 448), "portrait": (448, 800), "square": (576, 576)},
+    "544p": {"landscape": (960, 544), "portrait": (544, 960), "square": (704, 704)},
+    "480p": {"landscape": (832, 480), "portrait": (480, 832), "square": (640, 640)},
+    "560p": {"landscape": (936, 560), "portrait": (560, 936), "square": (768, 768)},
+    "720p": {"landscape": (1280, 720), "portrait": (720, 1280), "square": (960, 960)},
+}
+VIDEO_MODELS = {
+    "14b": {"label": "Wan 2.2 14B（官方）", "fps": 16, "steps": 8, "cfg": 1.0},
+    "turbowan": {"label": "TurboWan 2.2（试用）", "fps": 16, "steps": 4, "cfg": 1.0},
+    "minimax": {"label": "MiniMax H3 · Sulphur‑3（试用）", "fps": 24, "steps": 8, "cfg": 1.0},
+}
+
+FACESWAP_PROMPT = """[Task]
+Head swap: replace the entire head of the person in Image 1 with the entire head of the person in Image 2.
+
+[Image 1 - target]
+The base image. Keep everything unchanged except the head: body pose, body proportions, neck, shoulders, clothing, lighting, background, camera angle and composition.
+
+[Image 2 - head reference]
+Transfer the complete head: face, facial features, skin tone, ears, head shape, hairline, hairstyle, hair color and hair length. The hair comes from Image 2, not Image 1.
+
+[Rules]
+- Only the head may change. Do not change Image 1's body, clothing, pose or background.
+- Replace Image 1's hairstyle completely with Image 2's hairstyle; do not blend the two hairstyles.
+- Blend the new head at the neck with matching skin tone, skin texture and lighting.
+- Photorealistic, seamless, natural proportions.
+
+[Output]
+One photorealistic image: Image 1's body with Image 2's entire head and hairstyle."""
+FACESWAP_PRESET_FILE = APP_DIR / "data" / "prompts" / "faceswap_preset.txt"
+_FACESWAP_CACHE: dict = {"mtime": 0.0, "text": FACESWAP_PROMPT}
+
+
+def _faceswap_prompt() -> str:
+    try:
+        mtime = FACESWAP_PRESET_FILE.stat().st_mtime
+    except OSError:
+        return FACESWAP_PROMPT
+    if _FACESWAP_CACHE["mtime"] == mtime:
+        return _FACESWAP_CACHE["text"]
+    try:
+        text = FACESWAP_PRESET_FILE.read_text(encoding="utf-8").strip()
+    except Exception:  # noqa: BLE001
+        return FACESWAP_PROMPT
+    if not text:
+        text = FACESWAP_PROMPT
+    _FACESWAP_CACHE.update(mtime=mtime, text=text)
+    return text
+
+
+def pose_transfer_prompt(user: str, identity_desc: str = "", pose_desc: str = "") -> str:
+    """双图组合：沿用路线③验证过的 <image 1>/<image 2> 姿势迁移配方，再附加场景描述。"""
+    parts = ["[Task]\nReplace the body pose of <image 2> with the body pose of <image 1>. "
+             "Keep the character, face, hairstyle, skin tone and identity of <image 2>."]
+    if pose_desc:
+        parts.append(f'[Pose]\nThe target pose is "{pose_desc}". Reproduce it exactly: body orientation, '
+                     "limb positions, leg placement, head direction and the camera view angle.")
+    if identity_desc:
+        parts.append(f'[Character]\nThe character in <image 2>: "{identity_desc}".')
+    parts.append(f"[Scene]\n{user or 'Keep the scene natural and consistent with the character.'}\n"
+                 "Scene details must not change the body pose.")
+    parts.append("[Rules]\nThe output must use the pose from <image 1>, not the original pose of <image 2>. "
+                 "Do not copy the identity, clothing or background of <image 1>.")
+    return "\n\n".join(parts)
+
+
+def compose_prompt(has_identity: bool, has_pose: bool, user: str,
+                   identity_desc: str = "", pose_desc: str = "") -> str:
+    parts = ["[Task]\nGenerate a new character image based on the provided references and user instructions."]
+    if has_identity:
+        text = ("[Identity Reference]\nUse the identity image only as a reference for facial identity "
+                "and facial features. Do not copy its clothing, pose or background.")
+        if identity_desc:
+            text += f'\nReference identity: "{identity_desc}".'
+        parts.append(text)
+    if has_pose:
+        text = ("[Pose Reference]\nUse the pose image as a reference for body posture, limb positions, "
+                "head orientation and gesture. Do not copy the pose reference's facial identity, "
+                "clothing or background.")
+        if pose_desc:
+            text += (f'\nReference pose: "{pose_desc}". Follow this pose precisely, including body '
+                     "orientation, limb placement and the camera view angle.")
+        parts.append(text)
+    parts.append(f"[User Instructions]\n{user or 'Create a natural, well-composed character image.'}")
+    parts.append("[Output Requirements]\nMaintain natural anatomy, realistic proportions, and visual consistency.")
+    return "\n\n".join(parts)
+MAX_ITEMS = 50
+
+# 传输配置：直连中国→Vast 只有 5–12KB/s，超过阈值的文件直接走 HF 桶
+HF_CLI = "/root/venv/bin/hf"
+HF_CLI_REMOTE = "/venv/main/bin/hf"
+HF_BUCKET = os.environ.get("HF_BUCKET", "").rstrip("/")
+DIRECT_MAX = 64 * 1024          # ≤64KB 才尝试直连 scp
+IMG_COMPRESS_MIN = 256 * 1024   # 大于 256KB 的输入图先转 JPEG
+IMG_JPEG_QUALITY = 92
+SHARD_COUNT = 4                 # 结果包分片并行上传（绕单连接限速）
+TIMINGS_FILE = APP_DIR / "data" / "timings.log"
+
+# AutoDL 平台（静态 SSH：实例需保持开机；有 API Token 时支持远程关机）
+AUTODL_PY = "/root/miniconda3/bin/python"
+AUTODL_START = "/root/start_comfy.sh"
+AUTODL_COMFY = "/root/ComfyUI"
+AUTODL_VNCCS_LIB = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
+AUTODL_FILE = APP_DIR / "data" / "autodl.json"
+AUTODL_DEFAULT = {
+    "host": os.environ.get("AUTODL_HOST", ""),
+    "port": int(os.environ.get("AUTODL_PORT") or 0),
+}
+AUTODL_ROUTES = ("t2i", "edit", "pose", "vnccs")
+AUTODL_API_BASE = "https://api.autodl.com"
+AUTODL_TOKEN = Path("/root/.autodl_token")
+
+app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
+
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.RLock()
+SCRIPTED_CANCEL_ROUTES = {"i2v", "t2i", "edit", "faceswap", "compose_both", "compose_identity",
+                          "compose_pose", "compose_none", "compose_reference", "pose"}
+GENERATION_WORKERS: dict[str, tuple[str, int, str]] = {}
+GENERATION_DISPATCHERS: set[tuple[str, str]] = set()
+
+
+def _generation_key(job: dict) -> tuple[str, str]:
+    return job.get("platform", "vast"), job.get("instance") or ""
+
+
+def _queued_generations(key: tuple[str, str]) -> list[dict]:
+    return sorted(
+        (job for job in JOBS.values() if job["status"] == "queued" and _generation_key(job) == key),
+        key=lambda job: job["queue_order"],
+    )
+
+
+def _enqueue_generation(job: dict) -> None:
+    key = _generation_key(job)
+    with JOBS_LOCK:
+        queued = _queued_generations(key)
+        job["queue_order"] = queued[-1]["queue_order"] + 1 if queued else 1
+        job["queue_revision"] = 0
+        JOBS[job["id"]] = job
+        start_dispatcher = key not in GENERATION_DISPATCHERS
+        if start_dispatcher:
+            GENERATION_DISPATCHERS.add(key)
+        _save_jobs()
+    if start_dispatcher:
+        threading.Thread(target=_dispatch_generations, args=(key,), daemon=True).start()
+
+
+def _dispatch_generations(key: tuple[str, str]) -> None:
+    while True:
+        with JOBS_LOCK:
+            queued = _queued_generations(key)
+            if not queued:
+                GENERATION_DISPATCHERS.remove(key)
+                return
+            job = queued[0]
+            job["status"] = "running"
+            _save_jobs()
+        try:
+            _run_job(job["id"])
+        except Exception as exc:
+            with JOBS_LOCK:
+                canceled = job.get("cancel")
+                job["status"] = "canceled" if canceled else "failed"
+                job["error"] = "已取消" if canceled else str(exc)[:300]
+                for item in job["items"]:
+                    if item["status"] in ("pending", "running"):
+                        item["status"] = job["status"]
+                        item["error"] = job["error"]
+                job["failed"] = sum(item["status"] == "failed" for item in job["items"])
+                _save_jobs()
+
+
+def _generation_position(job: dict) -> dict:
+    return {"id": job["id"], "queue_order": job.get("queue_order"), "queue_revision": job.get("queue_revision", 0)}
+JOBS_FILE = APP_DIR / "data" / "jobs.json"
+JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _save_jobs() -> None:
+    with JOBS_LOCK:
+        try:
+            tmp = JOBS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(JOBS, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(JOBS_FILE)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _load_jobs() -> None:
+    try:
+        data = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            JOBS.update(data)
+    except Exception:  # noqa: BLE001
+        pass
+    # 用磁盘上的结果图修正任务状态（重启后残留的 running/queued，或取图失败但图实际已生成）
+    for job in JOBS.values():
+        folder = OUT_DIR / job["id"]
+        pngs = {}
+        if folder.is_dir():
+            pngs = {int(p.stem): p for p in folder.glob("*.png") if p.stem.isdigit()}
+        if not pngs:
+            if job.get("status") in ("queued", "running"):
+                job["status"] = "failed"
+                job["error"] = job.get("error") or "服务重启，任务中断"
+            continue
+        for i, item in enumerate(job.get("items", [])):
+            p = pngs.get(i)
+            if p is not None and item.get("status") != "done":
+                item["status"] = "done"
+                item["file"] = f"{job['id']}/{p.name}"
+        total = len(job.get("items", []))
+        done = sum(1 for i in job.get("items", []) if i.get("status") == "done")
+        job["done"] = done
+        job["failed"] = total - done
+        if done == total and total:
+            job["status"] = "done"
+            job["error"] = None
+    # 把磁盘上有结果图、但内存里没有的任务补进列表
+    if OUT_DIR.is_dir():
+        for d in sorted(OUT_DIR.iterdir()):
+            if not d.is_dir() or d.name in JOBS:
+                continue
+            pngs = sorted(d.glob("*.png"))
+            if not pngs:
+                continue
+            JOBS[d.name] = {
+                "id": d.name, "instance": "", "route": "?", "seed_mode": "random",
+                "seed": None, "stop_after": False, "status": "done", "error": None,
+                "total": len(pngs), "done": len(pngs), "failed": 0,
+                "created": datetime.fromtimestamp(d.stat().st_mtime).isoformat(timespec="seconds"),
+                "items": [
+                    {"idx": int(p.stem) if p.stem.isdigit() else i, "status": "done",
+                     "file": f"{d.name}/{p.name}", "error": None}
+                    for i, p in enumerate(pngs)
+                ],
+            }
+
+
+_load_jobs()
+
+
+# ---------- 远端 ----------
+
+def _run(cmd: list[str], timeout: int = 120) -> str:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout).strip()[:400] or f"exit {p.returncode}")
+    return p.stdout.strip()
+
+
+def instance_info(instance_id: str) -> dict:
+    import json
+
+    raw = _run([VAST, "show", "instance", str(instance_id), "--raw"], timeout=60)
+    d = json.loads(raw)
+    return {
+        "status": d.get("actual_status", "unknown"),
+        "gpu": d.get("gpu_name", ""),
+        "dph": float(d.get("dph_total") or 0.0),
+    }
+
+
+def ssh_target(instance_id: str) -> tuple[str, int]:
+    out = _run([VAST, "ssh-url", str(instance_id)], timeout=60)
+    body = out.strip().removeprefix("ssh://")
+    userhost, port = body.rsplit(":", 1)
+    return userhost.split("@", 1)[-1], int(port)
+
+
+def autodl_config() -> dict:
+    """AutoDL 实例的 SSH 地址（host + port），可选 uuid 用于 API 关机。"""
+    try:
+        data = json.loads(AUTODL_FILE.read_text(encoding="utf-8"))
+        host = str(data.get("host") or "").strip()
+        port = int(data.get("port") or 0)
+        if host and 0 < port < 65536:
+            out = {"host": host, "port": port}
+            inst_uuid = str(data.get("uuid") or "").strip()
+            if inst_uuid:
+                out["uuid"] = inst_uuid
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+    return dict(AUTODL_DEFAULT)
+
+
+def autodl_save(host: str, port: int, inst_uuid: str | None = None) -> None:
+    cfg = autodl_config()
+    if inst_uuid is None:
+        inst_uuid = str(cfg.get("uuid") or "")
+    data = {"host": host, "port": port}
+    if inst_uuid:
+        data["uuid"] = inst_uuid
+    AUTODL_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = AUTODL_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(AUTODL_FILE)
+
+
+def _autodl_api(path: str, body: dict) -> dict:
+    if not AUTODL_TOKEN.is_file():
+        raise RuntimeError("未配置 AutoDL API Token（/root/.autodl_token），无法自动关机")
+    token = AUTODL_TOKEN.read_text(encoding="utf-8").strip()
+    req = urllib.request.Request(
+        AUTODL_API_BASE + path,
+        data=json.dumps(body).encode(),
+        headers={"Authorization": token,
+                 "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            result = json.loads(resp.read().decode())
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"AutoDL API 请求失败: {str(exc)[:150]}") from exc
+    if result.get("code") != "Success":
+        raise RuntimeError(result.get("msg") or "AutoDL API 返回失败")
+    return result.get("data") or {}
+
+
+def autodl_power_off() -> str:
+    cfg = autodl_config()
+    inst_uuid = str(cfg.get("uuid") or "").strip()
+    if not inst_uuid:
+        data = _autodl_api("/api/v1/dev/instance/pro/list",
+                           {"page_index": 1, "page_size": 20})
+        rows = data.get("list") or []
+        if not rows:
+            raise RuntimeError(
+                "账号下没有「容器实例 Pro」：AutoDL 官方 API 只能管理 Pro 实例"
+                "（uuid 以 pro- 开头），普通容器实例不支持 API 关机")
+        if len(rows) > 1:
+            raise RuntimeError(f"账号下有 {len(rows)} 台实例，无法确定关哪台；"
+                               "请在 data/autodl.json 里指定 uuid")
+        inst_uuid = str(rows[0].get("uuid") or rows[0].get("instance_uuid") or "")
+        if not inst_uuid:
+            raise RuntimeError("实例列表里没有 uuid 字段，无法关机")
+        autodl_save(cfg["host"], cfg["port"], inst_uuid=inst_uuid)
+    _autodl_api("/api/v1/dev/instance/pro/power_off",
+                {"instance_uuid": inst_uuid})
+    return f"AutoDL 实例 {inst_uuid} 已关机"
+
+
+_LORA_CACHE: dict[str, tuple[float, set[str] | None]] = {}
+_LORA_CACHE_LOCK = threading.Lock()
+
+
+def _available_loras(platform: str, instance_id: str = "") -> set[str] | None:
+    """实例 models/loras 下的 .safetensors 文件名；SSH 失败返回 None（未知）。"""
+    key = f"{platform}:{instance_id}"
+    now = time.time()
+    with _LORA_CACHE_LOCK:
+        hit = _LORA_CACHE.get(key)
+        if hit and now - hit[0] < 120:
+            return hit[1]
+    if platform == "autodl":
+        cfg = autodl_config()
+        host, port = cfg["host"], cfg["port"]
+        base = "/root/ComfyUI/models/loras"
+    else:
+        try:
+            host, port = ssh_target(instance_id)
+        except Exception:  # noqa: BLE001
+            return None
+        base = "/workspace/ComfyUI/models/loras"
+    try:
+        rc, out, _ = _ssh(
+            host, port, f"ls -1 {base}/*.safetensors 2>/dev/null || true", timeout=30)
+        if rc != 0:
+            return None
+        names = {Path(x).name for x in out.splitlines() if x.strip()}
+    except Exception:  # noqa: BLE001
+        return None
+    with _LORA_CACHE_LOCK:
+        _LORA_CACHE[key] = (now, names)
+    return names
+
+
+def _job_params(form) -> tuple[dict, str | None]:
+    """解析 ①② 的生成参数；非法返回 ({}, 错误)。"""
+    lora = (form.get("lora") or LORA_PRESETS[0]["file"]).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.safetensors", lora):
+        return {}, "LoRA 文件名不合法"
+    preset = next((p for p in LORA_PRESETS if p["file"] == lora), LORA_PRESETS[0])
+
+    def num(name, default, lo, hi, integer=False):
+        raw = form.get(name)
+        if raw in (None, ""):
+            return default
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} 需要数字")
+        if not (lo <= v <= hi):
+            raise ValueError(f"{name} 超出范围（{lo}–{hi}）")
+        return int(v) if integer else round(v, 3)
+
+    try:
+        params = {
+            "lora": lora,
+            "lora_strength": num("lora_strength", preset["strength"], 0.0, 2.0),
+            "steps": num("steps", preset["steps"], 1, 100, True),
+            "cfg": num("cfg", preset["cfg"], 0.0, 20.0),
+            "width": num("width", preset["width"], 256, 2048, True),
+            "height": num("height", preset["height"], 256, 2048, True),
+        }
+    except ValueError as exc:
+        return {}, str(exc)
+    if params["width"] % 16 or params["height"] % 16:
+        return {}, "宽高需要是 16 的倍数（Qwen VAE 按 16 对齐）"
+    return params, None
+
+
+def _ssh(host: str, port: int, cmd: str, timeout: int = TIMEOUT) -> tuple[int, str, str]:
+    p = subprocess.run(
+        ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
+         "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"root@{host}", cmd],
+        capture_output=True, text=True, timeout=timeout,
+    )
+    return p.returncode, p.stdout, p.stderr
+
+
+def _scp_up(host: str, port: int, src: str, dst: str, timeout: int = 20) -> None:
+    p = subprocess.run(
+        ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
+         "-o", "BatchMode=yes", src, f"root@{host}:{dst}"],
+        capture_output=True, text=True, timeout=timeout,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[:400] or "scp 上传失败")
+
+
+def _hf_env() -> dict:
+    env = dict(os.environ)
+    for k in ("ALL_PROXY", "all_proxy"):
+        env.pop(k, None)
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        env[k] = "http://127.0.0.1:7890"
+    token_file = Path("/root/.hf_token")
+    if token_file.is_file():
+        env["HF_TOKEN"] = token_file.read_text().strip()
+    return env
+
+
+def _push_via_bucket(host: str, port: int, local: str, job_id: str) -> None:
+    """京东云→HF 桶→实例：绕开慢速直连链路。"""
+    name = Path(local).name
+    rel = f"in/{job_id}/{name}"
+    p = subprocess.run(
+        ["/root/venv/bin/hf", "buckets", "cp", local, f"{HF_BUCKET}/{rel}"],
+        env=_hf_env(), capture_output=True, text=True, timeout=240,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(f"上传到桶失败: {(p.stderr or p.stdout).strip()[-300:]}")
+    rc, out, err = _ssh(
+        host, port,
+        f"mkdir -p /root/jobs/{job_id}/in && HF_TOKEN=$(cat /root/.hf_token) "
+        f"/venv/main/bin/hf buckets cp {HF_BUCKET}/{rel} /root/jobs/{job_id}/in/{name}",
+        timeout=180,
+    )
+    if rc != 0:
+        raise RuntimeError(f"实例从桶取回失败: {(err or out).strip()[-300:]}")
+
+
+def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> None:
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    if re.search(r"[^A-Za-z0-9_./\-]", src):
+        # scp 的远端路径解析不了空格/中文等字符，改用 ssh cat
+        import shlex
+        with open(dst, "wb") as f:
+            p = subprocess.run(
+                ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
+                 "-o", "BatchMode=yes", f"root@{host}", f"cat {shlex.quote(src)}"],
+                stdout=f, stderr=subprocess.PIPE, timeout=timeout,
+            )
+        if p.returncode != 0:
+            err = (p.stderr or b"").decode(errors="ignore").strip()
+            raise RuntimeError(err[:400] or "SSH 下载失败")
+        return
+    p = subprocess.run(
+        ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
+         "-o", "BatchMode=yes", f"root@{host}:{src}", dst],
+        capture_output=True, text=True, timeout=timeout,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[:400] or "scp 下载失败")
+
+
+def _fetch_via_bucket(host: str, port: int, remote: str, local: str, job_id: str) -> None:
+    """实例→HF 桶→京东云：绕开慢速直连链路（有的机器上传到京东云只有 10KB/s）。"""
+    rel = f"out/{job_id}/{Path(remote).name}"
+    rc, out, err = _ssh(
+        host, port,
+        f"HF_TOKEN=$(cat /root/.hf_token) /venv/main/bin/hf buckets cp "
+        f"{shlex.quote(remote)} {HF_BUCKET}/{rel}",
+        timeout=180,
+    )
+    if rc != 0:
+        raise RuntimeError(f"实例上传到桶失败: {(err or out).strip()[-300:]}")
+    Path(local).parent.mkdir(parents=True, exist_ok=True)
+    p = subprocess.run(
+        ["/root/venv/bin/hf", "buckets", "cp", f"{HF_BUCKET}/{rel}", local],
+        env=_hf_env(), capture_output=True, text=True, timeout=240,
+    )
+    if p.returncode != 0 or not Path(local).is_file():
+        raise RuntimeError(f"从桶下载失败: {(p.stderr or p.stdout).strip()[-300:]}")
+
+
+def _hf_cp(src: str, dst: str, timeout: int = 300) -> None:
+    """京东云本机 hf buckets cp。"""
+    p = subprocess.run([HF_CLI, "buckets", "cp", src, dst],
+                       env=_hf_env(), capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout).strip()[-300:] or "hf buckets cp 失败")
+
+
+def _pod_hf_cp(host: str, port: int, src: str, dst: str, timeout: int = 300) -> None:
+    """实例内 hf buckets cp（需要 /root/.hf_token）。"""
+    rc, out, err = _ssh(
+        host, port,
+        f"HF_TOKEN=$(cat /root/.hf_token) {HF_CLI_REMOTE} buckets cp "
+        f"{shlex.quote(src)} {shlex.quote(dst)}",
+        timeout=timeout,
+    )
+    if rc != 0:
+        raise RuntimeError((err or out).strip()[-300:] or "实例 hf buckets cp 失败")
+
+
+def _compress_for_transfer(src: Path, dst: Path) -> bool:
+    """大图转 JPEG q92；失败返回 False，由调用方回退原图。"""
+    if Image is None:
+        return False
+    try:
+        with Image.open(src) as im:
+            if ImageOps is not None:
+                im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            else:
+                im = im.convert("RGB")
+            im.save(dst, "JPEG", quality=IMG_JPEG_QUALITY, optimize=True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _stage_inputs_via_bucket(job: dict, host: str, port: int) -> None:
+    """把任务内所有输入图压缩后打成一个 tar，走一次 HF 桶送到实例。"""
+    job_id = job["id"]
+    srcs: list[str] = []
+    for it in job["items"]:
+        for k in ("image", "pose_ref", "outfit_ref"):
+            v = it.get(k)
+            if v and v not in srcs:
+                srcs.append(v)
+    if not srcs:
+        job["inputs_staged"] = True
+        return
+
+    stage = TMP_DIR / job_id / "upload"
+    stage.mkdir(parents=True, exist_ok=True)
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for n, src in enumerate(srcs):
+        p = Path(src)
+        use_jpeg = (p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                    and p.stat().st_size > IMG_COMPRESS_MIN)
+        base = f"{p.stem}.jpg" if use_jpeg else p.name
+        name = base if base not in used else f"{n:02d}_{base}"
+        used.add(name)
+        dst = stage / name
+        if use_jpeg:
+            if not _compress_for_transfer(p, dst):
+                used.discard(name)
+                name = p.name if p.name not in used else f"{n:02d}_{p.name}"
+                used.add(name)
+                dst = stage / name
+                shutil.copy2(p, dst)
+        else:
+            shutil.copy2(p, dst)
+        mapping[src] = name
+
+    tar_path = TMP_DIR / job_id / "inputs.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        for name in used:
+            tf.add(stage / name, arcname=name)
+
+    rel = f"in/{job_id}/inputs.tar.gz"
+    _hf_cp(str(tar_path), f"{HF_BUCKET}/{rel}")
+    root = f"/root/jobs/{job_id}"
+    rc, out, err = _ssh(
+        host, port,
+        f"mkdir -p {root}/in && rm -f /tmp/inputs.tar.gz && "
+        f"HF_TOKEN=$(cat /root/.hf_token) {HF_CLI_REMOTE} buckets cp "
+        f"{HF_BUCKET}/{rel} /tmp/inputs.tar.gz && "
+        f"tar xzf /tmp/inputs.tar.gz -C {root}/in && ls {root}/in",
+        timeout=300,
+    )
+    if rc != 0:
+        raise RuntimeError(f"输入包下发失败: {(err or out).strip()[-300:]}")
+
+    for it in job["items"]:
+        for k in ("image", "pose_ref", "outfit_ref"):
+            v = it.get(k)
+            if v and v in mapping:
+                it[k] = f"{root}/in/{mapping[v]}"
+    job["inputs_staged"] = True
+
+
+def _extract_outputs(job_id: str, local_tar: Path) -> None:
+    out_dir = OUT_DIR / job_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(local_tar) as tf:
+        for m in tf.getmembers():
+            if not m.isfile():
+                continue
+            name = Path(m.name).name
+            if not name.endswith(".png"):
+                continue
+            f = tf.extractfile(m)
+            if f is not None:
+                (out_dir / name).write_bytes(f.read())
+
+
+def _fetch_outputs_via_bucket(job: dict, host: str, port: int,
+                              shards: int = SHARD_COUNT) -> dict:
+    """实例打包 out/，切成 shards 片并行上传桶；京东云并行下载后拼接解包。
+
+    Vast 机器的国际上行常被按连接限速（实测单连接 10–15KB/s），
+    分片并发是唯一能在不改产物的情况下提速的办法。
+    """
+    job_id = job["id"]
+    root = f"/root/jobs/{job_id}"
+    stats: dict[str, float] = {}
+    local_tar = TMP_DIR / job_id / "outputs.tar.gz"
+    part_dir = TMP_DIR / job_id / "parts"
+    local_tar.parent.mkdir(parents=True, exist_ok=True)
+    if part_dir.is_dir():
+        for p in part_dir.glob("outputs.part.*"):
+            p.unlink(missing_ok=True)
+    part_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1) 打包 + 分片
+    t = time.time()
+    rc, out, err = _ssh(
+        host, port,
+        f"cd {root}/out && tar czf ../outputs.tar.gz --exclude='*.json' . && "
+        f"cd .. && rm -f outputs.part.* && "
+        f"split -n {shards} -d outputs.tar.gz outputs.part. && "
+        f"ls outputs.part.* | wc -l",
+        timeout=180,
+    )
+    if rc != 0:
+        raise RuntimeError(f"实例打包结果失败: {(err or out).strip()[-300:]}")
+    stats["pack"] = round(time.time() - t, 1)
+
+    # 2) 并行上传
+    t = time.time()
+    rc, out, err = _ssh(
+        host, port,
+        f"cd {root} && fail=0; pids=\"\"; "
+        f"for p in outputs.part.*; do "
+        f"HF_TOKEN=$(cat /root/.hf_token) {HF_CLI_REMOTE} buckets cp \"$p\" "
+        f"\"{HF_BUCKET}/out/{job_id}/$p\" >/dev/null 2>&1 & "
+        f"pids=\"$pids $!\"; done; "
+        f"for pid in $pids; do wait $pid || fail=$((fail+1)); done; "
+        f"rm -f outputs.part.*; echo UPLOAD_FAIL=$fail; [ $fail -eq 0 ]",
+        timeout=300,
+    )
+    sharded = rc == 0 and "UPLOAD_FAIL=0" in (out or "")
+    if sharded:
+        stats["upload"] = round(time.time() - t, 1)
+
+        # 3) 并行下载 + 拼接
+        t = time.time()
+        procs = []
+        for i in range(shards):
+            name = f"outputs.part.{i:02d}"
+            url = f"{HF_BUCKET}/out/{job_id}/{name}"
+            p = subprocess.Popen([HF_CLI, "buckets", "cp", url, str(part_dir / name)],
+                                 env=_hf_env(), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+            procs.append((name, p))
+        bad = []
+        for name, p in procs:
+            try:
+                p.wait(timeout=300)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                bad.append(name)
+                continue
+            if p.returncode != 0 or not (part_dir / name).is_file():
+                bad.append(name)
+        if bad:
+            raise RuntimeError(f"分片下载失败: {','.join(bad)}")
+        with open(local_tar, "wb") as w:
+            for i in range(shards):
+                with open(part_dir / f"outputs.part.{i:02d}", "rb") as r:
+                    shutil.copyfileobj(r, w)
+        for p in part_dir.glob("outputs.part.*"):
+            p.unlink(missing_ok=True)
+        stats["download"] = round(time.time() - t, 1)
+    else:
+        # 分片失败：退回整包单连接（慢但稳）
+        _pod_hf_cp(host, port, f"{root}/outputs.tar.gz",
+                   f"{HF_BUCKET}/out/{job_id}/outputs.tar.gz")
+        _hf_cp(f"{HF_BUCKET}/out/{job_id}/outputs.tar.gz", str(local_tar))
+        stats["upload"] = round(time.time() - t, 1)
+        stats["download"] = 0.0
+
+    t = time.time()
+    _extract_outputs(job_id, local_tar)
+    stats["extract"] = round(time.time() - t, 1)
+    return stats
+
+
+def _log_timing(job: dict) -> None:
+    try:
+        TIMINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        params = job.get("params") or {}
+        rec = {
+            "job_id": job["id"],
+            "platform": job.get("platform", "vast"),
+            "route": job.get("route"),
+            "mode": job.get("mode"),
+            "steps": params.get("steps"),
+            "width": params.get("width"),
+            "height": params.get("height"),
+            "total": job.get("timings", {}).get("total"),
+            "phases": job.get("timings", {}).get("phases", {}),
+            "items": job.get("timings", {}).get("items", {}),
+            "items_done": {str(i): it["gen_seconds"] for i, it in enumerate(job.get("items") or [])
+                           if it.get("status") == "done" and isinstance(it.get("gen_seconds"), (int, float))},
+            "fetch_stats": job.get("timings", {}).get("fetch_stats"),
+            "meta": job.get("meta") or {},
+            "seeds": {str(i): it.get("seed_used") for i, it in enumerate(job.get("items") or [])},
+            "done": job.get("done"), "failed": job.get("failed"),
+        }
+        with TIMINGS_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _rsync_up(host: str, port: int, src: str, dst: str) -> None:
+    ssh_cmd = f"ssh -i {SSH_KEY} -p {port} -o StrictHostKeyChecking=no -o BatchMode=yes"
+    p = subprocess.run(["rsync", "-a", "-e", ssh_cmd, src, f"root@{host}:{dst}"],
+                       capture_output=True, text=True, timeout=1800)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[:400] or "rsync 同步失败")
+
+
+def ensure_ready(host: str, port: int, wait: int = 180) -> str:
+    """等 ComfyUI 起来（实例刚启动时通常要 40–60 秒），最长等 wait 秒。"""
+    loops = max(1, wait // 5)
+    cmd = (
+        f"for i in $(seq 1 {loops}); do "
+        "curl -sf http://127.0.0.1:8188/system_stats >/dev/null && echo 8188 && exit 0; "
+        "curl -sf http://127.0.0.1:18188/system_stats >/dev/null && echo 18188 && exit 0; "
+        "sleep 5; done; exit 1"
+    )
+    rc, out, _ = _ssh(host, port, cmd, timeout=wait + 60)
+    if rc == 0 and out.strip():
+        return f"http://127.0.0.1:{out.strip().splitlines()[-1]}"
+    raise RuntimeError(
+        f"ComfyUI 未就绪：已等待 {wait} 秒，8188/18188 都不可达。"
+        "实例刚启动时要等约 1 分钟；若一直这样，去实例上执行 supervisorctl restart comfyui"
+    )
+
+
+def ensure_autodl_ready(host: str, port: int) -> None:
+    """AutoDL 实例不会在开机后自动拉起 ComfyUI：探活失败就执行 start_comfy.sh。"""
+    rc, out, _ = _ssh(
+        host, port,
+        "curl -sf -m 3 http://127.0.0.1:8188/system_stats >/dev/null && echo up || echo down",
+        timeout=60,
+    )
+    if rc == 0 and "up" in out:
+        return
+    _ssh(host, port, f"bash {AUTODL_START} >/dev/null 2>&1 &", timeout=60)
+
+
+def ensure_scripts(host: str, port: int, three_images: bool = False) -> None:
+    scripts = f"{POSE_SKILL}/scripts"
+    rc, _, _ = _ssh(host, port, f"test -f {scripts}/qwen_pose_test.py", timeout=60)
+    if rc == 0:
+        rc, _, _ = _ssh(host, port, f"grep -q '^def stop_comfy_prompt(' {scripts}/qwen_pose_test.py", timeout=60)
+        if rc != 0:
+            for name in ("run_pose_transfer.py", "run_wan_i2v.py", "qwen_pose_test.py"):
+                _rsync_up(host, port, f"{scripts}/{name}", f"{scripts}/{name}")
+        elif three_images:
+            rc, _, _ = _ssh(host, port, f"grep -q -- --outfit-ref {scripts}/run_pose_transfer.py && grep -q images.image_3 {scripts}/qwen_pose_test.py", timeout=60)
+            if rc != 0:
+                for name in ("run_pose_transfer.py", "qwen_pose_test.py"):
+                    _rsync_up(host, port, f"{scripts}/{name}", f"{scripts}/{name}")
+        return
+    _ssh(host, port, f"mkdir -p {POSE_SKILL}", timeout=60)
+    _rsync_up(host, port, f"{POSE_SKILL}/", f"{POSE_SKILL}/")
+
+
+# ---------- 任务规划 ----------
+
+def plan_items(route: str, images: list[str], prompt_text: str, pose: str | None) -> list[dict]:
+    prompts = [ln.strip() for ln in prompt_text.splitlines() if ln.strip()]
+    if route == "t2i":
+        if images:
+            raise ValueError("纯提示词路线不接受图片")
+        if not prompts:
+            raise ValueError("请至少写一行提示词")
+        return [{"prompt": p} for p in prompts]
+    if route == "edit":
+        if not images:
+            raise ValueError("改图路线需要至少一张图片")
+        if not prompts:
+            raise ValueError("请至少写一行提示词")
+        return [{"prompt": p, "image": img} for img in images for p in prompts]
+    if route == "pose":
+        # 路线③ 用脚本内置的固定配方提示词，不接受用户提示词；一次只出一张
+        if len(images) != 2:
+            raise ValueError("姿势迁移需要恰好 2 张图：人物主图 + 姿势参考（3D 人偶渲染）")
+        return [{"image": images[0], "pose_ref": images[1]}]
+    if route == "vnccs":
+        if not images:
+            raise ValueError("姿势库路线需要 1 张人物图")
+        if not pose:
+            raise ValueError("请选择姿势")
+        return [{"prompt": p, "image": images[0], "pose": pose} for p in (prompts or [""])]
+    raise ValueError("未知路线")
+
+
+# ---------- 远端执行 ----------
+
+def build_command(route: str, job_id: str, idx: int, item: dict, seed: int,
+                  comfy_url: str = "http://127.0.0.1:8188",
+                  py: str = REMOTE_PY,
+                  comfy_dir: str = REMOTE_COMFY,
+                  vnccs_lib: str = REMOTE_VNCCS_LIB,
+                  params: dict | None = None) -> str:
+    root = f"/root/jobs/{job_id}"
+    out = f"{root}/out/{idx:02d}.png"
+    name = f"{job_id}_{idx:02d}"
+    q = shlex.quote
+    env = f"COMFYUI_URL={comfy_url}"
+    if route in SCRIPTED_CANCEL_ROUTES:
+        env += f" IMGGEN_CANCEL_FILE={q(root + '/.cancel')}"
+    mk = f"mkdir -p {root}/in {root}/out {root}/vnccs && cd {POSE_SKILL} && {env}"
+
+    p = params or {}
+    lora_raw = p.get("lora")
+    if lora_raw is None:
+        lora_raw = LORA
+    lora_strength = p.get("lora_strength", 1.0)
+    lora_arg = (f" --lora {q(lora_raw)} --lora-strength {lora_strength}" if lora_raw else "")
+    steps = p.get("steps", DEFAULT_STEPS)
+    cfg = p.get("cfg", DEFAULT_CFG)
+    original = not p.get("width") and not p.get("height")
+    width = p.get("width") or DEFAULT_W
+    height = p.get("height") or DEFAULT_H
+    size_args = "" if original else f" --width {width} --height {height}"
+    tw = 1152 if original else width
+    th = 1536 if original else height
+    model = p.get("model") or ""
+    model_arg = f" --model {q(model)}" if model else ""
+    sampler = p.get("sampler") or "er_sde"
+    scheduler = p.get("scheduler") or "beta"
+    batch = int(p.get("batch") or 1)
+    batch_arg = f" --batch {batch}" if batch > 1 and route in ("t2i", "compose_none") else ""
+
+    if route == "i2v":
+        vw = p.get("width") or 832
+        vh = p.get("height") or 480
+        length = p.get("length") or 49
+        vsteps = p.get("steps") or 20
+        varch = p.get("video_model") or "14b"
+        if varch in ("turbowan", "minimax"):
+            turbo = "/root/autodl-tmp/bench-i2v-20261205/venv/bin/python"
+            worker = "run_sulphur_i2v.py" if varch == "minimax" else "run_turbowan_i2v.py"
+            wrapper = "/root/autodl-fs/tools/" + worker
+            step_arg = f" --steps {int(vsteps)} --frames {int(p.get('length') or 73)}" if varch == "minimax" else ""
+            image_arg = f" --image {q(item['image'])}" if item.get("image") else ""
+            end_arg = f" --end-image {q(item['end_image'])}" if varch == "minimax" and item.get("end_image") else ""
+            video_prompt = item["prompt"]
+            if varch == "minimax" and item.get("negative"):
+                video_prompt += "\n\nAvoid: " + item["negative"]
+            return (f"{mk} test -x {turbo} && COMFYUI_URL={comfy_url} {turbo} {wrapper}"
+                    f"{image_arg}{end_arg} --prompt {q(video_prompt)}"
+                    f" --out {root}/out/{idx:02d}.webm --width {vw} --height {vh}"
+                    f" --seed {seed}{step_arg} --cancel-file {q(root + '/.cancel')}")
+        vfps = VIDEO_MODELS.get(varch, VIDEO_MODELS["14b"])["fps"]
+        neg_arg = f" --negative {q(item['negative'])}" if item.get("negative") else ""
+        end_arg = f" --end-image {q(item['end_image'])}" if item.get("end_image") else ""
+        return (f"{mk} {py} scripts/run_wan_i2v.py --image {q(item['image'])}"
+                f" --prompt {q(item['prompt'])} --out {root}/out/{idx:02d}.webm"
+                f" --name {name} --width {vw} --height {vh} --length {length}"
+                f" --steps {vsteps} --cfg {cfg} --seed {seed} --timeout 1800"
+                f" --architecture {varch} --fps {vfps} --cancel-file {q(root + '/.cancel')}{neg_arg}{end_arg}")
+    if route == "t2i":
+        return (f"{mk} {py} scripts/qwen_pose_test.py --mode t2i --name {name}"
+                f" --prompt {q(item['prompt'])} --seed {seed} --out {out}"
+                f" --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}"
+                f" --width {tw} --height {th}"
+                f"{lora_arg}{model_arg}{batch_arg}")
+    if route == "edit":
+        if item.get("pose_ref"):
+            outfit_arg = f" --outfit-ref {q(item['outfit_ref'])}" if item.get("outfit_ref") else ""
+            return (f"{mk} {py} scripts/run_pose_transfer.py --pose-ref {q(item['image'])} --char {q(item['pose_ref'])}"
+                    f" --prompt {q(item['prompt'])} --seed {seed} --out {out} --name {name}"
+                    f" --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}"
+                    f"{lora_arg if lora_raw else ' --lora='}{model_arg}{outfit_arg}")
+        return (f"{mk} {py} scripts/qwen_pose_test.py --mode edit --name {name}"
+                f" --input {q(item['image'])} --prompt {q(item['prompt'])} --seed {seed} --out {out}"
+                f" --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}"
+                f"{size_args}"
+                f"{lora_arg}{model_arg}")
+    if route == "faceswap":
+        return (f"{mk} {py} scripts/run_pose_transfer.py"
+                f" --pose-ref {q(item['pose_ref'])} --char {q(item['image'])}"
+                f" --prompt {q(item.get('prompt') or _faceswap_prompt())} --seed {seed} --out {out} --name {name}{model_arg}")
+    if route == "compose_both":
+        negative = item.get("negative")
+        neg_arg = f" --negative={q(negative)} --cfg {COMPOSE_BOTH_NEGATIVE_CFG}" if negative else ""
+        prompt = item["prompt"] if item.get("smart_pose") else pose_transfer_prompt(
+            item.get("prompt", ""), item.get("identity_label", ""), item.get("pose_label", ""))
+        outfit_arg = f" --outfit-ref {q(item['outfit_ref'])}" if item.get("outfit_ref") else ""
+        return (f"{mk} {py} scripts/run_pose_transfer.py"
+                f" --pose-ref {q(item['pose_ref'])} --char {q(item['image'])}"
+                f" --prompt {q(prompt)}"
+                f" --seed {seed} --out {out} --name {name}{model_arg}{neg_arg}{outfit_arg}")
+    if route == "compose_reference":
+        prompt = item["prompt"]
+        references = [(number, item[key]) for number, key in enumerate(("image", "pose_ref", "outfit_ref"), 1)
+                      if item.get(key)]
+        files = [file for _, file in references]
+        negative = item.get("negative")
+        neg_arg = f" --negative={q(negative)}" if negative else ""
+        sampling = f" --seed {seed} --out {out} --name {name} --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}"
+        if any(slot != index for index, (slot, _) in enumerate(references, 1)):
+            labels = "、".join(f"图{slot}（<image {index}>）" for index, (slot, _) in enumerate(references, 1))
+            prompt = f"本次提供的参考图对应关系：{labels}。\n" + prompt
+        if len(files) >= 2:
+            third = f" --outfit-ref {q(files[2])}" if len(files) == 3 else ""
+            return (f"{mk} {py} scripts/run_pose_transfer.py --pose-ref {q(files[0])} --char {q(files[1])}"
+                    f" --prompt {q(prompt)}{sampling}{lora_arg if lora_raw else ' --lora='}{model_arg}{neg_arg}{third}")
+        return (f"{mk} {py} scripts/qwen_pose_test.py --mode edit --input {q(files[0])}"
+                f" --prompt {q(prompt)}{sampling}{size_args}{lora_arg}{model_arg}{neg_arg}")
+    if route == "compose_identity":
+        neg_arg = f" --negative {q(item['negative'])}" if item.get("negative") else ""
+        return (f"{mk} {py} scripts/qwen_pose_test.py --mode edit --name {name}"
+                f" --input {q(item['image'])}"
+                f" --prompt {q(compose_prompt(True, False, item.get('prompt', ''), item.get('identity_label', '')))}"
+                f" --seed {seed} --out {out} --steps {steps} --cfg {COMPOSE_IDENTITY_CFG}"
+                f" --sampler {sampler} --scheduler {scheduler}"
+                f" --lora qwen21-nsfw-image-edit.safetensors --lora-strength 0.5{model_arg}{neg_arg}")
+    if route == "compose_pose":
+        return (f"{mk} {py} scripts/qwen_pose_test.py --mode edit --name {name}"
+                f" --input {q(item['pose_ref'])}"
+                f" --prompt {q(compose_prompt(False, True, item.get('prompt', ''), '', item.get('pose_label', '')))}"
+                f" --seed {seed} --out {out} --steps {steps} --cfg 2.5"
+                f" --sampler {sampler} --scheduler {scheduler}"
+                f" --lora qwen21-nsfw-image-edit.safetensors --lora-strength 0.5{model_arg}")
+    if route == "compose_none":
+        neg_arg = f" --negative {q(item['negative'])}" if cfg > 1.0 and item.get("negative") else ""
+        return (f"{mk} {py} scripts/qwen_pose_test.py --mode t2i --name {name}"
+                f" --prompt {q(item.get('prompt', ''))} --seed {seed} --out {out}"
+                f" --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}"
+                f" --width {tw} --height {th}"
+                f"{lora_arg}{model_arg}{batch_arg}{neg_arg}")
+    if route == "pose":
+        content = (item.get("post_content") or "").strip()
+        if not content:
+            # 不传 --prompt：使用脚本内置的固定配方（replace the pose of <image 2> ...）
+            return (f"{mk} {py} scripts/run_pose_transfer.py"
+                    f" --char {q(item['image'])} --pose-ref {q(item['pose_ref'])}"
+                    f" --seed {seed} --out {out} --name {name}{model_arg}")
+        # 两段式：③ 先迁移姿势，再用 ② 的 Edit LoRA 改内容
+        pose_out = f"{root}/out/{idx:02d}_pose.png"
+        base = (f"{mk} {py} scripts/run_pose_transfer.py"
+                f" --char {q(item['image'])} --pose-ref {q(item['pose_ref'])}"
+                f" --seed {seed} --out {pose_out} --name {name}{model_arg}")
+        edit = (f"cd {POSE_SKILL} && {env} {py} scripts/qwen_pose_test.py --mode edit"
+                f" --name {name}_content --input {pose_out} --prompt {q(content)}"
+                f" --seed {seed} --out {out} --steps 20 --cfg 3"
+                f" --sampler {sampler} --scheduler {scheduler}"
+                f" --lora qwen21-nsfw-image-edit.safetensors --lora-strength 0.8{model_arg}")
+        return f"{base} && {edit}"
+    if route == "vnccs":
+        venv = (f"COMFY={comfy_dir} VNCCS_POSELIB={vnccs_lib}"
+                f" VNCCS_UI_OUT={root}/vnccs {env}")
+        return (f"mkdir -p {root}/in {root}/out {root}/vnccs && cd {POSE_SKILL} && {venv}"
+                f" {py} scripts/run_vnccs_ui.py"
+                f" --pose {q(item['pose'])} --char {q(item['image'])}"
+                f" --prompt {q(item['prompt'])} --timeout 900"
+                f" && f=$(ls -t {root}/vnccs/result_*.png 2>/dev/null | head -1)"
+                f" && [ -n \"$f\" ] && cp \"$f\" {out}")
+    raise ValueError("未知路线")
+
+
+def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
+             comfy_url: str = "http://127.0.0.1:8188",
+             py: str = REMOTE_PY, fetch: bool = True,
+             comfy_dir: str = REMOTE_COMFY,
+             vnccs_lib: str = REMOTE_VNCCS_LIB) -> Path | str:
+    job_id = job["id"]
+    root = f"/root/jobs/{job_id}"
+    platform = job.get("platform", "vast")
+
+    def _put(src: str) -> str:
+        name = Path(src).name
+        if platform == "autodl":
+            # AutoDL 没有 HF 桶客户端，直接 scp；先确保远端目录存在
+            _ssh(host, port, f"mkdir -p {root}/in {root}/out", timeout=60)
+            _scp_up(host, port, src, f"{root}/in/", timeout=120)
+        elif Path(src).stat().st_size > DIRECT_MAX:
+            # 直连只有 5–12KB/s，大文件直接走桶
+            _push_via_bucket(host, port, src, job_id)
+        else:
+            try:
+                _scp_up(host, port, src, f"{root}/in/", timeout=15)
+            except Exception:  # noqa: BLE001
+                _push_via_bucket(host, port, src, job_id)
+        return f"{root}/in/{name}"
+
+    if not job.get("inputs_staged"):
+        if item.get("image"):
+            item["image"] = _put(item["image"])
+        if item.get("pose_ref"):
+            item["pose_ref"] = _put(item["pose_ref"])
+        if item.get("outfit_ref"):
+            item["outfit_ref"] = _put(item["outfit_ref"])
+        if item.get("end_image"):
+            item["end_image"] = _put(item["end_image"])
+
+    interruptible = job.get("route") in SCRIPTED_CANCEL_ROUTES
+    if interruptible:
+        with JOBS_LOCK:
+            if job.get("cancel"):
+                raise InterruptedError("生成任务已取消")
+            GENERATION_WORKERS[job_id] = (host, port, comfy_dir)
+    command_params = job.get("params") or {}
+    trial = job["route"] == "i2v" and command_params.get("video_model") in ("turbowan", "minimax")
+    try:
+        rc, out, err = _ssh(host, port, build_command(job["route"], job_id, idx, item, seed,
+                                                      comfy_url, py, comfy_dir, vnccs_lib,
+                                                      params=command_params),
+                            timeout=1380 if trial else TIMEOUT)
+    finally:
+        if interruptible:
+            with JOBS_LOCK:
+                GENERATION_WORKERS.pop(job_id, None)
+    if interruptible and (rc == 130 or job.get("cancel")):
+        job["cancel"] = True
+        raise InterruptedError("生成任务已取消")
+    if rc != 0:
+        raw = (out or "") + "\n" + (err or "")
+        detail = "\n".join(
+            ln for ln in raw.splitlines()
+            if "Welcome to vast.ai" not in ln
+            and not ln.lstrip().startswith(("Have fun!", "AI agents:"))
+        ).strip()
+        raise RuntimeError(detail[-800:] or
+                           f"SSH 执行失败（rc={rc}）：实例可能已停机或网络中断")
+
+    batch = int((job.get("params") or {}).get("batch") or 1)
+    if platform != "autodl" or job.get("route") not in ("t2i", "compose_none"):
+        batch = 1
+    if batch > 1:
+        locals_ = []
+        for j in range(batch):
+            remote = (f"{root}/out/{idx:02d}.png" if j == 0
+                      else f"{root}/out/{idx:02d}_{j}.png")
+            local = OUT_DIR / job_id / f"{j:02d}.png"
+            _scp_down(host, port, remote, str(local), timeout=120)
+            locals_.append(local)
+        return locals_
+
+    ext = ".webm" if job.get("route") == "i2v" else ".png"
+    remote_out = f"{root}/out/{idx:02d}{ext}"
+    if not fetch:
+        rc2, _, _ = _ssh(host, port, f"test -s {remote_out}", timeout=60)
+        if rc2 != 0:
+            raise RuntimeError("生成命令返回成功，但远端没有输出文件")
+        return remote_out
+
+    local = OUT_DIR / job_id / f"{idx:02d}{ext}"
+    try:
+        if platform == "autodl":
+            _scp_down(host, port, remote_out, str(local), timeout=120)
+        else:
+            # 结果图通常 1MB+，直连必定超时，直接走桶
+            _fetch_via_bucket(host, port, remote_out, str(local), job_id)
+    except Exception:  # noqa: BLE001
+        if platform == "autodl":
+            raise
+        _fetch_via_bucket(host, port, remote_out, str(local), job_id)
+    return local
+
+
+# ---------- worker ----------
+
+def _run_job(job_id: str) -> None:
+    job = JOBS[job_id]
+    platform = job.get("platform", "vast")
+    if job.get("cancel"):
+        job["status"] = "canceled"
+        job["error"] = "已取消"
+        _save_jobs()
+        return
+    t0 = time.time()
+    job["timings"] = {"phases": {}, "items": {}}
+
+    def phase(name: str, started: float) -> None:
+        job["timings"]["phases"][name] = round(time.time() - started, 1)
+
+    try:
+        t = time.time()
+        if platform == "autodl":
+            cfg = autodl_config()
+            host, port = cfg["host"], cfg["port"]
+            ensure_autodl_ready(host, port)
+            comfy_url = ensure_ready(host, port)
+            ensure_scripts(host, port, any(item.get("image") and item.get("pose_ref") and item.get("outfit_ref") for item in job["items"]))
+            py = AUTODL_PY
+            comfy_dir = AUTODL_COMFY
+            vnccs_lib = AUTODL_VNCCS_LIB
+        else:
+            host, port = ssh_target(job["instance"])
+            comfy_url = ensure_ready(host, port)
+            ensure_scripts(host, port, any(item.get("image") and item.get("pose_ref") and item.get("outfit_ref") for item in job["items"]))
+            py = REMOTE_PY
+            comfy_dir = REMOTE_COMFY
+            vnccs_lib = REMOTE_VNCCS_LIB
+        phase("prepare", t)
+    except Exception as exc:  # noqa: BLE001
+        job["status"] = "canceled" if job.get("cancel") else "failed"
+        job["error"] = "已取消" if job.get("cancel") else str(exc)[:300]
+        job["timings"]["total"] = round(time.time() - t0, 1)
+        _log_timing(job)
+        _save_jobs()
+        return
+
+    # 输入打包：Vast 走一次 HF 桶；失败自动回退到逐张传输
+    job["inputs_staged"] = False
+    t = time.time()
+    if platform != "autodl":
+        try:
+            _stage_inputs_via_bucket(job, host, port)
+        except Exception as exc:  # noqa: BLE001
+            job["inputs_error"] = str(exc)[:200]
+            job["inputs_staged"] = False
+    phase("inputs", t)
+
+    # 输出打包：生成完一次性 tar 回传，避免逐张付桶延迟
+    batch_outputs = platform != "autodl"
+    job["batch_fetch"] = batch_outputs
+
+    t_gen = time.time()
+    batch = int((job.get("params") or {}).get("batch") or 1)
+    if platform != "autodl" or job.get("route") not in ("t2i", "compose_none"):
+        batch = 1
+    batch = max(1, min(batch, len(job["items"])))
+    for idx, item in enumerate(job["items"]):
+        if job.get("cancel"):
+            break
+        if batch > 1:
+            seed = job["seed"] if job["seed_mode"] == "fixed" else random.randint(1, 2**31 - 1)
+            t_item = time.time()
+            try:
+                files = run_item(job, 0, job["items"][0], seed, host, port, comfy_url, py,
+                                 fetch=True, comfy_dir=comfy_dir, vnccs_lib=vnccs_lib)
+                if not isinstance(files, list):
+                    files = [files]
+                for j, it in enumerate(job["items"]):
+                    if j < len(files):
+                        it["status"] = "done"
+                        it["file"] = f"{job_id}/{Path(files[j]).name}"
+                        it["seed_used"] = seed
+                        it["gen_seconds"] = round((time.time() - t_item) / max(1, len(files)), 1)
+                        it["finished_at"] = datetime.now().isoformat(timespec="seconds")
+                        it.pop("error", None)
+                    else:
+                        it["status"] = "failed"
+                        it["error"] = "批量输出不足"
+                job["done"] = len(files)
+                job["failed"] = max(0, len(job["items"]) - len(files))
+                sec = round(time.time() - t_item, 1)
+                job["timings"]["items"] = {str(j): round(sec / max(1, len(files)), 1)
+                                           for j in range(len(files))}
+                job["timings"]["batch_seconds"] = sec
+            except Exception as exc:  # noqa: BLE001
+                canceled = job.get("cancel")
+                for it in job["items"]:
+                    it["status"] = "canceled" if canceled else "failed"
+                    it["error"] = "已取消" if canceled else str(exc)[:300]
+                job["done"] = 0
+                job["failed"] = 0 if canceled else len(job["items"])
+            _save_jobs()
+            break
+        seed = job["seed"] if job["seed_mode"] == "fixed" else random.randint(1, 2**31 - 1)
+        item["seed_used"] = seed
+        if job.get("route") == "faceswap" and not item.get("prompt"):
+            item["prompt_final"] = _faceswap_prompt()
+        item["status"] = "running"
+        item["started_at"] = datetime.now().isoformat(timespec="seconds")
+        _save_jobs()
+        t_item = time.time()
+        try:
+            res = run_item(job, idx, item, seed, host, port, comfy_url, py,
+                           fetch=not batch_outputs,
+                           comfy_dir=comfy_dir, vnccs_lib=vnccs_lib)
+            if batch_outputs:
+                item["remote_out"] = str(res)
+            else:
+                item["status"] = "done"
+                item["file"] = f"{job_id}/{Path(res).name}"
+                job["done"] += 1
+        except Exception as exc:  # noqa: BLE001
+            if job.get("cancel"):
+                item["status"] = "canceled"
+                item["error"] = "已取消"
+            else:
+                item["status"] = "failed"
+                item["error"] = str(exc)[:300]
+                job["failed"] += 1
+        item["finished_at"] = datetime.now().isoformat(timespec="seconds")
+        item["gen_seconds"] = round(time.time() - t_item, 1)
+        job["timings"]["items"][str(idx)] = item["gen_seconds"]
+        _save_jobs()
+    phase("generate", t_gen)
+
+    if batch_outputs:
+        t = time.time()
+        try:
+            fstats = _fetch_outputs_via_bucket(job, host, port)
+            if isinstance(fstats, dict):
+                job["timings"]["fetch_stats"] = fstats
+        except Exception as exc:  # noqa: BLE001
+            job["fetch_error"] = str(exc)[:200]
+            # 回退：逐张走桶
+            for idx, item in enumerate(job["items"]):
+                remote = item.get("remote_out")
+                if item.get("status") == "failed" or not remote:
+                    continue
+                local = OUT_DIR / job_id / f"{idx:02d}.png"
+                try:
+                    _fetch_via_bucket(host, port, remote, str(local), job_id)
+                except Exception as exc2:  # noqa: BLE001
+                    item["error"] = str(exc2)[:300]
+        done = failed = 0
+        for idx, item in enumerate(job["items"]):
+            local = OUT_DIR / job_id / f"{idx:02d}.png"
+            if item.get("status") not in ("failed", "canceled") and local.is_file() and local.stat().st_size > 1000:
+                item["status"] = "done"
+                item["file"] = f"{job_id}/{local.name}"
+                item.pop("error", None)
+                done += 1
+            elif job.get("cancel") and item.get("status") != "failed":
+                item["status"] = "canceled"
+                item["error"] = "已取消"
+            else:
+                item["status"] = "failed"
+                item["error"] = item.get("error") or "结果取回失败"
+                failed += 1
+        job["done"], job["failed"] = done, failed
+        phase("fetch", t)
+
+    if job["stop_after"] and job["failed"] == 0 and job["done"] == job["total"]:
+        if platform != "vast":
+            # AutoDL 没有 API Token，不能远程关机
+            job["stopped"] = False
+        else:
+            try:
+                subprocess.run([VAST, "stop", "instance", job["instance"]],
+                               capture_output=True, timeout=180)
+                job["stopped"] = True
+            except Exception:  # noqa: BLE001
+                job["stopped"] = False
+    if job.get("cancel"):
+        job["status"] = "canceled"
+        job["error"] = "已取消"
+        for item in job["items"]:
+            if item["status"] in ("pending", "running"):
+                item["status"] = "canceled"
+                item["error"] = "已取消"
+    else:
+        job["status"] = "done" if job["failed"] == 0 else "failed"
+    if job["failed"] and not job.get("cancel"):
+        first_err = next(
+            (i.get("error") for i in job["items"]
+             if i.get("status") == "failed" and i.get("error")), None
+        )
+        job["error"] = (first_err or f"{job['failed']}/{job['total']} 张失败")[:300]
+    job["timings"]["total"] = round(time.time() - t0, 1)
+    _log_timing(job)
+    _save_jobs()
+
+
+def _public(job: dict) -> dict:
+    return {
+        **_generation_position(job),
+        "status": job["status"],
+        "cancel_requested": bool(job.get("cancel")) and job["status"] == "running",
+        "error": job["error"],
+        "total": job["total"],
+        "done": job["done"],
+        "failed": job["failed"],
+        "stopped": job.get("stopped"),
+        "platform": job.get("platform", "vast"),
+        "instance": job.get("instance", ""),
+        "mode": job.get("mode", ""),
+        "route": job.get("route", ""),
+        "params": job.get("params") or {},
+        "meta": job.get("meta") or {},
+        "created": job["created"],
+        "timings": job.get("timings"),
+        "inputs_error": job.get("inputs_error"),
+        "fetch_error": job.get("fetch_error"),
+        "items": [
+            {"idx": i, "status": it["status"], "file": it.get("file"), "error": it.get("error"),
+             "started_at": it.get("started_at"), "finished_at": it.get("finished_at"),
+             "gen_seconds": it.get("gen_seconds"), "seed": it.get("seed_used"),
+             "prompt_user": it.get("prompt"), "prompt_final": it.get("prompt_final"),
+             "negative": it.get("negative") if job.get("route") in ("compose_none", "compose_identity", "compose_both", "compose_reference") else None}
+            for i, it in enumerate(job["items"])
+        ],
+    }
+
+
+# ---------- 环境配置（云拷贝大件 + 开机补小件 + 自动停机） ----------
+
+HF_CONN = "47289"
+ENV_JOBS: dict[str, dict] = {}
+ENV_PROCS: dict[str, subprocess.Popen] = {}
+ENV_LOCK = threading.Lock()
+
+
+def _run_env(job_id: str) -> None:
+    with ENV_LOCK:
+        job = ENV_JOBS[job_id]
+        job["status"] = "running"
+
+        def log(line: str) -> None:
+            job["log"].append(line.rstrip())
+            if len(job["log"]) > 400:
+                del job["log"][:-400]
+            _save_env(job)
+
+        try:
+            # 阶段 0：确保停机（云拷贝不需要 GPU）
+            # 说明：Vast 的 HF 云拷贝依赖 ListObjects，HF 网关未实现（501），不可用，
+            # 只能在实例内直连 HF 下载，因此必须开机。
+            job["phase"] = "开机安装"
+            try:
+                log(f"== 实例当前状态：{instance_info(job['instance'])['status']} ==")
+            except Exception:  # noqa: BLE001
+                pass
+            log("== 开机安装（模型直连 HF 下载，装完自动停机）==")
+            proc = subprocess.Popen(
+                ["bash", str(APP_DIR / "boot_instance.sh"), job["instance"], "install", "--auto-stop"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+            ENV_PROCS[job["id"]] = proc
+            for line in proc.stdout:
+                if ("Welcome to vast.ai" in line or line.lstrip().startswith("Have fun!")
+                        or line.lstrip().startswith("AI agents:")):
+                    continue
+                log(line)
+            rc = proc.wait()
+            if job.get("status") == "stopped":
+                job["phase"] = "已停止"
+                return
+            job["status"] = "done" if rc == 0 else "failed"
+            if rc != 0:
+                job["error"] = "开机安装阶段失败"
+            job["phase"] = "完成" if rc == 0 else job["phase"]
+        except Exception as exc:  # noqa: BLE001
+            job["status"] = "failed"
+            job["error"] = str(exc)[:300]
+        finally:
+            ENV_PROCS.pop(job["id"], None)
+            _save_env(job)
+
+
+ENV_FILE = APP_DIR / "data" / "env_jobs.json"
+
+
+def _save_env(job: dict) -> None:
+    try:
+        tmp = ENV_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(ENV_JOBS, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(ENV_FILE)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _load_env() -> None:
+    try:
+        data = json.loads(ENV_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            for j in data.values():
+                if j.get("status") in ("queued", "running"):
+                    j["status"] = "interrupted"
+                    j["phase"] = "已中断"
+                    j["error"] = "服务重启，任务中断"
+            ENV_JOBS.update(data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_load_env()
+
+
+# ---------- HTTP ----------
+
+@app.get("/api/health")
+def health():
+    return jsonify({"ok": True})
+
+
+@app.get("/api/instance/<instance_id>")
+def api_instance(instance_id: str):
+    try:
+        return jsonify(instance_info(instance_id))
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": str(exc)[:200]}), 404
+
+
+@app.get("/api/autodl")
+def api_autodl():
+    return jsonify(autodl_config())
+
+
+@app.post("/api/autodl")
+def api_autodl_save():
+    data = request.get_json(silent=True) or {}
+    host = str(data.get("host") or "").strip()
+    try:
+        port = int(data.get("port") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "端口需要数字"}), 400
+    if not host or not (0 < port < 65536):
+        return jsonify({"error": "需要主机和端口"}), 400
+    autodl_save(host, port)
+    return jsonify({"ok": True, **autodl_config()})
+
+
+@app.get("/api/autodl/status")
+def api_autodl_status():
+    cfg = autodl_config()
+    cmd = ("curl -s -m 3 -o /dev/null -w '%{http_code}' "
+           "http://127.0.0.1:8188/system_stats; echo; hostname")
+    try:
+        rc, out, err = _ssh(cfg["host"], cfg["port"], cmd, timeout=45)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ssh": False, "comfy": False, "token": AUTODL_TOKEN.is_file(),
+                        "host": cfg["host"], "port": cfg["port"],
+                        "error": str(exc)[:150]})
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    code = lines[-2] if len(lines) >= 2 else (lines[-1] if lines else "")
+    return jsonify({"ssh": rc == 0, "comfy": code == "200", "token": AUTODL_TOKEN.is_file(),
+                    "host": cfg["host"], "port": cfg["port"],
+                    "error": "" if rc == 0 else (err or out).strip()[:150]})
+
+
+@app.get("/api/vast/status")
+def api_vast_status():
+    iid = (request.args.get("instance_id") or "").strip()
+    if not iid:
+        return jsonify({"error": "缺少实例 ID"}), 400
+    try:
+        info = instance_info(iid)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ssh": False, "comfy": False, "status": "unknown",
+                        "error": str(exc)[:150]})
+    status = info.get("status") or "unknown"
+    base = {"status": status, "gpu": info.get("gpu") or "", "dph": info.get("dph") or 0}
+    if status != "running":
+        return jsonify({**base, "ssh": False, "comfy": False, "error": "实例未运行"})
+    cmd = ("code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "
+           "http://127.0.0.1:18188/system_stats); "
+           "[ \"$code\" = 200 ] || code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "
+           "http://127.0.0.1:8188/system_stats); echo \"$code\"; hostname")
+    try:
+        host, port = ssh_target(iid)
+        rc, out, err = _ssh(host, port, cmd, timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({**base, "ssh": False, "comfy": False, "error": str(exc)[:150]})
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    code = lines[-2] if len(lines) >= 2 else (lines[-1] if lines else "")
+    return jsonify({**base, "ssh": rc == 0, "comfy": code == "200",
+                    "error": "" if rc == 0 else (err or out).strip()[:150]})
+
+
+_POSE_META_CACHE: dict = {"mtime": 0.0, "map": {}}
+_VIEW_BY_SUFFIX = {"front": "正面", "side": "侧面", "diag": "斜侧", "high": "俯视", "low": "仰视"}
+
+
+def _pose_meta() -> dict:
+    try:
+        mtime = POSE_META_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _POSE_META_CACHE["mtime"] == mtime:
+        return _POSE_META_CACHE["map"]
+    try:
+        data = json.loads(POSE_META_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    meta = {}
+    for it in (data if isinstance(data, list) else []):
+        pid = str(it.get("id") or "")
+        if pid:
+            meta[pid] = it
+    _POSE_META_CACHE["mtime"] = mtime
+    _POSE_META_CACHE["map"] = meta
+    return meta
+
+
+def _pose_ref_group(stem: str, details: dict) -> tuple[str, str]:
+    code_match = re.search(r"_(P\d+)", stem)
+    code = code_match.group(1) if code_match else stem
+    return details.get("体系") or stem.split("_P")[0], details.get("姿势编号") or code
+
+
+def _read_pose_people() -> dict:
+    try:
+        annotations = json.loads(POSE_PEOPLE_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(annotations, dict):
+        raise ValueError("invalid pose annotations")
+    return annotations
+
+
+@app.get("/api/ref_poses")
+def api_ref_poses():
+    meta = _pose_meta()
+    try:
+        annotations = _read_pose_people()
+    except (OSError, ValueError):
+        annotations = {}
+    rows = []
+    if REF_POSE_DIR.is_dir():
+        for p in sorted(REF_POSE_DIR.glob("*.png")):
+            if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.png", p.name):
+                continue
+            stem = p.stem
+            it = meta.get(stem, {})
+            suffix = stem.rsplit("_", 1)[-1]
+            family, code = _pose_ref_group(stem, it)
+            guidance = annotations.get(f"details:{p.name}", {})
+            rows.append({
+                "name": p.name,
+                "stem": stem,
+                "label": guidance.get("label") or it.get("姿势名称") or stem,
+                "family": family,
+                "category": it.get("分类") or "未分类",
+                "view": it.get("角度") or _VIEW_BY_SUFFIX.get(suffix, "未标注"),
+                "code": code,
+                "personal": not it.get("系统姿势") and bool(re.match(r"^user[-_]", stem)),
+                "people": annotations.get(f"{family}|{code}", ""),
+                "pose_prompt": guidance.get("pose_prompt", ""),
+                "scene_prompt": guidance.get("scene_prompt", ""),
+                "outfit_prompt": guidance.get("outfit_prompt", ""),
+            })
+    cats = sorted({r["category"] for r in rows if r["category"]})
+    return jsonify({"poses": rows, "categories": cats})
+
+
+@app.post("/api/ref_pose_people")
+def api_ref_pose_people():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "缺少姿势标注"}), 400
+    name, people = data.get("name"), data.get("people")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.\-]+\.png", name):
+        return jsonify({"error": "姿势名称不合法"}), 400
+    if people not in ("", "single", "double"):
+        return jsonify({"error": "请选择单人、双人或未标注"}), 400
+    path = REF_POSE_DIR / name
+    if not path.is_file():
+        return jsonify({"error": "姿势不存在"}), 404
+    family, code = _pose_ref_group(path.stem, _pose_meta().get(path.stem, {}))
+    key = f"{family}|{code}"
+    guidance = {}
+    if "label" in data:
+        label = data["label"]
+        if not isinstance(label, str) or len(label) > 100:
+            return jsonify({"error": "名称最多 100 字"}), 400
+        guidance["label"] = label.strip()
+    for field in ("pose_prompt", "scene_prompt", "outfit_prompt"):
+        if field not in data:
+            continue
+        value = data[field]
+        if not isinstance(value, str) or len(value) > 500:
+            return jsonify({"error": "每项提示词最多 500 字"}), 400
+        guidance[field] = value.strip()
+    try:
+        with POSE_PEOPLE_LOCK:
+            annotations = _read_pose_people()
+            if people:
+                annotations[key] = people
+            else:
+                annotations.pop(key, None)
+            if guidance:
+                details_key = f"details:{name}"
+                details = {**annotations.get(details_key, {}), **guidance}
+                if any(details.values()):
+                    annotations[details_key] = details
+                else:
+                    annotations.pop(details_key, None)
+            POSE_PEOPLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            pending = POSE_PEOPLE_FILE.with_suffix(".json.tmp")
+            pending.write_text(json.dumps(annotations, ensure_ascii=False, indent=2), encoding="utf-8")
+            pending.replace(POSE_PEOPLE_FILE)
+    except (OSError, ValueError):
+        return jsonify({"error": "姿势标注保存失败"}), 500
+    return jsonify({"people": people, **guidance})
+
+
+@app.get("/api/ref_pose_img/<name>")
+def api_ref_pose_img(name: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(png|webp)", name):
+        abort(400)
+    if not (REF_POSE_DIR / name).is_file():
+        abort(404)
+    mime = "image/webp" if name.lower().endswith(".webp") else "image/png"
+    return send_from_directory(REF_POSE_DIR, name, mimetype=mime)
+
+
+@app.get("/api/ref_pose_thumb/<name>")
+def api_ref_pose_thumb(name: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(png|webp)", name):
+        abort(400)
+    thumb = REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp"
+    if thumb.is_file():
+        return send_from_directory(REF_POSE_THUMB_DIR, thumb.name, mimetype="image/webp")
+    if (REF_POSE_DIR / name).is_file():
+        mime = "image/webp" if name.lower().endswith(".webp") else "image/png"
+        return send_from_directory(REF_POSE_DIR, name, mimetype=mime)
+    abort(404)
+
+
+_PORTRAIT_META_CACHE: dict = {"mtime": 0.0, "map": {}}
+
+
+def _portrait_meta() -> dict:
+    try:
+        mtime = PORTRAIT_META_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _PORTRAIT_META_CACHE["mtime"] == mtime:
+        return _PORTRAIT_META_CACHE["map"]
+    try:
+        data = json.loads(PORTRAIT_META_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    meta = {}
+    for it in (data if isinstance(data, list) else []):
+        pid = str(it.get("id") or "")
+        if pid:
+            meta[pid] = it
+    _PORTRAIT_META_CACHE["mtime"] = mtime
+    _PORTRAIT_META_CACHE["map"] = meta
+    return meta
+
+
+def _update_portrait_meta(stem: str, updates: dict) -> None:
+    raw = []
+    if PORTRAIT_META_FILE.is_file():
+        try:
+            data = json.loads(PORTRAIT_META_FILE.read_text(encoding="utf-8"))
+            raw = data if isinstance(data, list) else []
+        except Exception:  # noqa: BLE001
+            raw = []
+    for it in raw:
+        if isinstance(it, dict) and str(it.get("id") or "") == stem:
+            it.update(updates)
+            break
+    else:
+        raw.append({"id": stem, **updates})
+    PORTRAIT_META_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PORTRAIT_META_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(PORTRAIT_META_FILE)
+
+
+@app.get("/api/ref_portraits")
+def api_ref_portraits():
+    meta = _portrait_meta()
+    rows = []
+    if REF_PORTRAIT_DIR.is_dir():
+        for p in sorted(REF_PORTRAIT_DIR.glob("*.webp")):
+            if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.webp", p.name):
+                continue
+            stem = p.stem
+            it = meta.get(stem, {})
+            rows.append({
+                "name": p.name,
+                "id": stem,
+                "label": it.get("标题") or it.get("发型名称") or stem,
+                "category": it.get("分区") or "个人补充",
+                "hair": it.get("发长") or "未标注",
+                "hairstyle": it.get("发型名称") or "",
+                "hot": bool(it.get("热门")),
+            })
+    rows.sort(key=lambda r: (not r["hot"], r["label"]))
+    cats = sorted({r["category"] for r in rows})
+    hairs = sorted({r["hair"] for r in rows})
+    styles = sorted({r["hairstyle"] for r in rows if r["hairstyle"]})
+    return jsonify({"portraits": rows, "categories": cats,
+                    "hairs": hairs, "hairstyles": styles})
+
+
+@app.post("/api/ref_portrait_meta")
+def api_ref_portrait_meta():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.webp", name):
+        return jsonify({"error": "头像名不合法"}), 400
+    if not (REF_PORTRAIT_DIR / name).is_file():
+        return jsonify({"error": "头像不存在"}), 404
+    stem = Path(name).stem
+    updates: dict = {}
+    for src, dst, limit in (("label", "标题", 100), ("category", "分区", 40),
+                            ("hair", "发长", 40), ("hairstyle", "发型名称", 100)):
+        if src in data:
+            updates[dst] = str(data.get(src) or "").strip()[:limit]
+    if not updates:
+        return jsonify({"error": "没有可保存的字段"}), 400
+    if "分区" in updates and not updates["分区"]:
+        updates["分区"] = "个人补充"
+    if "发长" in updates and not updates["发长"]:
+        updates["发长"] = "未标注"
+    _update_portrait_meta(stem, updates)
+    it = _portrait_meta().get(stem, {})
+    row = {
+        "name": name,
+        "id": stem,
+        "label": it.get("标题") or it.get("发型名称") or stem,
+        "category": it.get("分区") or "个人补充",
+        "hair": it.get("发长") or "未标注",
+        "hairstyle": it.get("发型名称") or "",
+        "hot": bool(it.get("热门")),
+    }
+    return jsonify({"ok": True, "portrait": row})
+
+
+@app.get("/api/ref_portrait_img/<name>")
+def api_ref_portrait_img(name: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.webp", name):
+        abort(400)
+    if not (REF_PORTRAIT_DIR / name).is_file():
+        abort(404)
+    return send_from_directory(REF_PORTRAIT_DIR, name, mimetype="image/webp")
+
+
+@app.get("/api/ref_portrait_thumb/<name>")
+def api_ref_portrait_thumb(name: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.webp", name):
+        abort(400)
+    if not (REF_PORTRAIT_DIR / name).is_file():
+        abort(404)
+    return send_from_directory(REF_PORTRAIT_DIR, name, mimetype="image/webp")
+
+
+def _read_prompt_meta() -> dict:
+    try:
+        meta = json.loads(PROMPT_META_FILE.read_text(encoding="utf-8"))
+        return meta if isinstance(meta, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _write_prompt_meta(meta: dict) -> None:
+    PROMPT_META_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PROMPT_META_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(PROMPT_META_FILE)
+
+
+PROMPT_GENERATION_PRESETS = ("", "keep", "fast", "enhanced")
+
+
+def split_legacy_prompt(text: str) -> tuple[str, str]:
+    label = r"(?:negative(?:[ \t]+prompts?)?|(?:负向|反向|负面)提示词)"
+    marker = re.search(
+        rf"(^|\s)(?:\#{{1,6}}[ \t]+)?(?:(?:\*\*|__)?\[{label}\][ \t]*[:：]?"
+        rf"|(?:\*\*|__)?{label}(?:\*\*|__)?[ \t]*[:：])(?:\*\*|__)?",
+        text, re.IGNORECASE,
+    )
+    if not marker:
+        return text, ""
+    return text[:marker.start()].rstrip(), text[marker.end():].strip()
+
+
+def _prompt_preset_fields(meta: dict, title: str, category: str) -> dict:
+    preset = meta.get("generation_preset", "")
+    if preset not in PROMPT_GENERATION_PRESETS:
+        preset = ""
+    category_default = "enhanced" if category == "自由组合" and title.strip() != "组合" else "keep"
+    return {"generation_preset": preset, "effective_generation_preset": preset or category_default}
+
+
+@app.get("/api/prompts")
+def api_prompts():
+    meta = _read_prompt_meta()
+    rows = []
+    if PROMPT_DIR.is_dir():
+        for p in sorted(PROMPT_DIR.glob("*.txt")):
+            if re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", p.name):
+                m = meta.get(p.name, {}) if isinstance(meta, dict) else {}
+                try:
+                    raw = p.read_text(encoding="utf-8")
+                except OSError:
+                    raw = ""
+                if "negative" not in m:
+                    raw, _ = split_legacy_prompt(raw)
+                preview = re.sub(r"\s+", " ", raw).strip()[:180]
+                ex = PROMPT_EXAMPLE_DIR / f"{p.stem}.webp"
+                title = m.get("title") or p.stem.replace("_", " ")
+                category = m.get("category") or "其他"
+                rows.append({
+                    "name": p.name,
+                    "title": title,
+                    "category": category,
+                    **_prompt_preset_fields(m, title, category),
+                    "description": m.get("description") or "",
+                    "preview": preview,
+                    "example": (f"api/prompts/example/{p.stem}.webp?v={int(ex.stat().st_mtime)}"
+                                if ex.is_file() else ""),
+                })
+    cats = sorted({r["category"] for r in rows})
+    return jsonify({"prompts": rows, "categories": cats})
+
+
+@app.post("/api/prompts")
+def api_prompt_save():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    title = str(data.get("title") or "").strip()
+    category = str(data.get("category") or "").strip() or "其他"
+    description = str(data.get("description") or "").strip()[:300]
+    preset = data.get("generation_preset")
+    if "generation_preset" in data and preset not in PROMPT_GENERATION_PRESETS:
+        return jsonify({"error": "无效的默认生成模式"}), 400
+    text = data.get("text")
+    if text is None:
+        return jsonify({"error": "缺少提示词内容"}), 400
+    text = str(text)
+    negative = data.get("negative")
+    if negative is not None and not isinstance(negative, str):
+        return jsonify({"error": "负向提示词必须是文本"}), 400
+    if not title:
+        return jsonify({"error": "请填写标题"}), 400
+    if not name:
+        name = "prompt_" + time.strftime("%Y%m%d_%H%M%S") + ".txt"
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "文件名只能用字母、数字、下划线、点和横线，并以 .txt 结尾"}), 400
+    PROMPT_DIR.mkdir(parents=True, exist_ok=True)
+    p = PROMPT_DIR / name
+    with PROMPT_META_LOCK:
+        if data.get("create_only") and p.exists():
+            return jsonify({"error": "同名提示词已存在，请换个文件名"}), 409
+        meta = _read_prompt_meta()
+        entry = {**meta.get(name, {}), "title": title, "category": category, "description": description}
+        if negative is None:
+            text, legacy_negative = split_legacy_prompt(text)
+            negative = legacy_negative or entry.get("negative", "")
+        entry["negative"] = negative
+        if preset is not None:
+            entry["generation_preset"] = preset
+        p.write_text(text, encoding="utf-8")
+        meta[name] = entry
+        _write_prompt_meta(meta)
+    return jsonify({"ok": True, "name": name, "title": title, "category": category,
+                    "description": description, "text": text, "negative": negative,
+                    **_prompt_preset_fields(entry, title, category)})
+
+
+@app.get("/api/prompts/<name>")
+def api_prompt(name: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "提示词名不合法"}), 400
+    p = PROMPT_DIR / name
+    with PROMPT_META_LOCK:
+        if not p.is_file():
+            return jsonify({"error": "提示词不存在"}), 404
+        meta = _read_prompt_meta().get(name, {})
+        text = p.read_text(encoding="utf-8")
+    if "negative" in meta:
+        negative = meta["negative"]
+    else:
+        text, negative = split_legacy_prompt(text)
+    title = meta.get("title") or p.stem.replace("_", " ")
+    category = meta.get("category") or "其他"
+    return jsonify({"name": name, "text": text, "negative": negative,
+                    **_prompt_preset_fields(meta, title, category)})
+
+
+@app.get("/api/prompts/example/<name>")
+def api_prompt_example(name: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.webp", name):
+        abort(400)
+    if not (PROMPT_EXAMPLE_DIR / name).is_file():
+        abort(404)
+    return send_from_directory(PROMPT_EXAMPLE_DIR, name, mimetype="image/webp")
+
+
+@app.post("/api/prompts/example")
+def api_prompt_example_upload():
+    name = str(request.form.get("name") or "")
+    up = request.files.get("file")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name) or not (PROMPT_DIR / name).is_file():
+        return jsonify({"error": "提示词不存在"}), 404
+    if not up or not up.filename:
+        return jsonify({"error": "缺少图片"}), 400
+    try:
+        from PIL import Image
+        PROMPT_EXAMPLE_DIR.mkdir(parents=True, exist_ok=True)
+        with Image.open(up.stream) as im:
+            im = im.convert("RGB")
+            im.thumbnail((1200, 1200))
+            im.save(PROMPT_EXAMPLE_DIR / f"{Path(name).stem}.webp", "WEBP", quality=88)
+    except Exception:  # noqa: BLE001
+        return jsonify({"error": "保存示例图失败"}), 500
+    return jsonify({"ok": True, "url": f"api/prompts/example/{Path(name).stem}.webp"})
+
+
+@app.post("/api/prompts/delete")
+def api_prompt_delete():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "提示词名不合法"}), 400
+    p = PROMPT_DIR / name
+    if not p.is_file():
+        return jsonify({"error": "提示词不存在"}), 404
+    with PROMPT_META_LOCK:
+        p.unlink()
+        meta = _read_prompt_meta()
+        meta.pop(name, None)
+        _write_prompt_meta(meta)
+    (PROMPT_EXAMPLE_DIR / f"{Path(name).stem}.webp").unlink(missing_ok=True)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/prompts/example/delete")
+def api_prompt_example_delete():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "提示词名不合法"}), 400
+    (PROMPT_EXAMPLE_DIR / f"{Path(name).stem}.webp").unlink(missing_ok=True)
+    return jsonify({"ok": True})
+
+
+RECOVER_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>恢复真人示例</title>
+<style>
+body{margin:0;background:#141519;color:#e9ebef;font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px}
+h2{margin:0 0 8px}.hint{color:#9aa1ac;font-size:12px;margin-bottom:16px}
+button{padding:9px 16px;border:1px solid #4a505b;border-radius:9px;background:#2a2e36;color:#fff;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+#log{margin-top:16px;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.ok{color:#8fd4cf}.bad{color:#e08f8f}.row{display:flex;gap:8px}
+</style></head><body>
+<h2>恢复真人示例</h2>
+<div class="hint">从当前浏览器缓存按旧地址读取真实照片，只上传大于 5KB 的图，保存到 examples_source，不覆盖线上白模。</div>
+<button id="go">开始恢复</button><div id="log"></div>
+<script>
+const items=[
+ {stem:'edit_preset',name:'去衣',v:'1796388336'},
+ {stem:'faceswap_preset',name:'换脸',v:'1796390172'},
+ {stem:'prompt_20261202_212441',name:'组合',v:'1796389450'},
+ {stem:'prompt_20261202_215609',name:'蕾丝',v:'1796394820'},
+ {stem:'prompt_20261202_221833',name:'上衣',v:'1796388814'},
+ {stem:'taws_v13_massage',name:'按摩',v:'1796389216'},
+ {stem:'taws_v13_shower',name:'洗澡',v:'1796389270'},
+ {stem:'thesealpacas_v2_selfie',name:'自拍',v:'1796389773'}
+];
+const log=document.getElementById('log');
+function say(name,text,cls){const d=document.createElement('div');d.className='row '+cls;d.textContent=name+'：'+text;log.appendChild(d);}
+document.getElementById('go').onclick=async()=>{
+ const btn=document.getElementById('go');btn.disabled=true;btn.textContent='恢复中…';
+ for(const it of items){
+   try{
+     const r=await fetch('api/prompts/example/'+it.stem+'.webp?v='+it.v,{cache:'only-if-cached',mode:'same-origin'});
+     if(!r.ok) throw new Error('缓存未命中');
+     const b=await r.blob();
+     if(b.size<5000) throw new Error('只拿到 '+b.size+' 字节，可能已是白模');
+     const fd=new FormData();fd.append('stem',it.stem);fd.append('file',b,it.stem+'.webp');
+     const up=await fetch('api/prompts/example/recover',{method:'POST',body:fd});
+     const j=await up.json().catch(()=>({}));
+     if(!up.ok) throw new Error(j.error||('HTTP '+up.status));
+     say(it.name,'已恢复 '+b.size+' 字节','ok');
+   }catch(e){say(it.name,e.message||e,'bad');}
+ }
+ btn.textContent='完成';btn.disabled=false;
+};
+</script></body></html>"""
+
+
+@app.get("/recover")
+def recover_page():
+    return app.response_class(RECOVER_PAGE, mimetype="text/html")
+
+
+@app.post("/api/prompts/example/recover")
+def api_prompt_example_recover():
+    stem = str(request.form.get("stem") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+", stem) or not (PROMPT_DIR / (stem + ".txt")).is_file():
+        return jsonify({"error": "提示词不存在"}), 404
+    up = request.files.get("file")
+    if not up:
+        return jsonify({"error": "缺少图片"}), 400
+    data = up.read()
+    if len(data) < 5000 or len(data) > 15 * 1024 * 1024:
+        return jsonify({"error": "图片大小异常"}), 400
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+    except Exception:  # noqa: BLE001
+        return jsonify({"error": "图片无效"}), 400
+    PROMPT_EXAMPLE_SOURCE_DIR.mkdir(parents=True, exist_ok=True)
+    (PROMPT_EXAMPLE_SOURCE_DIR / f"{stem}.webp").write_bytes(data)
+    return jsonify({"ok": True, "bytes": len(data)})
+
+
+@app.get("/api/loras")
+def api_loras():
+    platform = request.args.get("platform", "vast")
+    instance_id = request.args.get("instance_id", "")
+    names = _available_loras(platform, instance_id)
+    out = [{"file": "none", "label": "无 LoRA（原版底模）", "strength": 1.0,
+            "cfg": DEFAULT_CFG, "steps": DEFAULT_STEPS,
+            "width": DEFAULT_W, "height": DEFAULT_H, "available": True}]
+    out += [{**p, "available": True if names is None else p["file"] in names}
+            for p in LORA_PRESETS]
+    return jsonify({"loras": out, "available_known": names is not None})
+
+
+@app.post("/api/power")
+def api_power():
+    data = request.get_json(silent=True) or {}
+    platform = str(data.get("platform") or "vast").strip()
+    if platform == "vast":
+        instance_id = str(data.get("instance_id") or "").strip()
+        if not instance_id:
+            return jsonify({"error": "缺少 Vast 实例 ID"}), 400
+        p = subprocess.run([VAST, "stop", "instance", instance_id],
+                           capture_output=True, text=True, timeout=180)
+        if p.returncode != 0:
+            return jsonify({"error": f"Vast 关机失败: {(p.stderr or p.stdout).strip()[:200]}"}), 500
+        return jsonify({"ok": True, "message": f"Vast 实例 {instance_id} 已关机"})
+    if platform == "autodl":
+        try:
+            return jsonify({"ok": True, "message": autodl_power_off()})
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"error": str(exc)[:250]}), 400
+    return jsonify({"error": "未知平台"}), 400
+
+
+def _pose_labels() -> dict:
+    if POSE_LABELS_FILE.is_file():
+        try:
+            return json.loads(POSE_LABELS_FILE.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+    return {}
+
+
+_AUTODL_POSES_LOCK = threading.Lock()
+_AUTODL_POSES_CACHE: dict = {"at": 0.0, "groups": None}
+
+
+def _seg_slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(s).lower()).strip("_")
+
+
+def autodl_pose_groups() -> list[dict]:
+    """从 AutoDL 实例的 VNCCS 节点拉全部姿势（带缩略图参数），缓存 5 分钟。"""
+    now = time.time()
+    with _AUTODL_POSES_LOCK:
+        if _AUTODL_POSES_CACHE["groups"] and now - _AUTODL_POSES_CACHE["at"] < 300:
+            return _AUTODL_POSES_CACHE["groups"]
+    cfg = autodl_config()
+    rc, out, err = _ssh(
+        cfg["host"], cfg["port"],
+        "curl -s -m 20 http://127.0.0.1:8188/vnccs/pose_library/list",
+        timeout=60,
+    )
+    if rc != 0 or not out.strip():
+        raise RuntimeError(f"读取实例姿势库失败: {(err or out).strip()[:150]}")
+    poses = json.loads(out).get("poses") or []
+    buckets: dict[str, dict] = {}
+    for p in poses:
+        repo = p.get("repository") or "其他"
+        cat = p.get("category") or "未分类"
+        name = p.get("name") or ""
+        if not name:
+            continue
+        rp = p.get("repository_path") or repo
+        cp = p.get("category_path") or cat
+        key = f"{_seg_slug(rp)}/{_seg_slug(cp)}/{_seg_slug(name)}"
+        g = buckets.setdefault(repo, {"key": repo, "label": repo, "items": []})
+        g["items"].append({
+            "key": key, "label": name, "category": cat,
+            "thumb": {"repo": rp, "cat": cp, "name": name,
+                      "local": repo == "local_user_poses"},
+        })
+    groups = list(buckets.values())
+    with _AUTODL_POSES_LOCK:
+        _AUTODL_POSES_CACHE.update(at=now, groups=groups)
+    return groups
+
+
+@app.get("/api/pose_thumb")
+def api_pose_thumb():
+    repo = request.args.get("repo", "")
+    cat = request.args.get("cat", "")
+    name = request.args.get("name", "")
+    local = request.args.get("local") == "1"
+    if not (repo and cat and name):
+        abort(400)
+    for part in (repo, cat, name):
+        if part in (".", "..") or "/" in part or "\\" in part:
+            abort(400)
+    rel = f"{repo}/{cat}/{name}.webp" if local else f"{repo}/poses/{cat}/{name}.webp"
+    if (POSE_THUMBS / rel).is_file():
+        return send_from_directory(POSE_THUMBS, rel, mimetype="image/webp")
+    cfg = autodl_config()
+    dst = POSE_THUMBS / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _scp_down(cfg["host"], cfg["port"], f"{AUTODL_POSELIB_DIR}/{rel}",
+                  str(dst), timeout=60)
+    except Exception:  # noqa: BLE001
+        abort(404)
+    return send_from_directory(POSE_THUMBS, rel, mimetype="image/webp")
+
+
+@app.post("/api/pose_import")
+def api_pose_import():
+    data = request.get_json(silent=True) or {}
+    repo = str(data.get("repo") or "")
+    cat = str(data.get("cat") or "")
+    name = str(data.get("name") or "")
+    local = bool(data.get("local"))
+    if not (repo and cat and name):
+        return jsonify({"error": "缺少姿势信息"}), 400
+    for part in (repo, cat, name):
+        if part in (".", "..") or "/" in part or "\\" in part:
+            return jsonify({"error": "姿势名不合法"}), 400
+    rel = f"{repo}/{cat}/{name}.webp" if local else f"{repo}/poses/{cat}/{name}.webp"
+    safe = re.sub(r"[^A-Za-z0-9_.\-]+", "_", f"vnccs_{repo}_{cat}_{name}")[:90]
+    fname = f"{safe}.webp"
+    dest = REF_POSE_DIR / fname
+    thumb = REF_POSE_THUMB_DIR / f"{Path(fname).stem}.webp"
+    REF_POSE_DIR.mkdir(parents=True, exist_ok=True)
+    REF_POSE_THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    if not dest.is_file():
+        cfg = autodl_config()
+        try:
+            _scp_down(cfg["host"], cfg["port"], f"{AUTODL_POSELIB_DIR}/{rel}", str(dest), timeout=120)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"error": f"取回姿势失败: {str(exc)[:150]}"}), 502
+    if not thumb.is_file():
+        try:
+            from PIL import Image
+            with Image.open(dest) as im:
+                im = im.convert("RGB")
+                im.thumbnail((160, 160))
+                im.save(thumb, "WEBP", quality=80)
+        except Exception:  # noqa: BLE001
+            pass
+    return jsonify({"ok": True, "name": fname, "label": name,
+                    "category": cat, "repo": repo})
+
+
+@app.get("/api/poses")
+def api_poses():
+    if request.args.get("platform") == "autodl":
+        try:
+            return jsonify({"groups": autodl_pose_groups(), "source": "autodl"})
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"groups": [], "source": "autodl",
+                            "error": str(exc)[:150]})
+    labels = _pose_labels()
+    group_labels = labels.get("__groups__", {})
+    buckets: dict[str, list[dict]] = {}
+    if POSE_LIB.is_dir():
+        for path in sorted(POSE_LIB.rglob("*.json")):
+            rel = path.relative_to(POSE_LIB)
+            parts = rel.parts
+            group = parts[0] if len(parts) > 1 else "other"
+            short = rel.stem
+
+            def _slug(s: str) -> str:
+                return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
+
+            # 本地姿势用三段全键，避免与姿势库仓库里的同名姿势冲突
+            if len(parts) >= 3 and parts[0] == "local_user_poses":
+                key = f"{_slug(parts[0])}/{_slug(parts[1])}/{_slug(short)}"
+            else:
+                key = _slug(short)
+            buckets.setdefault(group, []).append(
+                {"key": key, "label": labels.get(short) or short}
+            )
+    groups = [
+        {"key": g, "label": group_labels.get(g, g), "items": items}
+        for g, items in buckets.items()
+    ]
+    return jsonify({"groups": groups})
+
+
+def _save_upload(field: str, folder: Path, prefix: str) -> str | None:
+    up = request.files.get(field)
+    if not up or not up.filename:
+        return None
+    suffix = Path(up.filename).suffix.lower()
+    if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ValueError(f"不支持的图片格式 {suffix}")
+    dest = folder / f"{prefix}{suffix}"
+    up.save(dest)
+    return str(dest)
+
+
+def _lib_image_ref(field: str, directory: Path) -> str | None:
+    name = (request.form.get(field) or "").strip()
+    if not name:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(png|webp)", name):
+        raise ValueError("素材名不合法")
+    p = directory / name
+    if not p.is_file():
+        raise ValueError("素材不存在")
+    return str(p)
+
+
+@app.post("/api/studio/jobs")
+def api_studio_create():
+    mode = request.form.get("mode", "compose").strip()
+    generic = mode == "compose" and request.form.get("reference_layout") == "generic"
+    prompt = (request.form.get("prompt") or "").strip()[:2000]
+    prompt_template = (request.form.get("prompt_template") or "").strip()[:300]
+    negative = (request.form.get("negative") or "").strip()[:500]
+    identity_label = (request.form.get("identity_label") or "").strip()[:200]
+    pose_label = (request.form.get("pose_label") or "").strip()[:200]
+    source_label = (request.form.get("source_label") or "").strip()[:200]
+    target_label = (request.form.get("target_label") or "").strip()[:200]
+    outfit_label = (request.form.get("outfit_label") or "").strip()[:200]
+    image3_label = (request.form.get("image3_label") or "").strip()[:200]
+    end_label = (request.form.get("end_label") or "").strip()[:200]
+    ratio = request.form.get("ratio", "3:4").strip()
+    width, height = STUDIO_RATIOS.get(ratio, STUDIO_RATIOS["3:4"])
+    requested_video_size = (request.form.get("video_size") or "").strip()
+    video_size = requested_video_size or "480p"
+    if video_size not in VIDEO_SIZES:
+        video_size = "480p"
+    video_orient = (request.form.get("orientation") or "auto").strip()
+    if video_orient not in ("auto", "landscape", "portrait", "square"):
+        video_orient = "auto"
+    video_model = (request.form.get("video_model") or ("turbowan" if mode == "i2v" else "14b")).strip()
+    if mode == "i2v" and video_model not in ("turbowan", "minimax"):
+        return jsonify({"error": "请刷新工作台并选择 TurboWan 2.2"}), 400
+    if video_model not in VIDEO_MODELS:
+        video_model = "14b"
+    try:
+        video_seconds = int(float(request.form.get("duration") or 3))
+    except (TypeError, ValueError, OverflowError):
+        video_seconds = 3
+    video_seconds = max(1, min(8, video_seconds))
+    if mode == "i2v" and video_model in ("turbowan", "minimax"):
+        if video_model == "minimax":
+            video_size = requested_video_size or "544p"
+            if video_size not in MINIMAX_VIDEO_STEPS:
+                return jsonify({"error": "MiniMax 支持 448p 或 544p"}), 400
+            requested_duration = (request.form.get("duration") or "3").strip()
+            try:
+                video_seconds = float(requested_duration)
+            except ValueError:
+                video_seconds = 0
+            if not 1 <= video_seconds <= 5:
+                return jsonify({"error": "请输入 1 到 5 秒的单段时长"}), 400
+        else:
+            video_size = "720p"
+            video_seconds = 3
+    video_length = video_seconds * VIDEO_MODELS[video_model]["fps"] + 1
+    if mode == "i2v" and video_model == "minimax":
+        target_frames = video_seconds * VIDEO_MODELS[video_model]["fps"]
+        video_length = 5 + 17 * int((target_frames - 5) / 17 + 0.5)
+        video_seconds = round(video_length / VIDEO_MODELS[video_model]["fps"], 2)
+    try:
+        count = max(1, min(4, int(request.form.get("count", "1"))))
+    except ValueError:
+        count = 1
+    lora = (request.form.get("lora") or LORA).strip()
+    if lora == "none":
+        lora_file = ""
+        lora_preset = {"strength": 1.0, "cfg": DEFAULT_CFG, "steps": DEFAULT_STEPS}
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.safetensors", lora):
+            return jsonify({"error": "LoRA 文件名不合法"}), 400
+        lora_file = lora
+        lora_preset = next((p for p in LORA_PRESETS if p["file"] == lora), LORA_PRESETS[0])
+
+    def _adv_num(name: str, default: float, lo: float, hi: float) -> float:
+        raw = request.form.get(name)
+        if raw in (None, ""):
+            return default
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return default
+        return max(lo, min(hi, v))
+
+    lora_strength = _adv_num("lora_strength", lora_preset["strength"], 0.0, 2.0)
+    steps = int(_adv_num("steps", lora_preset["steps"], 1, 100))
+    lora_cfg = lora_preset["cfg"]
+    model_key = (request.form.get("model") or "noct").strip()
+    model_key = MODEL_ALIASES.get(model_key, model_key)
+    if model_key not in QWEN_MODELS:
+        return jsonify({"error": "未知底模"}), 400
+    model_file = QWEN_MODELS[model_key][1]
+    need_model = lora_preset.get("model") if lora_file else None
+    if need_model and need_model != model_key:
+        return jsonify({"error": f"该 LoRA 仅支持 {QWEN_MODELS[need_model][0]} 底模"}), 400
+    seed_mode = request.form.get("seed_mode", "random")
+    seed = None
+    if seed_mode == "fixed":
+        try:
+            seed = int(request.form.get("seed", ""))
+        except ValueError:
+            return jsonify({"error": "固定 seed 需要数字"}), 400
+    platform = request.form.get("platform", "autodl")
+    if platform == "autodl":
+        cfg = autodl_config()
+        instance_id = f"{cfg['host']}:{cfg['port']}"
+    else:
+        instance_id = (request.form.get("instance_id") or "").strip()
+        if not instance_id:
+            return jsonify({"error": "缺少 Vast 实例 ID"}), 400
+
+    job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    folder = TMP_DIR / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        first_library = REF_POSE_DIR if generic and request.form.get("image1_library") == "pose" else REF_PORTRAIT_DIR
+        second_library = REF_PORTRAIT_DIR if generic and request.form.get("image2_library") == "avatar" else REF_POSE_DIR
+        identity = _save_upload("identity_image", folder, "identity") or \
+            _lib_image_ref("identity_ref", first_library)
+        pose = _save_upload("pose_image", folder, "pose") or \
+            _lib_image_ref("pose_ref", second_library)
+        if generic:
+            import shutil
+            def stage_ref(path, field, slot):
+                if not path or not request.form.get(field) or Path(path).parent == folder:
+                    return path
+                staged = folder / (slot + Path(path).suffix)
+                shutil.copyfile(path, staged)
+                return str(staged)
+
+            identity = stage_ref(identity, "identity_ref", "image1")
+            pose = stage_ref(pose, "pose_ref", "image2")
+        target = _save_upload("target_image", folder, "target")
+        source = _save_upload("source_image", folder, "source")
+        end_image = _save_upload("end_image", folder, "end")
+        outfit_ref = _save_upload("outfit_image", folder, "outfit") if mode == "smart_pose" else (
+            _save_upload("image3", folder, "image3") if generic else None)
+        edit_outfits = [_save_upload(f"edit_outfit_{i}", folder, f"edit_outfit_{i}") for i in (1, 2)] if mode == "edit" else []
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    if mode == "i2v":
+        if platform != "autodl":
+            return jsonify({"error": "视频生成暂只支持 AutoDL"}), 400
+        if not source and (end_image or video_model != "minimax"):
+            return jsonify({"error": "使用尾帧前请先上传首帧图" if end_image else "请上传视频首帧图"}), 400
+        if not prompt:
+            return jsonify({"error": "请输入视频提示词"}), 400
+        route = "i2v"
+        orient = video_orient
+        if orient == "auto":
+            orient = "landscape"
+        if video_orient == "auto" and source:
+            try:
+                from PIL import Image
+                with Image.open(source) as im:
+                    sw, sh = im.size
+                orient = "portrait" if sh > sw else "landscape"
+            except Exception:  # noqa: BLE001
+                orient = "landscape"
+        video_orient = orient
+        width, height = VIDEO_SIZES[video_size][orient]
+        if video_model in ("turbowan", "minimax"):
+            if video_model == "turbowan" and (end_image or negative):
+                return jsonify({"error": "当前视频模型不支持这项参数"}), 400
+            steps = VIDEO_MODELS[video_model]["steps"]
+            if video_model == "minimax":
+                allowed_steps = MINIMAX_VIDEO_STEPS[video_size]
+                try:
+                    steps = int(request.form.get("steps") or allowed_steps[-1])
+                except ValueError:
+                    steps = 0
+                if steps not in allowed_steps:
+                    return jsonify({"error": "448p 支持 3 步，544p 支持 4 或 8 步"}), 400
+                if video_length != 73 and steps == 8:
+                    return jsonify({"error": "544p／8 步目前仅支持 3 秒"}), 400
+        else:
+            steps = int(_adv_num("steps", VIDEO_MODELS[video_model]["steps"], 1, 100))
+        lora_cfg = VIDEO_MODELS[video_model]["cfg"]
+        count = 1
+        base_item = {"prompt": prompt, "negative": negative}
+        if source:
+            base_item["image"] = source
+        if source_label:
+            base_item["source_label"] = source_label
+        if end_image:
+            base_item["end_image"] = end_image
+        if end_label:
+            base_item["end_label"] = end_label
+    elif mode == "edit":
+        if not source:
+            return jsonify({"error": "请上传要修改的原图"}), 400
+        if not prompt and not any(edit_outfits):
+            return jsonify({"error": "请输入修改提示词"}), 400
+        route = "edit"
+        if any(edit_outfits):
+            references = [(slot, file) for slot, file in enumerate(edit_outfits, 1) if file]
+            image_labels = "、".join(f"服装参考图{slot}（<image {index}>）"
+                                     for index, (slot, _) in enumerate(references, 2))
+            instruction = (f"以原图（<image 1>）为基础，只替换服装。参考{image_labels}的款式、颜色、花纹和材质，"
+                           "保留原图人物身份、姿势、背景和构图。")
+            prompt = instruction + ("\n" + prompt if prompt else "")
+        base_item = {"prompt": prompt, "image": source}
+        if source_label:
+            base_item["source_label"] = source_label
+        if outfit_label:
+            base_item["outfit_label"] = outfit_label
+        if any(edit_outfits):
+            for key, (_, file) in zip(("pose_ref", "outfit_ref"), references):
+                base_item[key] = file
+    elif mode == "faceswap":
+        if not identity:
+            return jsonify({"error": "请选择或上传身份头像"}), 400
+        if not target:
+            return jsonify({"error": "请上传目标人物图"}), 400
+        route = "faceswap"
+        base_item = {"image": identity, "pose_ref": target}
+        if identity_label:
+            base_item["identity_label"] = identity_label
+        if target_label:
+            base_item["target_label"] = target_label
+        if prompt:
+            base_item["prompt"] = prompt
+    elif mode == "smart_pose":
+        if not identity or not pose:
+            return jsonify({"error": "智能姿势需要头像参考图和姿势参考图"}), 400
+        if not prompt:
+            return jsonify({"error": "缺少智能姿势提示词"}), 400
+        route = "compose_both"
+        base_item = {"image": identity, "pose_ref": pose, "prompt": prompt, "smart_pose": True}
+        base_item["identity_label"] = identity_label
+        base_item["pose_label"] = pose_label
+        if outfit_ref:
+            base_item["outfit_ref"] = outfit_ref
+            if outfit_label:
+                base_item["outfit_label"] = outfit_label
+            prompt += "\n服装参考图（<image 3>）：仅参考服装款式、颜色、花纹和材质；人物以图2为准，动作以图1为准。"
+            base_item["prompt"] = prompt
+        lora_cfg = COMPOSE_BOTH_NEGATIVE_CFG if negative else 1.0
+        if negative:
+            base_item["negative"] = negative
+    elif generic and (identity or pose or outfit_ref):
+        route = "compose_reference"
+        if not prompt:
+            return jsonify({"error": "请输入提示词，说明如何使用参考图"}), 400
+        base_item = {"prompt": prompt}
+        if identity:
+            base_item["image"] = identity
+            base_item["identity_label"] = identity_label
+        if pose:
+            base_item["pose_ref"] = pose
+            base_item["pose_label"] = pose_label
+        if outfit_ref:
+            base_item["outfit_ref"] = outfit_ref
+            base_item["outfit_label"] = outfit_label or image3_label
+        if negative and lora_cfg > 1.0:
+            base_item["negative"] = negative
+    elif mode == "compose":
+        if identity and pose:
+            route = "compose_both"
+            base_item = {"image": identity, "pose_ref": pose, "prompt": prompt}
+            lora_cfg = 1.0
+            if negative:
+                base_item["negative"] = negative
+                lora_cfg = COMPOSE_BOTH_NEGATIVE_CFG
+        elif identity:
+            route = "compose_identity"
+            base_item = {"image": identity, "prompt": prompt}
+            lora_cfg = COMPOSE_IDENTITY_CFG
+            if negative:
+                base_item["negative"] = negative
+        elif pose:
+            route = "compose_pose"
+            base_item = {"pose_ref": pose, "prompt": prompt}
+        else:
+            if not prompt:
+                return jsonify({"error": "请选择头像/姿势，或填写提示词"}), 400
+            route = "compose_none"
+            base_item = {"prompt": prompt}
+            if negative and lora_cfg > 1.0:
+                base_item["negative"] = negative
+        base_item["identity_label"] = identity_label
+        base_item["pose_label"] = pose_label
+        if image3_label:
+            base_item["image3_label"] = image3_label
+        if outfit_label:
+            base_item["outfit_label"] = outfit_label
+    else:
+        return jsonify({"error": "未知模式"}), 400
+
+    batch = count if (route in ("compose_none", "t2i") and platform == "autodl" and count > 1) else 1
+
+    def _name(p: str | None) -> str | None:
+        return Path(p).name if p else None
+
+    meta = {
+        "mode": mode, "route": route, "prompt": prompt,
+        "prompt_template": prompt_template,
+        "ratio": ratio, "width": width, "height": height,
+        "lora": lora_file, "lora_strength": lora_strength, "steps": steps, "cfg": lora_cfg,
+        "seed_mode": seed_mode, "seed": seed,
+        "identity": _name(identity), "pose": _name(pose),
+        "target": _name(target), "source": _name(source),
+        "end_image": _name(end_image),
+        "outfit_ref": _name(outfit_ref),
+        "identity_label": identity_label, "pose_label": pose_label,
+        "source_label": source_label, "target_label": target_label,
+        "outfit_label": outfit_label, "image3_label": image3_label, "end_label": end_label,
+        "model": model_file, "model_key": model_key,
+        "video_size": video_size, "duration": video_seconds, "length": video_length,
+        "orientation": video_orient, "video_model": video_model,
+    }
+    if mode in ("compose", "smart_pose", "i2v"):
+        meta["negative"] = negative
+        meta["negative_applied"] = bool(base_item.get("negative"))
+    if generic:
+        meta["reference_layout"] = "generic"
+    for slot, outfit in enumerate(edit_outfits, 1):
+        if outfit:
+            meta[f"edit_outfit_{slot}"] = _name(outfit)
+    items = [dict(base_item, status="pending") for _ in range(count)]
+    job = {
+        "id": job_id,
+        "instance": instance_id,
+        "platform": platform,
+        "route": route,
+        "mode": mode,
+        "params": {"lora": lora_file, "lora_strength": lora_strength, "steps": steps,
+                   "cfg": lora_cfg, "width": width, "height": height, "model": model_file,
+                   "length": video_length if route == "i2v" else None,
+                   "video_model": video_model if route == "i2v" else None,
+                   "batch": batch,
+                   "sampler": lora_preset.get("sampler") or "er_sde",
+                   "scheduler": lora_preset.get("scheduler") or "beta"},
+        "meta": meta,
+        "seed_mode": seed_mode,
+        "seed": seed,
+        "stop_after": False,
+        "status": "queued",
+        "error": None,
+        "total": len(items),
+        "done": 0,
+        "failed": 0,
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "items": items,
+    }
+    _enqueue_generation(job)
+    return jsonify({"job_id": job_id, "total": len(items), "platform": platform,
+                    "instance": instance_id, **_generation_position(job)})
+
+
+@app.post("/api/library/save")
+def api_library_save():
+    data = request.get_json(silent=True) or {}
+    job_id = str(data.get("job_id") or "")
+    file = str(data.get("file") or "")
+    kind = str(data.get("type") or "")
+    src = OUT_DIR / job_id / file
+    if not src.is_file():
+        return jsonify({"error": "结果图不存在"}), 404
+    stamp = int(time.time())
+    if kind == "avatar":
+        REF_PORTRAIT_DIR.mkdir(parents=True, exist_ok=True)
+        name = f"user_{stamp}_{uuid.uuid4().hex[:6]}.webp"
+        try:
+            from PIL import Image
+            with Image.open(src) as im:
+                im.convert("RGB").save(REF_PORTRAIT_DIR / name, "WEBP", quality=92)
+        except Exception:  # noqa: BLE001
+            return jsonify({"error": "写入头像库失败"}), 500
+        _update_portrait_meta(Path(name).stem, {
+            "标题": f"个人补充 {stamp}", "分区": "个人补充",
+            "发长": "未标注", "发型名称": "",
+        })
+        return jsonify({"ok": True, "name": name})
+    if kind == "pose":
+        REF_POSE_DIR.mkdir(parents=True, exist_ok=True)
+        REF_POSE_THUMB_DIR.mkdir(parents=True, exist_ok=True)
+        name = f"user_{stamp}_{uuid.uuid4().hex[:6]}.png"
+        import shutil
+        shutil.copy2(src, REF_POSE_DIR / name)
+        try:
+            from PIL import Image
+            with Image.open(src) as im:
+                im = im.convert("RGB")
+                im.thumbnail((160, 160))
+                im.save(REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp", "WEBP", quality=80)
+        except Exception:  # noqa: BLE001
+            pass
+        return jsonify({"ok": True, "name": name})
+    return jsonify({"error": "未知类型"}), 400
+
+
+@app.post("/api/library/delete")
+def api_library_delete():
+    data = request.get_json(silent=True) or {}
+    kind = str(data.get("type") or "")
+    name = str(data.get("name") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(webp|png)", name):
+        return jsonify({"error": "素材名不合法"}), 400
+    if kind == "avatar":
+        target = REF_PORTRAIT_DIR / name
+    elif kind == "pose":
+        target = REF_POSE_DIR / name
+    else:
+        return jsonify({"error": "未知类型"}), 400
+    if not target.is_file():
+        return jsonify({"error": "素材不存在"}), 404
+    target.unlink()
+    if kind == "pose":
+        (REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp").unlink(missing_ok=True)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/ref_costumes")
+def api_ref_costumes():
+    files = [path for path in REF_COSTUME_DIR.glob("*.webp")
+             if re.fullmatch(r"[a-f0-9]{24}\.webp", path.name) and path.is_file()]
+    files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    return jsonify({"costumes": [{"name": path.name, "label": f"个人服装 · {path.stem[:6]}"} for path in files],
+                    "metadata": _read_costume_metadata(), "outfits": _list_costume_outfits()})
+
+
+def _ensure_costume_outfit_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS outfits (
+        id TEXT PRIMARY KEY, details TEXT NOT NULL, preview BLOB NOT NULL, updated REAL NOT NULL
+    )""")
+
+
+def _list_costume_outfits() -> list:
+    if not COSTUME_OUTFIT_DB.is_file():
+        return []
+    with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
+        _ensure_costume_outfit_schema(db)
+        rows = db.execute("SELECT details FROM outfits ORDER BY updated DESC").fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+@app.post("/api/ref_costumes/outfits")
+def api_save_costume_outfit():
+    try:
+        data = json.loads(request.form.get("details", ""))
+        if not isinstance(data, dict):
+            raise ValueError
+        outfit_id = data.get("id", "")
+        label, notes = data["label"].strip(), data.get("notes", "").strip()
+        tags, items = data.get("tags", []), data["items"]
+        if not isinstance(outfit_id, str) or (outfit_id and not re.fullmatch(r"[a-f0-9]{24}", outfit_id)):
+            raise ValueError
+        if not label or len(label) > 80 or len(notes) > 200:
+            raise ValueError
+        if not isinstance(tags, list) or len(tags) > 8 or any(not isinstance(tag, str) or not tag.strip() or len(tag) > 20 for tag in tags):
+            raise ValueError
+        if not isinstance(items, list) or not 1 <= len(items) <= 8:
+            raise ValueError
+        if any(not isinstance(item, str) or not re.fullmatch(r"(builtin-\d{1,4}|[a-f0-9]{24})", item) for item in items):
+            raise ValueError
+        if len(set(items)) != len(items):
+            raise ValueError
+    except (KeyError, ValueError, AttributeError, TypeError):
+        return jsonify({"error": "套装名称、标签或单品格式不正确"}), 400
+
+    upload = request.files.get("preview")
+    if upload is None:
+        return jsonify({"error": "缺少套装拼图"}), 400
+    try:
+        from PIL import Image
+        raw = upload.stream.read(4 * 1024 * 1024 + 1)
+        if len(raw) > 4 * 1024 * 1024:
+            raise ValueError
+        with Image.open(io.BytesIO(raw)) as photo:
+            if photo.format not in {"PNG", "WEBP"} or not all(1 <= size <= 1600 for size in photo.size):
+                raise ValueError
+            preview = io.BytesIO()
+            photo.convert("RGB").save(preview, "WEBP", quality=92)
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return jsonify({"error": "套装拼图格式或尺寸不正确"}), 400
+
+    details = {
+        "id": outfit_id or uuid.uuid4().hex[:24], "label": label, "notes": notes,
+        "tags": list(dict.fromkeys(tag.strip() for tag in tags)), "items": items,
+    }
+    COSTUME_OUTFIT_DB.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
+        _ensure_costume_outfit_schema(db)
+        values = (json.dumps(details, ensure_ascii=False), preview.getvalue(), time.time(), details["id"])
+        if outfit_id:
+            updated = db.execute("UPDATE outfits SET details = ?, preview = ?, updated = ? WHERE id = ?", values)
+            if not updated.rowcount:
+                abort(404)
+        else:
+            db.execute("INSERT INTO outfits (details, preview, updated, id) VALUES (?, ?, ?, ?)", values)
+    return jsonify(details)
+
+
+@app.get("/api/ref_costume_outfit_img/<name>")
+def api_costume_outfit_img(name: str):
+    if not re.fullmatch(r"[a-f0-9]{24}\.webp", name) or not COSTUME_OUTFIT_DB.is_file():
+        abort(404)
+    with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
+        _ensure_costume_outfit_schema(db)
+        row = db.execute("SELECT preview FROM outfits WHERE id = ?", (Path(name).stem,)).fetchone()
+    if row is None:
+        abort(404)
+    response = send_file(io.BytesIO(row[0]), mimetype="image/webp")
+    response.cache_control.no_store = True
+    return response
+
+
+def _read_costume_metadata() -> dict:
+    try:
+        data = json.loads(COSTUME_META_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+
+
+@app.post("/api/ref_costumes/metadata")
+def api_ref_costume_metadata():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "服装信息格式不正确"}), 400
+    key, label, prompt = (data.get(field) for field in ("id", "label", "prompt"))
+    if not all(isinstance(value, str) for value in (key, label, prompt)):
+        return jsonify({"error": "服装信息格式不正确"}), 400
+    if not re.fullmatch(r"(builtin-\d{1,4}|[a-f0-9]{24})", key):
+        return jsonify({"error": "服装编号不正确"}), 400
+    if not key.startswith("builtin-") and not (REF_COSTUME_DIR / (key + ".webp")).is_file():
+        return jsonify({"error": "服装已不存在"}), 404
+    label, prompt = label.strip(), prompt.strip()
+    if not label or len(label) > 80 or len(prompt) > 600:
+        return jsonify({"error": "请填写服装名称，提示词最多 600 字"}), 400
+    details = {"label": label, "prompt": prompt}
+    try:
+        with COSTUME_META_LOCK:
+            metadata = _read_costume_metadata()
+            metadata[key] = details
+            REF_COSTUME_DIR.mkdir(parents=True, exist_ok=True)
+            pending = COSTUME_META_FILE.with_suffix(".tmp")
+            pending.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+            pending.replace(COSTUME_META_FILE)
+    except (OSError, ValueError):
+        return jsonify({"error": "服装信息保存失败"}), 500
+    return jsonify(details)
+
+
+@app.get("/api/ref_costume_img/<name>")
+def api_ref_costume_img(name: str):
+    if not re.fullmatch(r"[a-f0-9]{24}\.webp", name):
+        abort(404)
+    return send_from_directory(REF_COSTUME_DIR, name, mimetype="image/webp")
+
+
+@app.post("/api/library/upload")
+def api_library_upload():
+    kind = request.form.get("type", "")
+    up = request.files.get("file")
+    if not up or not up.filename:
+        return jsonify({"error": "缺少图片"}), 400
+    suffix = Path(up.filename).suffix.lower()
+    if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+        return jsonify({"error": "不支持的图片格式"}), 400
+    stamp = int(time.time())
+    uid = uuid.uuid4().hex[:6]
+    try:
+        from PIL import Image
+        if kind == "costume":
+            buf = io.BytesIO()
+            with Image.open(up.stream) as im:
+                photo = ImageOps.exif_transpose(im).convert("RGB")
+                photo.thumbnail((1600, 1600))
+                photo.save(buf, "WEBP", quality=92)
+            content = buf.getvalue()
+            name = hashlib.sha256(content).hexdigest()[:24] + ".webp"
+            REF_COSTUME_DIR.mkdir(parents=True, exist_ok=True)
+            target = REF_COSTUME_DIR / name
+            if not target.exists():
+                with tempfile.NamedTemporaryFile(dir=REF_COSTUME_DIR, delete=False) as pending:
+                    temporary = Path(pending.name)
+                    try:
+                        pending.write(content)
+                        pending.close()
+                        temporary.replace(target)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            return jsonify({"ok": True, "name": name, "label": f"个人服装 · {name[:6]}"})
+        if kind == "avatar":
+            REF_PORTRAIT_DIR.mkdir(parents=True, exist_ok=True)
+            name = f"user_{stamp}_{uid}.webp"
+            with Image.open(up.stream) as im:
+                im.convert("RGB").save(REF_PORTRAIT_DIR / name, "WEBP", quality=92)
+            _update_portrait_meta(Path(name).stem, {
+                "标题": f"个人补充 {stamp}", "分区": "个人补充",
+                "发长": "未标注", "发型名称": "",
+            })
+            return jsonify({"ok": True, "name": name})
+        if kind == "pose":
+            REF_POSE_DIR.mkdir(parents=True, exist_ok=True)
+            REF_POSE_THUMB_DIR.mkdir(parents=True, exist_ok=True)
+            name = f"user_{stamp}_{uid}.png"
+            with Image.open(up.stream) as im:
+                im = im.convert("RGB")
+                im.save(REF_POSE_DIR / name, "PNG")
+                thumb = im.copy()
+                thumb.thumbnail((160, 160))
+                thumb.save(REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp", "WEBP", quality=80)
+            return jsonify({"ok": True, "name": name})
+    except Exception:  # noqa: BLE001
+        return jsonify({"error": "写入素材库失败"}), 500
+    return jsonify({"error": "未知类型"}), 400
+
+
+@app.post("/api/jobs")
+def api_create():
+    instance_id = request.form.get("instance_id", "").strip()
+    route = request.form.get("route", "t2i")
+    prompt_text = request.form.get("prompt_text", "")
+    pose = request.form.get("pose") or None
+    if pose and "/" in pose:
+        # 兼容路径式键；保留 repo/category/pose 三段结构（VNCCS 重名姿势需要全键）
+        pose = "/".join(
+            re.sub(r"[^a-z0-9]+", "_", seg.lower()).strip("_")
+            for seg in pose.split("/") if seg.strip()
+        )
+    seed_mode = request.form.get("seed_mode", "random")
+    stop_after = request.form.get("stop_after", "true") == "true"
+    platform = request.form.get("platform", "vast").strip() or "vast"
+    if platform not in ("vast", "autodl"):
+        return jsonify({"error": "未知平台"}), 400
+
+    seed = None
+    if seed_mode == "fixed":
+        try:
+            seed = int(request.form.get("seed", ""))
+        except ValueError:
+            return jsonify({"error": "固定 seed 需要数字"}), 400
+
+    if platform == "autodl":
+        if route not in AUTODL_ROUTES:
+            return jsonify({"error": "AutoDL 暂不支持姿势迁移/姿势库路线"}), 400
+        cfg = autodl_config()
+        host = request.form.get("autodl_host", "").strip() or cfg["host"]
+        port_raw = request.form.get("autodl_port", "").strip()
+        try:
+            port = int(port_raw) if port_raw else cfg["port"]
+        except ValueError:
+            return jsonify({"error": "AutoDL 端口需要数字"}), 400
+        if not (0 < port < 65536):
+            return jsonify({"error": "AutoDL 端口不合法"}), 400
+        if (host, port) != (cfg["host"], cfg["port"]):
+            autodl_save(host, port)
+        instance_id = f"{host}:{port}"
+        rc, out, err = _ssh(host, port, "echo ok", timeout=30)
+        if rc != 0 or "ok" not in out:
+            return jsonify({
+                "error": f"AutoDL 连接失败（{host}:{port}）："
+                         "请确认实例已开机、端口正确、公钥已写入实例"
+            }), 400
+    else:
+        try:
+            info = instance_info(instance_id)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"error": f"实例不存在或查询失败: {str(exc)[:150]}"}), 400
+        if info["status"] != "running":
+            return jsonify({"error": f"实例未运行（当前 {info['status']}），请先启动"}), 400
+
+    params: dict = {}
+    if route in ("t2i", "edit"):
+        params, perr = _job_params(request.form)
+        if perr:
+            return jsonify({"error": perr}), 400
+
+    job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    saved: list[str] = []
+    folder = TMP_DIR / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    for n, up in enumerate(request.files.getlist("images")):
+        suffix = Path(up.filename or "x.png").suffix.lower()
+        if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+            return jsonify({"error": f"不支持的图片格式 {suffix}"}), 400
+        dest = folder / f"img_{n:02d}{suffix}"
+        up.save(dest)
+        saved.append(str(dest))
+
+    try:
+        items = plan_items(route, saved, prompt_text, pose)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    post_content = (request.form.get("post_content") or "").strip()[:300]
+    if route == "pose" and post_content:
+        content = POSE_CONTENT_PRESETS.get(post_content, post_content)
+        for it in items:
+            it["post_content"] = content
+    if len(items) > MAX_ITEMS:
+        return jsonify({"error": f"单次最多 {MAX_ITEMS} 张"}), 400
+
+    job = {
+        "id": job_id,
+        "instance": instance_id,
+        "platform": platform,
+        "route": route,
+        "params": params,
+        "post_content": post_content,
+        "seed_mode": seed_mode,
+        "seed": seed,
+        "stop_after": stop_after,
+        "status": "queued",
+        "error": None,
+        "total": len(items),
+        "done": 0,
+        "failed": 0,
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "items": [dict(it, status="pending") for it in items],
+    }
+    _enqueue_generation(job)
+    return jsonify({"job_id": job_id, "total": len(items)})
+
+
+@app.get("/api/jobs/<job_id>")
+def api_job(job_id: str):
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job is None:
+            return jsonify({"error": "任务不存在（服务重启后内存任务会丢，结果图仍在 out/）"}), 404
+        return jsonify(_public(job))
+
+
+@app.post("/api/jobs/<job_id>/cancel")
+def api_cancel(job_id: str):
+    queued_only = request.args.get("queued_only") == "1"
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job is None:
+            return jsonify({"error": "任务不存在"}), 404
+        if job["status"] in ("done", "failed"):
+            return jsonify({"error": "任务已结束"}), 400
+        if queued_only and job["status"] != "queued":
+            return jsonify({"error": "任务已离开等待队列"}), 409
+        worker = GENERATION_WORKERS.get(job_id)
+        if worker is None:
+            job["cancel"] = True
+            if job["status"] == "queued":
+                job["status"] = "canceled"
+                job["error"] = "已取消"
+    if worker:
+        host, port, comfy_dir = worker
+        capability = shlex.quote("prompt_id = json_data.get('prompt_id')")
+        server_source = shlex.quote(f"{comfy_dir}/server.py")
+        directory = shlex.quote(f"/root/jobs/{job_id}")
+        marker = shlex.quote(f"/root/jobs/{job_id}/.cancel")
+        try:
+            rc, _, _ = _ssh(host, port, f"grep -Fq -- {capability} {server_source} || exit 42; "
+                                       f"mkdir -p -- {directory} && touch -- {marker}", timeout=18)
+            if rc == 42:
+                return jsonify({"error": "当前生成服务不支持按任务停止运行中的生成"}), 409
+            if rc:
+                return jsonify({"error": "暂时无法联系生成服务，请重试取消"}), 503
+        except (OSError, subprocess.TimeoutExpired):
+            return jsonify({"error": "暂时无法联系生成服务，请重试取消"}), 503
+        with JOBS_LOCK:
+            if job["status"] in ("done", "failed"):
+                return jsonify({"error": "任务已结束"}), 400
+            job["cancel"] = True
+    _save_jobs()
+    return jsonify({"ok": True, "status": job["status"]})
+
+
+@app.post("/api/jobs/<job_id>/move")
+def api_move_generation(job_id: str):
+    body = request.get_json(silent=True) or {}
+    direction = body.get("direction") if isinstance(body, dict) else None
+    if direction not in ("up", "down"):
+        return jsonify({"error": "请选择上移或下移"}), 400
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "任务不存在"}), 404
+        if job["status"] != "queued":
+            return jsonify({"error": "只能移动等待中的任务"}), 409
+        queued = _queued_generations(_generation_key(job))
+        index = queued.index(job) + (-1 if direction == "up" else 1)
+        if index < 0 or index >= len(queued):
+            return jsonify({"jobs": [_generation_position(job)]})
+        neighbor = queued[index]
+        job["queue_order"], neighbor["queue_order"] = neighbor["queue_order"], job["queue_order"]
+        for entry in (job, neighbor):
+            entry["queue_revision"] += 1
+        _save_jobs()
+        return jsonify({"jobs": [_generation_position(job), _generation_position(neighbor)]})
+
+
+@app.get("/api/jobs/<job_id>/input_file/<role>")
+def api_job_input_file(job_id: str, role: str):
+    if role not in ("identity", "pose", "target", "source", "end_image", "outfit_ref", "edit_outfit_1", "edit_outfit_2"):
+        abort(404)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
+        abort(404)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id) or {}
+        name = (job.get("meta") or {}).get(role)
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(png|webp|jpg|jpeg)", name, re.I):
+        abort(404)
+    folders = [TMP_DIR / job_id]
+    if role == "identity":
+        folders.append(REF_PORTRAIT_DIR)
+    elif role == "pose":
+        folders.append(REF_POSE_DIR)
+    for folder in folders:
+        path = folder / name
+        if path.resolve().parent != folder.resolve() or not path.is_file():
+            continue
+        return send_file(path, max_age=0)
+    abort(404)
+
+
+@app.get("/api/jobs/<job_id>/input_thumb/<role>")
+def api_job_input_thumb(job_id: str, role: str):
+    if role not in ("identity", "pose", "target", "source", "end_image", "outfit_ref", "edit_outfit_1", "edit_outfit_2"):
+        abort(404)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
+        abort(404)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id) or {}
+        name = (job.get("meta") or {}).get(role)
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(png|webp|jpg|jpeg)", name, re.I):
+        abort(404)
+    folders = [TMP_DIR / job_id]
+    if role == "identity":
+        folders.append(REF_PORTRAIT_DIR)
+    elif role == "pose":
+        folders.append(REF_POSE_DIR)
+    if Image is None:
+        abort(503)
+    for folder in folders:
+        path = folder / name
+        if path.resolve().parent != folder.resolve() or not path.is_file():
+            continue
+        try:
+            with Image.open(path) as image:
+                thumbnail = ImageOps.exif_transpose(image)
+                thumbnail.thumbnail((112, 112))
+                content = io.BytesIO()
+                thumbnail.convert("RGB").save(content, "WEBP", quality=76)
+            content.seek(0)
+            return send_file(content, mimetype="image/webp", max_age=0)
+        except (OSError, ValueError):
+            continue
+    abort(404)
+
+
+_OUT_THUMB_LOCK = threading.Lock()
+
+
+@app.get("/api/out_thumb")
+def api_out_thumb():
+    file = str(request.args.get("file") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(png|webp|jpg|jpeg|webm|mp4)", file):
+        abort(400)
+    src = OUT_DIR / file
+    if not src.is_file():
+        abort(404)
+    OUT_THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    cache = OUT_THUMB_DIR / (hashlib.sha1(file.encode()).hexdigest() + ".webp")
+    try:
+        fresh = cache.is_file() and cache.stat().st_mtime >= src.stat().st_mtime
+    except OSError:
+        fresh = False
+    if not fresh:
+        with _OUT_THUMB_LOCK:
+            fresh = cache.is_file() and cache.stat().st_mtime >= src.stat().st_mtime
+            if not fresh:
+                if Image is None:
+                    abort(500)
+                ext = src.suffix.lower()
+                try:
+                    if ext in (".png", ".webp", ".jpg", ".jpeg"):
+                        with Image.open(src) as im:
+                            im = im.convert("RGB")
+                            im.thumbnail((320, 320))
+                            tmp = cache.with_name(cache.stem + ".tmp.webp")
+                            im.save(tmp, "WEBP", quality=75)
+                            tmp.replace(cache)
+                    else:
+                        import imageio_ffmpeg
+                        gen = imageio_ffmpeg.read_frames(str(src), pix_fmt="rgb24")
+                        meta = next(gen)
+                        frame = next(gen)
+                        im = Image.frombytes("RGB", meta["size"], frame)
+                        im.thumbnail((320, 320))
+                        tmp = cache.with_name(cache.stem + ".tmp.webp")
+                        im.save(tmp, "WEBP", quality=75)
+                        tmp.replace(cache)
+                except Exception:  # noqa: BLE001
+                    abort(500)
+    return send_from_directory(OUT_THUMB_DIR, cache.name, mimetype="image/webp", max_age=86400)
+
+
+@app.get("/api/jobs")
+def api_jobs():
+    with JOBS_LOCK:
+        jobs = JOBS.values()
+        if request.args.get("active") == "1":
+            jobs = (job for job in jobs if job["status"] in ("queued", "running"))
+        return jsonify([_public(j) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
+
+
+@app.post("/api/history/delete")
+def api_history_delete():
+    data = request.get_json(silent=True) or {}
+    job_id = str(data.get("job_id") or "")
+    file = str(data.get("file") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(png|webp|jpg|jpeg|webm|mp4)", file):
+        return jsonify({"error": "文件路径不合法"}), 400
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job is None:
+            return jsonify({"error": "任务不存在"}), 404
+        items = job.get("items") or []
+        target = next((it for it in items if it.get("file") == file), None)
+        if target is None:
+            return jsonify({"error": "记录不存在"}), 404
+        path = OUT_DIR / file
+        try:
+            if path.is_file():
+                path.unlink()
+        except OSError:
+            return jsonify({"error": "删除文件失败"}), 500
+        items.remove(target)
+        job["items"] = items
+        job["total"] = len(items)
+        job["done"] = sum(1 for it in items if it.get("status") == "done")
+        job["failed"] = sum(1 for it in items if it.get("status") == "failed")
+        if not items:
+            JOBS.pop(job_id, None)
+            job_dir = OUT_DIR / job_id
+            try:
+                if job_dir.is_dir() and not any(job_dir.iterdir()):
+                    job_dir.rmdir()
+            except OSError:
+                pass
+        _save_jobs()
+    return jsonify({"ok": True})
+
+
+def _timing_stats(vals: list[float]) -> dict:
+    vals = sorted(vals)
+    if not vals:
+        return {"count": 0}
+    n = len(vals)
+
+    def pct(p: float) -> float:
+        return vals[min(n - 1, int(round((n - 1) * p)))]
+
+    return {"count": n, "avg": round(sum(vals) / n, 1), "median": round(pct(0.5), 1),
+            "p90": round(pct(0.9), 1), "min": round(vals[0], 1), "max": round(vals[-1], 1)}
+
+
+INTERPOLATION_PROGRESS = {}
+INTERPOLATION_PROGRESS_LOCK = threading.Lock()
+
+
+@app.get("/api/video/interpolate/progress/<token>")
+def api_video_interpolate_progress(token):
+    with INTERPOLATION_PROGRESS_LOCK:
+        entry = INTERPOLATION_PROGRESS.get(token)
+    percent = 0
+    if entry:
+        progress, duration = entry
+        if duration > 0:
+            try:
+                for line in progress.read_text().splitlines():
+                    key, _, value = line.partition("=")
+                    if key == "out_time_us" and value.isdigit():
+                        percent = max(percent, min(99, int(int(value) / (duration * 10000))))
+            except FileNotFoundError:
+                pass
+    return jsonify({"percent": percent}), 200, {"Cache-Control": "no-store"}
+
+
+@app.post("/api/video/interpolate")
+def api_video_interpolate():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("file") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(webm|mp4)", name):
+        return jsonify({"error": "视频路径不合法"}), 400
+    try:
+        fps = int(data.get("fps") or 32)
+    except (TypeError, ValueError):
+        fps = 32
+    if fps not in (32, 48):
+        return jsonify({"error": "只支持 32 或 48fps"}), 400
+    src = OUT_DIR / name
+    if not src.is_file():
+        return jsonify({"error": "视频不存在"}), 404
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        try:
+            import imageio_ffmpeg
+            ff = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:  # noqa: BLE001
+            return jsonify({"error": "服务器缺少 ffmpeg"}), 500
+    outdir = OUT_DIR / "merged"
+    outdir.mkdir(parents=True, exist_ok=True)
+    out = outdir / f"interp_{fps}_{datetime.now().strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:4]}.mp4"
+    token = str(data.get("progress_token") or "")
+    if token and not re.fullmatch(r"[a-f0-9]{32}", token):
+        return jsonify({"error": "补帧进度标识不合法"}), 400
+    t0 = time.time()
+    command = [ff, "-y", "-i", str(src),
+               "-vf", f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
+    try:
+        with tempfile.TemporaryDirectory(prefix="interpolation-") as tmp:
+            progress = Path(tmp) / "progress.txt"
+            if token:
+                probe = subprocess.run([ff, "-hide_banner", "-i", str(src)],
+                                       capture_output=True, text=True, timeout=10)
+                match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", probe.stderr)
+                duration = (int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])) if match else 0
+                with INTERPOLATION_PROGRESS_LOCK:
+                    if token in INTERPOLATION_PROGRESS:
+                        return jsonify({"error": "补帧任务已在处理"}), 409
+                    INTERPOLATION_PROGRESS[token] = (progress, duration)
+            try:
+                proc = subprocess.run(
+                    command[:1] + ["-nostats", "-progress", str(progress)] + command[1:],
+                    capture_output=True, text=True, timeout=900,
+                )
+            finally:
+                if token:
+                    with INTERPOLATION_PROGRESS_LOCK:
+                        INTERPOLATION_PROGRESS.pop(token, None)
+    except subprocess.TimeoutExpired:
+        out.unlink(missing_ok=True)
+        return jsonify({"error": "补帧超时，请重试"}), 504
+    if proc.returncode != 0 or not out.is_file() or out.stat().st_size < 1000:
+        return jsonify({"error": "补帧失败: " + (proc.stderr or "")[-300:]}), 500
+    seconds = round(time.time() - t0, 1)
+    rel = f"merged/{out.name}"
+    job_id = "interp-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    now = datetime.now().isoformat(timespec="seconds")
+    job = {
+        "id": job_id, "instance": "", "platform": "", "route": "interp", "mode": "interp",
+        "params": {"fps": fps}, "meta": {"interpolated": True, "fps": fps, "sources": [name]},
+        "seed_mode": "random", "seed": None, "stop_after": False,
+        "status": "done", "error": None, "total": 1, "done": 1, "failed": 0,
+        "created": now,
+        "items": [{"idx": 0, "status": "done", "file": rel, "started_at": now,
+                   "finished_at": now, "gen_seconds": seconds}],
+        "timings": {"phases": {"interpolate": seconds}, "items": {"0": seconds}, "total": seconds},
+    }
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+        _save_jobs()
+    return jsonify({"ok": True, "file": rel, "job_id": job_id})
+
+
+def concat_input_info(ffmpeg, path):
+    probe = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)],
+                           capture_output=True, text=True, timeout=10)
+    report = probe.stderr
+    duration = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", report)
+    video = next((line for line in report.splitlines() if "Video:" in line), "")
+    dimensions = re.search(r"\b(\d{2,5})x(\d{2,5})\b", video)
+    rate = re.search(r"(\d+(?:\.\d+)?) fps\b", video)
+    if not duration or not dimensions:
+        raise ValueError(f"无法读取视频时长或尺寸：{path.name}")
+    seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
+    return {
+        "seconds": seconds, "width": int(dimensions[1]), "height": int(dimensions[2]),
+        "fps": float(rate[1]) if rate else 24,
+        "audio": any("Audio:" in line for line in report.splitlines() if "Stream #" in line),
+    }
+
+
+@app.post("/api/video/concat")
+def api_video_concat():
+    data = request.get_json(silent=True) or {}
+    files = data.get("files")
+    if not isinstance(files, list):
+        return jsonify({"error": "缺少视频列表"}), 400
+    paths = []
+    for raw in files[:20]:
+        name = str(raw or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(webm|mp4)", name):
+            return jsonify({"error": "视频路径不合法"}), 400
+        path = OUT_DIR / name
+        if not path.is_file():
+            return jsonify({"error": f"视频不存在: {name}"}), 404
+        paths.append(path)
+    if len(paths) < 2:
+        return jsonify({"error": "至少需要两段视频"}), 400
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        try:
+            import imageio_ffmpeg
+            ff = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:  # noqa: BLE001
+            return jsonify({"error": "服务器缺少 ffmpeg"}), 500
+    outdir = OUT_DIR / "merged"
+    outdir.mkdir(parents=True, exist_ok=True)
+    out = outdir / f"merged_{datetime.now().strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:4]}.mp4"
+    t0 = time.time()
+    try:
+        clips = [concat_input_info(ff, path) for path in paths]
+        width = clips[0]["width"] // 2 * 2
+        height = clips[0]["height"] // 2 * 2
+        fps = max(clip["fps"] for clip in clips)
+        keep_audio = any(clip["audio"] for clip in clips)
+        command = [ff, "-y", "-filter_complex_threads", "2"]
+        filters, streams = [], []
+        for i, (path, clip) in enumerate(zip(paths, clips)):
+            command.extend(["-i", str(path)])
+            filters.append(
+                f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease:"
+                f"force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+                f"setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
+            )
+            streams.append(f"[v{i}]")
+            if keep_audio:
+                audio = (f"[{i}:a:0]aresample=48000:async=1:first_pts=0,"
+                         "aformat=channel_layouts=stereo,apad"
+                         if clip["audio"] else "anullsrc=r=48000:cl=stereo")
+                filters.append(f"{audio},atrim=duration={clip['seconds']},asetpts=PTS-STARTPTS[a{i}]")
+                streams.append(f"[a{i}]")
+        audio_output = "[outa]" if keep_audio else ""
+        filters.append("".join(streams) + f"concat=n={len(clips)}:v=1:a={int(keep_audio)}[outv]{audio_output}")
+        command.extend(["-filter_complex", ";".join(filters), "-map", "[outv]"])
+        if keep_audio:
+            command.extend(["-map", audio_output, "-c:a", "aac", "-b:a", "160k"])
+        command.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                        "-threads", "4", "-movflags", "+faststart", str(out)])
+        result = subprocess.run(command, capture_output=True, text=True, timeout=900)
+        if result.returncode != 0 or not out.is_file() or out.stat().st_size < 1000:
+            detail = result.stderr.strip().splitlines()
+            raise ValueError(detail[-1] if detail else "未生成有效视频")
+        duration = concat_input_info(ff, out)["seconds"]
+        expected = sum(clip["seconds"] for clip in clips)
+        if duration + max(0.35, len(clips) / fps) < expected:
+            raise ValueError("合并结果时长不足，片段可能缺失")
+    except (ValueError, subprocess.TimeoutExpired) as exc:
+        out.unlink(missing_ok=True)
+        return jsonify({"error": "拼接失败：" + str(exc)[-180:]}), 500
+    seconds = round(time.time() - t0, 1)
+    rel = f"merged/{out.name}"
+    job_id = "merge-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    now = datetime.now().isoformat(timespec="seconds")
+    job = {
+        "id": job_id, "instance": "", "platform": "", "route": "merge", "mode": "merge",
+        "params": {}, "meta": {"merged": True, "sources": [str(f) for f in files], "duration": duration},
+        "seed_mode": "random", "seed": None, "stop_after": False,
+        "status": "done", "error": None, "total": 1, "done": 1, "failed": 0,
+        "created": now,
+        "items": [{"idx": 0, "status": "done", "file": rel, "started_at": now,
+                   "finished_at": now, "gen_seconds": seconds}],
+        "timings": {"phases": {"merge": seconds}, "items": {"0": seconds}, "total": seconds},
+    }
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+        _save_jobs()
+    return jsonify({"ok": True, "file": rel, "job_id": job_id, "duration": duration})
+
+
+@app.get("/api/timings/stats")
+def api_timing_stats():
+    rows: list[tuple[float, dict]] = []
+    try:
+        lines = TIMINGS_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        vals = rec.get("items_done") if isinstance(rec.get("items_done"), dict) else (rec.get("items") or {})
+        for v in vals.values():
+            if isinstance(v, (int, float)) and v > 0:
+                rows.append((float(v), rec))
+    logged = {rec.get("job_id") for _, rec in rows}
+    for job in JOBS.values():
+        if job["id"] in logged or job.get("route") in ("merge", "interp"):
+            continue
+        for it in job.get("items") or []:
+            gs = it.get("gen_seconds")
+            if it.get("status") == "done" and isinstance(gs, (int, float)) and gs > 0:
+                rows.append((float(gs), {"job_id": job["id"], "platform": job.get("platform"),
+                                         "route": job.get("route"), "mode": job.get("mode"),
+                                         "steps": (job.get("params") or {}).get("steps")}))
+    by_route: dict[str, list[float]] = {}
+    for v, rec in rows:
+        by_route.setdefault(rec.get("route") or "unknown", []).append(v)
+    recent = [{"job_id": rec.get("job_id"), "route": rec.get("route"),
+               "platform": rec.get("platform"), "steps": rec.get("steps"),
+               "seconds": round(v, 1)} for v, rec in rows[-30:][::-1]]
+    return jsonify({
+        "overall": _timing_stats([v for v, _ in rows]),
+        "by_route": [{"route": r, **_timing_stats(vals)} for r, vals in sorted(by_route.items())],
+        "recent": recent,
+    })
+
+
+MODEL_FILES = [
+    ("主模型 qwen_image_2.1", "diffusion_models/qwen_image_2.1_int8_convrot.safetensors", 7256783064),
+    ("文本编码器 qwen3vl_8b", "text_encoders/qwen3vl_8b_int8_convrot.safetensors", 9350798360),
+    ("VAE", "vae/qwen_image_2.1_vae_bf16.safetensors", 675509688),
+    ("NSFW LoRA", "loras/qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors", 637587392),
+    ("Edit LoRA", "loras/qwen21-nsfw-image-edit.safetensors", 83943552),
+    ("VNCCS 姿势 LoRA", "loras/VNCCS_QI2_PoseStudioV1.1.safetensors", 159436408),
+]
+
+
+@app.get("/api/env/inspect/<instance_id>")
+def api_env_inspect(instance_id: str):
+    try:
+        info = instance_info(instance_id)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"实例查询失败: {str(exc)[:120]}"}), 400
+    if info.get("status") != "running":
+        return jsonify({
+            "status": info.get("status"), "ready": False, "items": [],
+            "note": "实例未运行，无法检查；点「开始配置」会自动开机并安装",
+        })
+
+    pairs = " ".join(f"{p}:{s}" for _, p, s in MODEL_FILES)
+    cmd = (
+        f'for pair in {pairs}; do p=${{pair%:*}}; s=${{pair#*:}}; f=/workspace/ComfyUI/models/$p; '
+        'if [ -f "$f" ]; then echo "M|$p|$(stat -c%s "$f")"; else echo "M|$p|0"; fi; done; '
+        '[ -f /root/pose-skill/scripts/qwen_pose_test.py ] && echo "S|1" || echo "S|0"; '
+        '[ -d /workspace/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils ] && '
+        'echo "N|$(find /workspace/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils -type f | wc -l)" || echo "N|0"; '
+        'grep -q _open_memfd /workspace/ComfyUI/comfy/anonymous_file.py && echo "P|1" || echo "P|0"; '
+        'curl -sf -m 4 http://127.0.0.1:18188/system_stats >/dev/null && echo "C|18188" || '
+        '(curl -sf -m 4 http://127.0.0.1:8188/system_stats >/dev/null && echo "C|8188" || echo "C|0")'
+    )
+    try:
+        host, port = ssh_target(instance_id)
+        rc, out, err = _ssh(host, port, cmd, timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"SSH 检查失败: {str(exc)[:120]}"}), 400
+
+    items, ready = [], True
+    for line in out.splitlines():
+        if line.startswith("M|"):
+            _, path, size = line.split("|", 2)
+            label = next((lbl for lbl, p, _ in MODEL_FILES if p == path), path)
+            expect = next((s for _, p, s in MODEL_FILES if p == path), 0)
+            ok = size.isdigit() and int(size) == expect
+            items.append({"name": label, "ok": ok, "detail": f"{int(size)/2**30:.2f}GB" if ok else "缺失"})
+            ready = ready and ok
+        elif line.startswith("S|"):
+            ok = line.endswith("1")
+            items.append({"name": "pose-skill", "ok": ok, "detail": "" if ok else "缺失"})
+            ready = ready and ok
+        elif line.startswith("N|"):
+            n = int(line.split("|")[1] or 0)
+            ok = n > 50
+            items.append({"name": "VNCCS 节点", "ok": ok, "detail": f"{n} 个文件" if ok else "缺失/不完整"})
+            ready = ready and ok
+        elif line.startswith("P|"):
+            ok = line.endswith("1")
+            items.append({"name": "memfd 补丁", "ok": ok, "detail": "" if ok else "未打"})
+            ready = ready and ok
+        elif line.startswith("C|"):
+            v = line.split("|")[1]
+            ok = v in ("18188", "8188")
+            items.append({"name": "ComfyUI", "ok": ok, "detail": f"端口 {v}" if ok else "未启动"})
+            ready = ready and ok
+
+    return jsonify({"status": "running", "ready": ready, "items": items, "note": ""})
+
+
+@app.post("/api/env/jobs")
+def api_env_create():
+    data = request.get_json(silent=True) or {}
+    instance_id = (data.get("instance_id") or "").strip()
+    conn = str(data.get("conn_id") or HF_CONN).strip()
+    if not instance_id:
+        return jsonify({"error": "缺少实例 ID"}), 400
+    try:
+        info = instance_info(instance_id)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"实例不存在或查询失败: {str(exc)[:120]}"}), 400
+    if info.get("status") in (None, "", "unknown"):
+        return jsonify({"error": f"实例 {instance_id} 不存在"}), 400
+    active = [j for j in ENV_JOBS.values() if j.get("status") in ("queued", "running")]
+    if active:
+        a = active[0]
+        return jsonify({"error": f"已有环境任务在进行（{a['id']} · {a['phase']}），等它结束再提交"}), 409
+
+    job_id = "env-" + datetime.now().strftime("%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    ENV_JOBS[job_id] = {
+        "id": job_id, "instance": instance_id, "conn": conn,
+        "status": "queued", "phase": "排队", "log": [], "error": None,
+    }
+    threading.Thread(target=_run_env, args=(job_id,), daemon=True).start()
+    return jsonify({"job_id": job_id})
+
+
+@app.get("/api/env/jobs")
+def api_env_list():
+    jobs = sorted(ENV_JOBS.values(), key=lambda j: j["id"], reverse=True)[:5]
+    return jsonify([
+        {"id": j["id"], "instance": j["instance"], "status": j["status"],
+         "phase": j["phase"], "error": j.get("error")}
+        for j in jobs
+    ])
+
+
+@app.post("/api/env/jobs/<job_id>/stop")
+def api_env_stop(job_id: str):
+    job = ENV_JOBS.get(job_id)
+    if job is None:
+        return jsonify({"error": "任务不存在"}), 404
+    if job.get("status") not in ("queued", "running"):
+        return jsonify({"error": "任务已结束"}), 400
+    job["status"] = "stopping"
+    proc = ENV_PROCS.get(job_id)
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+    subprocess.run([VAST, "stop", "instance", job["instance"]], capture_output=True, timeout=120)
+    job["status"] = "stopped"
+    job["phase"] = "已停止"
+    job["error"] = "手动停止"
+    _save_env(job)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/env/jobs/<job_id>")
+def api_env_job(job_id: str):
+    job = ENV_JOBS.get(job_id)
+    if job is None:
+        return jsonify({"error": "任务不存在"}), 404
+    return jsonify({
+        "status": job["status"], "phase": job["phase"],
+        "error": job["error"], "log": job["log"][-100:],
+    })
+
+
+@app.get("/out/<job_id>/<path:name>")
+def out_file(job_id: str, name: str):
+    return send_from_directory(OUT_DIR / job_id, name)
+
+
+@app.get("/")
+def index():
+    return send_from_directory(APP_DIR / "static", "index.html")
+
+
+@app.get("/advanced")
+def advanced():
+    return send_from_directory(APP_DIR / "static", "advanced.html")
+
+
+@app.after_request
+def _no_cache(resp):
+    if request.path in ("/", "/index.html") or request.path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+    return resp
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=18700, threaded=True)
