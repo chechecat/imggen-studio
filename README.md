@@ -4,7 +4,7 @@
 
 > 这是一个成人内容（NSFW）可用的工具。仓库只包含运行代码，不包含任何用户数据、生成结果或提示词内容；使用时请自行准备素材并遵守所在地区的法律法规。
 
-在线预览（只展示界面，生成与数据接口需要自建后端）：<https://linqiyuan.github.io/imggen-studio/>
+在线预览（只展示界面，生成与数据接口需要自建后端）：<https://chechecat.github.io/imggen-studio/>
 
 ## 界面截图
 
