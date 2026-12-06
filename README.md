@@ -17,6 +17,8 @@
 | ![服装库](screenshots/costumes.jpg) | ![提示词库](screenshots/prompts.jpg) |
 | **生成记录** | **个人设置** |
 | ![生成记录](screenshots/history.jpg) | ![个人设置](screenshots/settings.jpg) |
+| **登录 / 注册** | **管理后台** |
+| ![登录](screenshots/login.jpg) | ![管理后台](screenshots/admin.jpg) |
 
 截图来自 GitHub Pages 演示页，使用 CC0 示例素材。
 
