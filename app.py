@@ -2866,6 +2866,10 @@ def api_library_save():
     job_id = str(data.get("job_id") or "")
     file = str(data.get("file") or "")
     kind = str(data.get("type") or "")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job or not can_access_job(g.user, job):
+        return jsonify({"error": "结果图不存在"}), 404
     src = OUT_DIR / job_id / file
     if not src.is_file():
         return jsonify({"error": "结果图不存在"}), 404
