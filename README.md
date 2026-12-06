@@ -6,6 +6,20 @@
 
 在线预览（只展示界面，生成与数据接口需要自建后端）：<https://linqiyuan.github.io/imggen-studio/>
 
+## 界面截图
+
+| 创作工作台 | 图生视频 |
+|---|---|
+| ![创作工作台](screenshots/workbench.jpg) | ![图生视频](screenshots/i2v.jpg) |
+| **头像库** | **姿势库** |
+| ![头像库](screenshots/avatars.jpg) | ![姿势库](screenshots/poses.jpg) |
+| **服装库** | **提示词库** |
+| ![服装库](screenshots/costumes.jpg) | ![提示词库](screenshots/prompts.jpg) |
+| **生成记录** | **个人设置** |
+| ![生成记录](screenshots/history.jpg) | ![个人设置](screenshots/settings.jpg) |
+
+截图来自 GitHub Pages 演示页，使用 CC0 示例素材。
+
 ## 功能
 
 - 五种创作模式：智能换衣、智能换脸、智能姿势、自由组合、图生视频
