@@ -65,6 +65,18 @@ requirements.txt       Python 依赖
 DEPLOYMENT.md          部署示例（systemd + Nginx）
 ```
 
+## 示例素材
+
+`static/index.html` 内嵌的服装示例图由项目作者使用 AI 生成，仅用于界面演示；仓库不包含任何用户上传的照片或生成结果。
+
+## 密钥
+
+仓库不包含 SSH 私钥、AutoDL Token 或 Hugging Face Token。代码中的 `/root/.ssh/id_ed25519`、`/root/.autodl_token`、`/root/.hf_token` 只是运行时路径，需要自行创建，并建议设置为仅 owner 可读：
+
+```bash
+chmod 600 /root/.ssh/id_ed25519 /root/.autodl_token /root/.hf_token
+```
+
 ## 说明
 
 - 前端不依赖构建工具，修改 `static/index.html` 后刷新即可。
