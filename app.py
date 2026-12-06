@@ -264,7 +264,9 @@ _bootstrap_admin()
 @app.before_request
 def _require_login():
     path = request.path
-    if not path.startswith("/api/") or path.startswith("/api/auth/"):
+    if not (path.startswith("/api/") or path.startswith("/out/")):
+        return None
+    if path.startswith("/api/auth/"):
         return None
     user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
     if not user:
@@ -347,6 +349,11 @@ def _save_jobs() -> None:
             pass
 
 
+def _default_owner_id() -> int | None:
+    admins = [u for u in USER_STORE.list_users() if u.get("role") == "admin"]
+    return admins[0]["id"] if admins else None
+
+
 def _load_jobs() -> None:
     try:
         data = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
@@ -354,6 +361,10 @@ def _load_jobs() -> None:
             JOBS.update(data)
     except Exception:  # noqa: BLE001
         pass
+    owner = _default_owner_id()
+    if owner:
+        for job in JOBS.values():
+            job.setdefault("owner_id", owner)
     # 用磁盘上的结果图修正任务状态（重启后残留的 running/queued，或取图失败但图实际已生成）
     for job in JOBS.values():
         folder = OUT_DIR / job["id"]
@@ -2719,6 +2730,7 @@ def api_studio_create():
     items = [dict(base_item, status="pending") for _ in range(count)]
     job = {
         "id": job_id,
+        "owner_id": g.user["id"],
         "instance": instance_id,
         "platform": platform,
         "route": route,
@@ -3094,6 +3106,7 @@ def api_create():
 
     job = {
         "id": job_id,
+        "owner_id": g.user["id"],
         "instance": instance_id,
         "platform": platform,
         "route": route,
@@ -3114,13 +3127,17 @@ def api_create():
     return jsonify({"job_id": job_id, "total": len(items)})
 
 
-@app.get("/api/jobs/<job_id>")
-def api_job(job_id: str):
+def _job_for_user(job_id: str) -> dict:
     with JOBS_LOCK:
         job = JOBS.get(job_id)
-        if job is None:
-            return jsonify({"error": "任务不存在（服务重启后内存任务会丢，结果图仍在 out/）"}), 404
-        return jsonify(_public(job))
+    if job is None or not can_access_job(g.user, job):
+        abort(404)
+    return job
+
+
+@app.get("/api/jobs/<job_id>")
+def api_job(job_id: str):
+    return jsonify(_public(_job_for_user(job_id)))
 
 
 @app.post("/api/jobs/<job_id>/cancel")
@@ -3128,7 +3145,7 @@ def api_cancel(job_id: str):
     queued_only = request.args.get("queued_only") == "1"
     with JOBS_LOCK:
         job = JOBS.get(job_id)
-        if job is None:
+        if job is None or not can_access_job(g.user, job):
             return jsonify({"error": "任务不存在"}), 404
         if job["status"] in ("done", "failed"):
             return jsonify({"error": "任务已结束"}), 400
@@ -3171,7 +3188,7 @@ def api_move_generation(job_id: str):
         return jsonify({"error": "请选择上移或下移"}), 400
     with JOBS_LOCK:
         job = JOBS.get(job_id)
-        if not job:
+        if not job or not can_access_job(g.user, job):
             return jsonify({"error": "任务不存在"}), 404
         if job["status"] != "queued":
             return jsonify({"error": "只能移动等待中的任务"}), 409
@@ -3194,7 +3211,9 @@ def api_job_input_file(job_id: str, role: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         abort(404)
     with JOBS_LOCK:
-        job = JOBS.get(job_id) or {}
+        job = JOBS.get(job_id)
+        if not job or not can_access_job(g.user, job):
+            abort(404)
         name = (job.get("meta") or {}).get(role)
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(png|webp|jpg|jpeg)", name, re.I):
         abort(404)
@@ -3218,7 +3237,9 @@ def api_job_input_thumb(job_id: str, role: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         abort(404)
     with JOBS_LOCK:
-        job = JOBS.get(job_id) or {}
+        job = JOBS.get(job_id)
+        if not job or not can_access_job(g.user, job):
+            abort(404)
         name = (job.get("meta") or {}).get(role)
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(png|webp|jpg|jpeg)", name, re.I):
         abort(404)
@@ -3254,6 +3275,11 @@ def api_out_thumb():
     file = str(request.args.get("file") or "")
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(png|webp|jpg|jpeg|webm|mp4)", file):
         abort(400)
+    job_id = file.split("/", 1)[0]
+    with JOBS_LOCK:
+        job = _job_for_output(job_id, file)
+    if not job or not can_access_job(g.user, job):
+        abort(404)
     src = OUT_DIR / file
     if not src.is_file():
         abort(404)
@@ -3296,9 +3322,9 @@ def api_out_thumb():
 @app.get("/api/jobs")
 def api_jobs():
     with JOBS_LOCK:
-        jobs = JOBS.values()
+        jobs = [job for job in JOBS.values() if can_access_job(g.user, job)]
         if request.args.get("active") == "1":
-            jobs = (job for job in jobs if job["status"] in ("queued", "running"))
+            jobs = [job for job in jobs if job["status"] in ("queued", "running")]
         return jsonify([_public(j) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
 
 
@@ -3311,7 +3337,7 @@ def api_history_delete():
         return jsonify({"error": "文件路径不合法"}), 400
     with JOBS_LOCK:
         job = JOBS.get(job_id)
-        if job is None:
+        if job is None or not can_access_job(g.user, job):
             return jsonify({"error": "任务不存在"}), 404
         items = job.get("items") or []
         target = next((it for it in items if it.get("file") == file), None)
@@ -3439,7 +3465,7 @@ def api_video_interpolate():
     job_id = "interp-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     now = datetime.now().isoformat(timespec="seconds")
     job = {
-        "id": job_id, "instance": "", "platform": "", "route": "interp", "mode": "interp",
+        "id": job_id, "owner_id": g.user["id"], "instance": "", "platform": "", "route": "interp", "mode": "interp",
         "params": {"fps": fps}, "meta": {"interpolated": True, "fps": fps, "sources": [name]},
         "seed_mode": "random", "seed": None, "stop_after": False,
         "status": "done", "error": None, "total": 1, "done": 1, "failed": 0,
@@ -3545,7 +3571,7 @@ def api_video_concat():
     job_id = "merge-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     now = datetime.now().isoformat(timespec="seconds")
     job = {
-        "id": job_id, "instance": "", "platform": "", "route": "merge", "mode": "merge",
+        "id": job_id, "owner_id": g.user["id"], "instance": "", "platform": "", "route": "merge", "mode": "merge",
         "params": {}, "meta": {"merged": True, "sources": [str(f) for f in files], "duration": duration},
         "seed_mode": "random", "seed": None, "stop_after": False,
         "status": "done", "error": None, "total": 1, "done": 1, "failed": 0,
@@ -3740,8 +3766,22 @@ def api_env_job(job_id: str):
     })
 
 
+def _job_for_output(job_id: str, file: str) -> dict | None:
+    job = JOBS.get(job_id)
+    if job:
+        return job
+    for candidate in JOBS.values():
+        if any(it.get("file") == file for it in candidate.get("items") or []):
+            return candidate
+    return None
+
+
 @app.get("/out/<job_id>/<path:name>")
 def out_file(job_id: str, name: str):
+    with JOBS_LOCK:
+        job = _job_for_output(job_id, f"{job_id}/{name}")
+    if not job or not can_access_job(g.user, job):
+        abort(404)
     return send_from_directory(OUT_DIR / job_id, name)
 
 
