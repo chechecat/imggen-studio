@@ -1,6 +1,6 @@
 # 艺术工坊 · imggen-studio
 
-一个自托管的 AI 图片 / 视频创作工作台：Flask 单文件后端 + 原生 JavaScript 前端，把生成队列、素材库、提示词库和历史记录放在同一个页面里，后端转发任务到 AutoDL 上的 ComfyUI。
+一个自托管的 AI 图片 / 视频创作工作台：Flask 单文件后端 + 原生 JavaScript 前端，把生成队列、素材库、提示词库和历史记录放在同一个页面里，后端把任务转发到自建的 GPU / ComfyUI 服务器。
 
 > 这是一个成人内容（NSFW）可用的工具。仓库只包含运行代码，不包含任何用户数据、生成结果或提示词内容；使用时请自行准备素材并遵守所在地区的法律法规。
 
@@ -13,14 +13,14 @@
 - 生成队列与排队位置调整
 - 任务历史、收藏、结果灯箱（缩放 / 拖动 / 左右切换）
 - 成人内容开关与遮罩（个人设置内控制）
-- ComfyUI / AutoDL 任务转发，支持图片和视频生成
+- 后端任务转发（ComfyUI），支持图片和视频生成
 
 ## 技术栈
 
 - 后端：Python 3.10+、Flask、Pillow
 - 前端：原生 HTML / CSS / JavaScript（无构建步骤）
 - 存储：JSON 文件 + 本地目录，SQLite 保存服装搭配
-- 生成端：ComfyUI（AutoDL 实例）
+- 生成端：ComfyUI（自建 GPU / Linux 服务器）
 
 ## 快速开始
 
@@ -29,9 +29,9 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 可选：配置 AutoDL 实例（也可以在前端设置里填写）
-export AUTODL_HOST=your-instance.example.com
-export AUTODL_PORT=39085
+# 可选：配置后端服务器（也可以在前端设置里填写）
+export BACKEND_HOST=your-server.example.com
+export BACKEND_PORT=22
 
 python app.py
 ```
@@ -50,10 +50,10 @@ tmp/             临时文件
 
 | 环境变量 | 说明 |
 |---|---|
-| `AUTODL_HOST` | AutoDL 实例 SSH 地址 |
-| `AUTODL_PORT` | AutoDL 实例 SSH 端口 |
+| `BACKEND_HOST` | 后端服务器 SSH 地址 |
+| `BACKEND_PORT` | 后端服务器 SSH 端口 |
 | `SSH_KEY` | SSH 私钥路径，默认 `~/.ssh/id_ed25519` |
-| `AUTODL_TOKEN_FILE` | AutoDL API Token 文件，默认 `data/autodl_token` |
+| `BACKEND_TOKEN_FILE` | 后端 API Token 文件，默认 `data/backend_token` |
 | `HF_TOKEN_FILE` | 本机 Hugging Face Token 文件，默认 `data/hf_token` |
 | `HF_TOKEN_REMOTE` | 远端实例上的 HF Token 路径，默认 `~/.hf_token` |
 | `HF_BUCKET` | 可选，Hugging Face 桶地址（`hf://buckets/<user>/<bucket>`），用于大文件中转 |
@@ -85,10 +85,10 @@ GitHub Pages 预览页额外使用了 8 张 CC0 公共领域照片作为「生�
 
 ## 密钥
 
-仓库不包含 SSH 私钥、AutoDL Token 或 Hugging Face Token。密钥路径通过环境变量配置（见上表），需要自行创建对应文件，并建议设置为仅 owner 可读：
+仓库不包含 SSH 私钥、后端 API Token 或 Hugging Face Token。密钥路径通过环境变量配置（见上表），需要自行创建对应文件，并建议设置为仅 owner 可读：
 
 ```bash
-chmod 600 ~/.ssh/id_ed25519 data/autodl_token data/hf_token
+chmod 600 ~/.ssh/id_ed25519 data/backend_token data/hf_token
 ```
 
 ## 说明

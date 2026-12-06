@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""极简出图服务：Flask 单文件，调度 Vast 实例跑 qwen21-nsfw-pose 四条路线。
+"""极简出图服务：Flask 单文件，调度远端 GPU 实例跑 qwen21-nsfw-pose 四条路线。
 
 路线：t2i（纯提示词）/ edit（保脸改图）/ pose（姿势迁移）/ vnccs（姿势库）。
 只接受 running 的实例；任务串行执行；状态放内存，重启即丢，结果图留在 out/。
@@ -209,7 +209,7 @@ def compose_prompt(has_identity: bool, has_pose: bool, user: str,
     return "\n\n".join(parts)
 MAX_ITEMS = 50
 
-# 传输配置：直连中国→Vast 只有 5–12KB/s，超过阈值的文件直接走 HF 桶
+# 传输配置：直连本机→远端只有 5–12KB/s，超过阈值的文件直接走 HF 桶
 HF_CLI = "/root/venv/bin/hf"
 HF_CLI_REMOTE = "/venv/main/bin/hf"
 HF_BUCKET = os.environ.get("HF_BUCKET", "").rstrip("/")
@@ -220,19 +220,23 @@ IMG_JPEG_QUALITY = 92
 SHARD_COUNT = 4                 # 结果包分片并行上传（绕单连接限速）
 TIMINGS_FILE = APP_DIR / "data" / "timings.log"
 
-# AutoDL 平台（静态 SSH：实例需保持开机；有 API Token 时支持远程关机）
+# SSH 后端（实例需保持开机；有 API Token 时支持远程关机）
 AUTODL_PY = "/root/miniconda3/bin/python"
 AUTODL_START = "/root/start_comfy.sh"
 AUTODL_COMFY = "/root/ComfyUI"
 AUTODL_VNCCS_LIB = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
 AUTODL_FILE = APP_DIR / "data" / "autodl.json"
 AUTODL_DEFAULT = {
-    "host": os.environ.get("AUTODL_HOST", ""),
-    "port": int(os.environ.get("AUTODL_PORT") or 0),
+    "host": os.environ.get("BACKEND_HOST") or os.environ.get("AUTODL_HOST", ""),
+    "port": int(os.environ.get("BACKEND_PORT") or os.environ.get("AUTODL_PORT") or 0),
 }
 AUTODL_ROUTES = ("t2i", "edit", "pose", "vnccs")
 AUTODL_API_BASE = "https://api.autodl.com"
-AUTODL_TOKEN = Path(os.environ.get("AUTODL_TOKEN_FILE", str(APP_DIR / "data" / "autodl_token")))
+AUTODL_TOKEN = Path(
+    os.environ.get("BACKEND_TOKEN_FILE")
+    or os.environ.get("AUTODL_TOKEN_FILE")
+    or str(APP_DIR / "data" / "backend_token")
+)
 HF_TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", str(APP_DIR / "data" / "hf_token")))
 
 app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
@@ -395,7 +399,7 @@ def ssh_target(instance_id: str) -> tuple[str, int]:
 
 
 def autodl_config() -> dict:
-    """AutoDL 实例的 SSH 地址（host + port），可选 uuid 用于 API 关机。"""
+    """后端实例的 SSH 地址（host + port），可选 uuid 用于 API 关机。"""
     try:
         data = json.loads(AUTODL_FILE.read_text(encoding="utf-8"))
         host = str(data.get("host") or "").strip()
@@ -426,7 +430,7 @@ def autodl_save(host: str, port: int, inst_uuid: str | None = None) -> None:
 
 def _autodl_api(path: str, body: dict) -> dict:
     if not AUTODL_TOKEN.is_file():
-        raise RuntimeError(f"未配置 AutoDL API Token（{AUTODL_TOKEN}），无法自动关机")
+        raise RuntimeError(f"未配置后端 API Token（{AUTODL_TOKEN}），无法自动关机")
     token = AUTODL_TOKEN.read_text(encoding="utf-8").strip()
     req = urllib.request.Request(
         AUTODL_API_BASE + path,
@@ -439,9 +443,9 @@ def _autodl_api(path: str, body: dict) -> dict:
         with urllib.request.urlopen(req, timeout=60) as resp:
             result = json.loads(resp.read().decode())
     except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"AutoDL API 请求失败: {str(exc)[:150]}") from exc
+        raise RuntimeError(f"后端 API 请求失败: {str(exc)[:150]}") from exc
     if result.get("code") != "Success":
-        raise RuntimeError(result.get("msg") or "AutoDL API 返回失败")
+        raise RuntimeError(result.get("msg") or "后端 API 返回失败")
     return result.get("data") or {}
 
 
@@ -454,7 +458,7 @@ def autodl_power_off() -> str:
         rows = data.get("list") or []
         if not rows:
             raise RuntimeError(
-                "账号下没有「容器实例 Pro」：AutoDL 官方 API 只能管理 Pro 实例"
+                "账号下没有「容器实例 Pro」：官方 API 只能管理 Pro 实例"
                 "（uuid 以 pro- 开头），普通容器实例不支持 API 关机")
         if len(rows) > 1:
             raise RuntimeError(f"账号下有 {len(rows)} 台实例，无法确定关哪台；"
@@ -465,7 +469,7 @@ def autodl_power_off() -> str:
         autodl_save(cfg["host"], cfg["port"], inst_uuid=inst_uuid)
     _autodl_api("/api/v1/dev/instance/pro/power_off",
                 {"instance_uuid": inst_uuid})
-    return f"AutoDL 实例 {inst_uuid} 已关机"
+    return f"实例 {inst_uuid} 已关机"
 
 
 _LORA_CACHE: dict[str, tuple[float, set[str] | None]] = {}
@@ -570,7 +574,7 @@ def _hf_env() -> dict:
 
 
 def _push_via_bucket(host: str, port: int, local: str, job_id: str) -> None:
-    """京东云→HF 桶→实例：绕开慢速直连链路。"""
+    """本机→HF 桶→实例：绕开慢速直连链路。"""
     name = Path(local).name
     rel = f"in/{job_id}/{name}"
     p = subprocess.run(
@@ -614,7 +618,7 @@ def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> No
 
 
 def _fetch_via_bucket(host: str, port: int, remote: str, local: str, job_id: str) -> None:
-    """实例→HF 桶→京东云：绕开慢速直连链路（有的机器上传到京东云只有 10KB/s）。"""
+    """实例→HF 桶→本机：绕开慢速直连链路（有的机器上传到本机只有 10KB/s）。"""
     rel = f"out/{job_id}/{Path(remote).name}"
     rc, out, err = _ssh(
         host, port,
@@ -634,7 +638,7 @@ def _fetch_via_bucket(host: str, port: int, remote: str, local: str, job_id: str
 
 
 def _hf_cp(src: str, dst: str, timeout: int = 300) -> None:
-    """京东云本机 hf buckets cp。"""
+    """本机 hf buckets cp。"""
     p = subprocess.run([HF_CLI, "buckets", "cp", src, dst],
                        env=_hf_env(), capture_output=True, text=True, timeout=timeout)
     if p.returncode != 0:
@@ -754,9 +758,9 @@ def _extract_outputs(job_id: str, local_tar: Path) -> None:
 
 def _fetch_outputs_via_bucket(job: dict, host: str, port: int,
                               shards: int = SHARD_COUNT) -> dict:
-    """实例打包 out/，切成 shards 片并行上传桶；京东云并行下载后拼接解包。
+    """实例打包 out/，切成 shards 片并行上传桶；本机并行下载后拼接解包。
 
-    Vast 机器的国际上行常被按连接限速（实测单连接 10–15KB/s），
+    远端机器的国际上行常被按连接限速（实测单连接 10–15KB/s），
     分片并发是唯一能在不改产物的情况下提速的办法。
     """
     job_id = job["id"]
@@ -899,7 +903,7 @@ def ensure_ready(host: str, port: int, wait: int = 180) -> str:
 
 
 def ensure_autodl_ready(host: str, port: int) -> None:
-    """AutoDL 实例不会在开机后自动拉起 ComfyUI：探活失败就执行 start_comfy.sh。"""
+    """后端实例不会在开机后自动拉起 ComfyUI：探活失败就执行 start_comfy.sh。"""
     rc, out, _ = _ssh(
         host, port,
         "curl -sf -m 3 http://127.0.0.1:8188/system_stats >/dev/null && echo up || echo down",
@@ -1137,7 +1141,7 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
     def _put(src: str) -> str:
         name = Path(src).name
         if platform == "autodl":
-            # AutoDL 没有 HF 桶客户端，直接 scp；先确保远端目录存在
+            # 该后端没有 HF 桶客户端，直接 scp；先确保远端目录存在
             _ssh(host, port, f"mkdir -p {root}/in {root}/out", timeout=60)
             _scp_up(host, port, src, f"{root}/in/", timeout=120)
         elif Path(src).stat().st_size > DIRECT_MAX:
@@ -1268,7 +1272,7 @@ def _run_job(job_id: str) -> None:
         _save_jobs()
         return
 
-    # 输入打包：Vast 走一次 HF 桶；失败自动回退到逐张传输
+    # 输入打包：远端走一次 HF 桶；失败自动回退到逐张传输
     job["inputs_staged"] = False
     t = time.time()
     if platform != "autodl":
@@ -1395,7 +1399,7 @@ def _run_job(job_id: str) -> None:
 
     if job["stop_after"] and job["failed"] == 0 and job["done"] == job["total"]:
         if platform != "vast":
-            # AutoDL 没有 API Token，不能远程关机
+            # 该后端没有 API Token，不能远程关机
             job["stopped"] = False
         else:
             try:
@@ -1476,7 +1480,7 @@ def _run_env(job_id: str) -> None:
 
         try:
             # 阶段 0：确保停机（云拷贝不需要 GPU）
-            # 说明：Vast 的 HF 云拷贝依赖 ListObjects，HF 网关未实现（501），不可用，
+            # 说明：远端 HF 云拷贝依赖 ListObjects，HF 网关未实现（501），不可用，
             # 只能在实例内直连 HF 下载，因此必须开机。
             job["phase"] = "开机安装"
             try:
@@ -2177,12 +2181,12 @@ def api_power():
     if platform == "vast":
         instance_id = str(data.get("instance_id") or "").strip()
         if not instance_id:
-            return jsonify({"error": "缺少 Vast 实例 ID"}), 400
+            return jsonify({"error": "缺少实例 ID"}), 400
         p = subprocess.run([VAST, "stop", "instance", instance_id],
                            capture_output=True, text=True, timeout=180)
         if p.returncode != 0:
-            return jsonify({"error": f"Vast 关机失败: {(p.stderr or p.stdout).strip()[:200]}"}), 500
-        return jsonify({"ok": True, "message": f"Vast 实例 {instance_id} 已关机"})
+            return jsonify({"error": f"远端关机失败: {(p.stderr or p.stdout).strip()[:200]}"}), 500
+        return jsonify({"ok": True, "message": f"实例 {instance_id} 已关机"})
     if platform == "autodl":
         try:
             return jsonify({"ok": True, "message": autodl_power_off()})
@@ -2209,7 +2213,7 @@ def _seg_slug(s: str) -> str:
 
 
 def autodl_pose_groups() -> list[dict]:
-    """从 AutoDL 实例的 VNCCS 节点拉全部姿势（带缩略图参数），缓存 5 分钟。"""
+    """从后端实例的 VNCCS 节点拉全部姿势（带缩略图参数），缓存 5 分钟。"""
     now = time.time()
     with _AUTODL_POSES_LOCK:
         if _AUTODL_POSES_CACHE["groups"] and now - _AUTODL_POSES_CACHE["at"] < 300:
@@ -2470,7 +2474,7 @@ def api_studio_create():
     else:
         instance_id = (request.form.get("instance_id") or "").strip()
         if not instance_id:
-            return jsonify({"error": "缺少 Vast 实例 ID"}), 400
+            return jsonify({"error": "缺少实例 ID"}), 400
 
     job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     folder = TMP_DIR / job_id
@@ -2504,7 +2508,7 @@ def api_studio_create():
 
     if mode == "i2v":
         if platform != "autodl":
-            return jsonify({"error": "视频生成暂只支持 AutoDL"}), 400
+            return jsonify({"error": "视频生成需要可用的后端实例"}), 400
         if not source and (end_image or video_model != "minimax"):
             return jsonify({"error": "使用尾帧前请先上传首帧图" if end_image else "请上传视频首帧图"}), 400
         if not prompt:
@@ -3000,23 +3004,23 @@ def api_create():
 
     if platform == "autodl":
         if route not in AUTODL_ROUTES:
-            return jsonify({"error": "AutoDL 暂不支持姿势迁移/姿势库路线"}), 400
+            return jsonify({"error": "当前后端暂不支持姿势迁移/姿势库路线"}), 400
         cfg = autodl_config()
         host = request.form.get("autodl_host", "").strip() or cfg["host"]
         port_raw = request.form.get("autodl_port", "").strip()
         try:
             port = int(port_raw) if port_raw else cfg["port"]
         except ValueError:
-            return jsonify({"error": "AutoDL 端口需要数字"}), 400
+            return jsonify({"error": "后端端口需要数字"}), 400
         if not (0 < port < 65536):
-            return jsonify({"error": "AutoDL 端口不合法"}), 400
+            return jsonify({"error": "后端端口不合法"}), 400
         if (host, port) != (cfg["host"], cfg["port"]):
             autodl_save(host, port)
         instance_id = f"{host}:{port}"
         rc, out, err = _ssh(host, port, "echo ok", timeout=30)
         if rc != 0 or "ok" not in out:
             return jsonify({
-                "error": f"AutoDL 连接失败（{host}:{port}）："
+                "error": f"后端连接失败（{host}:{port}）："
                          "请确认实例已开机、端口正确、公钥已写入实例"
             }), 400
     else:
