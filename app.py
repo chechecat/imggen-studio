@@ -25,7 +25,10 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
+from user_system import (SESSION_COOKIE, UserStore, can_access_job,
+                         create_admin_blueprint, create_auth_blueprint,
+                         job_credit_cost, material_visible)
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
     from PIL import Image, ImageOps
@@ -38,7 +41,7 @@ OUT_DIR = APP_DIR / "out"
 OUT_THUMB_DIR = APP_DIR / "data" / "out_thumbs"
 TMP_DIR = APP_DIR / "tmp"
 for _d in (OUT_DIR, TMP_DIR, OUT_THUMB_DIR):
-    _d.mkdir(exist_ok=True)
+    _d.mkdir(parents=True, exist_ok=True)
 
 VAST = "/root/venv/bin/vastai"
 SSH_KEY = os.environ.get("SSH_KEY", str(Path.home() / ".ssh" / "id_ed25519"))
@@ -240,6 +243,34 @@ AUTODL_TOKEN = Path(
 HF_TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", str(APP_DIR / "data" / "hf_token")))
 
 app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
+
+USER_STORE = UserStore(APP_DIR / "data" / "app.db")
+USER_STORE.init_db()
+app.extensions["user_store"] = USER_STORE
+app.register_blueprint(create_auth_blueprint(USER_STORE))
+app.register_blueprint(create_admin_blueprint(USER_STORE))
+
+
+def _bootstrap_admin() -> None:
+    email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
+    password = os.environ.get("ADMIN_PASSWORD", "")
+    if email and password and not USER_STORE.get_user_by_email(email):
+        USER_STORE.create_user(email, password, "管理员", role="admin", status="active")
+
+
+_bootstrap_admin()
+
+
+@app.before_request
+def _require_login():
+    path = request.path
+    if not path.startswith("/api/") or path.startswith("/api/auth/"):
+        return None
+    user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
+    if not user:
+        return jsonify({"error": "未登录"}), 401
+    g.user = user
+    return None
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.RLock()
