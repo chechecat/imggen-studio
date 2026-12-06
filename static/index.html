@@ -3113,7 +3113,7 @@ const state = {
   resultStatusByMode: new Map(),
   lastJob: null,
   lastFile: null,
-  favorites: JSON.parse(localStorage.getItem('studio.favorites') || '[]'),
+  favorites: [],
   loraLabels: {},
 };
 
@@ -8566,9 +8566,22 @@ function updateFavoriteButton() {
   $('#fav-label').textContent = saved ? '已收藏' : '收藏';
 }
 
+function favoritesStorageKey() {
+  return 'studio.favorites.' + (currentUser ? currentUser.id : 'anon');
+}
+
+function loadFavoritesForUser() {
+  try {
+    state.favorites = JSON.parse(localStorage.getItem(favoritesStorageKey()) || '[]');
+  } catch (e) {
+    state.favorites = [];
+  }
+  if (state.view === 'favorites') renderFavorites();
+}
+
 function saveFavorites() {
   state.favorites = state.favorites.slice(0, 200);
-  try { localStorage.setItem('studio.favorites', JSON.stringify(state.favorites)); } catch (e) { /* 忽略 */ }
+  try { localStorage.setItem(favoritesStorageKey(), JSON.stringify(state.favorites)); } catch (e) { /* 忽略 */ }
   updateFavoriteButton();
 }
 
@@ -9621,6 +9634,7 @@ async function refreshAuth() {
     csrfToken = data.csrf || '';
     hideAuthGate();
     renderAccount();
+    loadFavoritesForUser();
     return true;
   } catch (e) {
     showAuthGate();
