@@ -74,9 +74,38 @@ tmp/             临时文件
 
 ComfyUI 默认地址为 `127.0.0.1:8188`，可在 `app.py` 顶部的路径常量中调整。远端工作目录、Python 路径和启动脚本同样在 `app.py` 顶部集中定义。
 
+## 硬件要求
+
+推理全部在 ComfyUI 后端完成，Flask 本身很轻。**不要求一定是远程服务器**：只要本机 GPU 满足要求，也可以把 ComfyUI 和 Flask 装在同一台机器上。
+
+| 场景 | 显存 | 系统内存 | 磁盘 | 说明 |
+|---|---:|---:|---:|---|
+| 仅生图 | 最低 16GB，建议 24GB | 32GB | 60GB+ | Noct / ChatR + qwen3vl 8B 文本编码器 |
+| 生图 + MiniMax H3 视频 | 24GB 起，32GB+ 更稳 | 64GB 建议 | 120GB+ | 4090 / 3090 24GB 可跑，需 CPU / 内存卸载 |
+| 只做素材库、队列管理 | 无 GPU | 8GB | 10GB | 无卡模式不能出图 |
+
+- GPU 需要 NVIDIA + CUDA；当前 int8 / convrot 路径不适配 Apple Silicon 或 AMD。
+- 当前生产环境是 RTX 4090D 24GB，图片和 MiniMax H3 共用；24GB 是最低可用档。
+- 模型占用：生图约 31GB，MiniMax H3 约 34GB，另需 ComfyUI、Python 环境和输出空间。
+- 磁盘建议 SSD；65GB 的数据盘对“生图 + 视频”双模型偏紧，建议 100GB 以上。
+- 系统：Linux 最稳；Windows 建议 WSL2，并把 Flask 和 ComfyUI 都放在 WSL2 里；原生 Windows 需要 OpenSSH Server，并调整代码里的 `root@` 用户。
+- 无卡模式只能管理实例和文件，不能生成。
+
+### 本地部署
+
+如果本机显卡满足上表，可以直接本机部署：
+
+1. 本机安装 NVIDIA 驱动、CUDA、ComfyUI。
+2. 按下面「后端接入」把模型放到本机 ComfyUI 的 `models/`。
+3. 本机安装并启动 SSH Server——当前版本通过 SSH 调后端，不直连 ComfyUI。
+4. 设置 `BACKEND_HOST=127.0.0.1`、`BACKEND_PORT=22`，`SSH_KEY` 指向本机私钥。
+5. 确保 `root@127.0.0.1` 或你改过的 SSH 用户可以登录，然后启动 Flask。
+
+如果不想在本机开 SSH，需要把 `app.py` 里的 `_ssh` / `scp` 调用改成直接访问 `http://127.0.0.1:8188`；当前版本没有内置这种本地直连模式。
+
 ## 后端接入
 
-这个项目不做本地推理，而是通过 SSH 把任务交给一台已经装好 ComfyUI 的 Linux GPU 服务器。Flask 只负责任务队列、素材库、提示词和结果转发。
+推理由 ComfyUI 完成，Flask 通过 SSH 管理后端。后端可以在另一台机器，也可以和 Flask 在同一台本机；区别只在 `BACKEND_HOST`。Flask 只负责任务队列、素材库、提示词和结果转发。
 
 ### 1. 后端需要具备什么
 
