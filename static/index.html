@@ -3034,21 +3034,43 @@ function applyAdultGate() {
   }
   if (typeof renderPicks === 'function') renderPicks();
 }
+async function refreshAdultCatalogs() {
+  state.prompts = [];
+  state.promptCategories = [];
+  state.poses = [];
+  state.poseCategories = [];
+  state.posesFailed = false;
+  try { await ensurePromptsLoaded(); } catch (e) { /* 忽略 */ }
+  renderPromptTabs();
+  renderPrompts($('#prompt-search').value || '');
+  renderQuickPrompts();
+  if ($('#prompt-drawer')?.open) {
+    promptDrawerCatalogReady = false;
+    loadPromptDrawerCatalog();
+  }
+  if (state.view === 'poses') {
+    state.poses = [];
+    await loadPoses();
+  }
+}
+
 async function unlockAdult() {
-  if (adultUnlocked) return;
+  if (adultUnlocked) return true;
   if (!currentUser || !currentUser.adult_allowed) {
     toast('需要管理员开通高级权限（18+）', 'warn');
-    return;
+    return false;
   }
-  if (!confirm('本平台包含成人内容，请确认你已满 18 岁并继续。')) return;
+  if (!confirm('本平台包含成人内容，请确认你已满 18 岁并继续。')) return false;
   try {
     await api('api/adult/unlock', { method: 'POST' });
   } catch (e) {
     toast(e.message, 'warn');
-    return;
+    return false;
   }
   adultUnlocked = true;
   applyAdultGate();
+  await refreshAdultCatalogs();
+  return true;
 }
 document.querySelectorAll('[data-adult-unlock]').forEach(b => b.addEventListener('click', unlockAdult));
 document.addEventListener('click', e => {
@@ -6355,8 +6377,10 @@ $('#quick-menu').addEventListener('focusout', e => {
   if (quickMenuAnchor && e.relatedTarget !== quickMenuAnchor && !e.currentTarget.contains(e.relatedTarget)) closeQuickMenu();
 });
 window.addEventListener('resize', () => closeQuickMenu());
-function applyQuick(item, scope) {
-  if (!adultUnlocked && quickItemAdult(item)) { unlockAdult(); return; }
+async function applyQuick(item, scope) {
+  if (!adultUnlocked && quickItemAdult(item)) {
+    if (!(await unlockAdult())) return;
+  }
   if (item.name) {
     const p = state.prompts.find(x => x.name === item.name);
     if (p) { loadPrompt(p, scope); return; }
@@ -9462,7 +9486,7 @@ $('#pref-adult').addEventListener('click', () => {
     adultUnlocked = false;
     applyAdultGate();
     loadPrefs();
-    api('api/adult/lock', { method: 'POST' }).catch(() => {});
+    api('api/adult/lock', { method: 'POST' }).then(() => refreshAdultCatalogs()).catch(() => {});
     toast('已关闭成人内容');
     return;
   }
