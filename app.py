@@ -284,6 +284,12 @@ TIMINGS_FILE = APP_DIR / "data" / "timings.log"
 # SSH 后端（实例需保持开机；有 API Token 时支持远程关机）
 AUTODL_PY = "/root/miniconda3/bin/python"
 AUTODL_START = "/root/start_comfy.sh"
+# 首次启动要先把 30GB 模型从持久盘 rsync 到数据盘，180 秒远远不够。
+# 历史 14 个失败任务（25%）都是卡在这里，报的是「ComfyUI 未就绪」。
+AUTODL_MODEL_FS_READY = "/root/autodl-fs/models/.READY"
+AUTODL_MODEL_DST_READY = "/root/autodl-tmp/models/.READY"
+COMFY_WAIT = int(os.environ.get("COMFY_WAIT", "180"))
+COMFY_RESTORE_WAIT = int(os.environ.get("COMFY_RESTORE_WAIT", "900"))
 AUTODL_COMFY = "/root/ComfyUI"
 AUTODL_VNCCS_LIB = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
 AUTODL_FILE = APP_DIR / "data" / "autodl.json"
@@ -583,8 +589,11 @@ def _load_jobs() -> None:
                         pngs[int(p.stem)] = p
         if not pngs:
             if job.get("status") in ("queued", "running"):
-                job["status"] = "failed"
-                job["error"] = job.get("error") or "服务重启，任务中断"
+                # 不要立刻判失败。生成已经改成远端独立会话执行，进程可能还活着、
+                # 或者图已经算完只是没取回；盲目判失败会白扔 GPU 成果。
+                # 交给 _recover_interrupted() 在后台确认，最终必然收敛到 done/failed。
+                job["needs_recovery"] = True
+                job.setdefault("recovery_attempts", 0)
             continue
         for i, item in enumerate(job.get("items", [])):
             p = pngs.get(i)
@@ -620,6 +629,147 @@ def _load_jobs() -> None:
 
 
 _load_jobs()
+
+
+# ---------- 重启后恢复 ----------
+
+RECOVERY_MAX_ATTEMPTS = 1   # 自动重跑一次；再失败就判失败并退积分，不无限循环
+
+
+def _job_backend(job: dict) -> tuple[str, int]:
+    if job.get("platform") == "autodl":
+        cfg = autodl_config()
+        return cfg["host"], cfg["port"]
+    return ssh_target(job["instance"])
+
+
+def _recover_one(job: dict) -> None:
+    """确认一个「重启时正在跑」的任务到底是完成了、还在跑，还是真丢了。
+
+    顺序：远端有产物 → 直接取回；远端进程还活着 → 等它写完再取；都没有 → 重跑或判失败。
+    """
+    job_id = job["id"]
+    root = f"/root/jobs/{job_id}"
+    host, port = _job_backend(job)
+    py = AUTODL_PY if job.get("platform") == "autodl" else REMOTE_PY
+
+    rc, out, _ = _ssh(host, port, f"ls -1 {shlex.quote(root)}/out 2>/dev/null", timeout=30)
+    produced = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+
+    if not produced:
+        # 没有产物：看生成进程是否还活着，活着就等（最多 TIMEOUT），然后重新确认一次。
+        tag = f"imggen-gen-{job_id}"
+        alive = _remote_gen_alive(host, port, tag)
+        if alive:
+            _run_detached_wait(host, port, root, tag, job)
+            _, out, _ = _ssh(host, port, f"ls -1 {shlex.quote(root)}/out 2>/dev/null", timeout=30)
+            produced = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+
+    if produced:
+        _finish_from_remote(job, host, port, py)
+        return
+
+    attempts = int(job.get("recovery_attempts") or 0)
+    with JOBS_LOCK:
+        job["recovery_attempts"] = attempts + 1
+        job.pop("needs_recovery", None)
+        if attempts + 1 <= RECOVERY_MAX_ATTEMPTS and not job.get("cancel"):
+            job["status"] = "queued"
+            job["error"] = None
+            job["queue_order"] = 1
+            _save_jobs()
+            _enqueue_generation(job)   # 重新排队，若 gunicorn 又挂会再次进入恢复流程
+            return
+        job["status"] = "failed"
+        job["error"] = job.get("error") or "服务重启，任务中断"
+        for item in job.get("items", []):
+            if item.get("status") in ("pending", "running"):
+                item["status"] = "failed"
+                item["error"] = job["error"]
+        job["failed"] = sum(1 for it in job.get("items", []) if it.get("status") == "failed")
+        _save_jobs()
+
+
+def _run_detached_wait(host: str, port: int, root: str, tag: str, job: dict) -> None:
+    """远端那轮生成还在跑：只等它的 .done，不重启、不重复生成。"""
+    done = f"{root}/{GEN_DONE_MARK}"
+    deadline = time.time() + TIMEOUT
+    while time.time() < deadline:
+        time.sleep(GEN_POLL)
+        try:
+            _, out, _ = _ssh(host, port, f"cat {shlex.quote(done)} 2>/dev/null || echo RUNNING",
+                             timeout=25)
+        except (OSError, subprocess.TimeoutExpired):
+            _ssh_reset_master(host, port)
+            continue
+        if "RUNNING" not in (out or ""):
+            return
+
+
+def _finish_from_remote(job: dict, host: str, port: int, py: str) -> None:
+    """远端已经有结果图，逐项取回并落状态。"""
+    job_id = job["id"]
+    batch = _item_batch(job)
+    with JOBS_LOCK:
+        job.pop("needs_recovery", None)
+    try:
+        if batch > 1:
+            files = _fetch_outputs(job, 0, host, port, py, batch=batch)
+            files = files if isinstance(files, list) else [files]
+            for j, it in enumerate(job.get("items", [])):
+                if j < len(files):
+                    it["status"] = "done"
+                    it["file"] = f"{job_id}/{Path(files[j]).name}"
+                    it.pop("error", None)
+        else:
+            for idx, it in enumerate(job.get("items", [])):
+                if it.get("status") == "done":
+                    continue
+                got = _fetch_outputs(job, idx, host, port, py)
+                it["status"] = "done"
+                it["file"] = f"{job_id}/{Path(got).name}"
+                it.pop("error", None)
+        with JOBS_LOCK:
+            total = len(job.get("items", []))
+            done = sum(1 for it in job.get("items", []) if it.get("status") == "done")
+            job["done"] = done
+            job["failed"] = total - done
+            job["status"] = "done" if done == total and total else "failed"
+            if job["status"] == "done":
+                job["error"] = None
+            _save_jobs()
+        _log_timing(job)
+    except Exception as exc:  # noqa: BLE001
+        with JOBS_LOCK:
+            job["status"] = "failed"
+            job["error"] = f"重启后取回结果失败：{str(exc)[:240]}"
+            job.pop("needs_recovery", None)
+            _save_jobs()
+
+
+def _recover_interrupted() -> None:
+    """后台线程：把重启前没跑完的任务收敛掉，别让用户看到永远卡住的任务。"""
+    time.sleep(5)   # 让 gunicorn 先起完、别和启动抢 SSH
+    targets = [j for j in list(JOBS.values()) if j.get("needs_recovery")]
+    if not targets:
+        return
+    for job in targets:
+        if job.get("status") not in ("queued", "running"):
+            continue
+        try:
+            _recover_one(job)
+        except Exception as exc:  # noqa: BLE001
+            with JOBS_LOCK:
+                job["status"] = "failed"
+                job["error"] = f"重启恢复失败：{str(exc)[:240]}"
+                job.pop("needs_recovery", None)
+                _save_jobs()
+
+
+def _start_recovery() -> None:
+    if not any(j.get("needs_recovery") for j in JOBS.values()):
+        return
+    threading.Thread(target=_recover_interrupted, daemon=True).start()
 
 
 # ---------- 远端 ----------
@@ -1248,10 +1398,19 @@ def _rsync_up(host: str, port: int, src: str, dst: str) -> None:
         raise RuntimeError(p.stderr.strip()[:400] or "rsync 同步失败")
 
 
-def prepare_generation_backend(host: str, port: int, *, autodl: bool, three_images: bool, wait: int = 180) -> str:
-    """Check ComfyUI and script compatibility in one SSH session."""
+def prepare_generation_backend(host: str, port: int, *, autodl: bool, three_images: bool,
+                               wait: int | None = None) -> str:
+    """Check ComfyUI and script compatibility in one SSH session.
+
+    wait 是「ComfyUI 该多快起来」的预期。模型还在从持久盘恢复时不能按这个期限算：
+    30GB rsync 要几分钟，硬等 180 秒必然误判失败（历史 14 个任务栽在这）。
+    """
+    wait = COMFY_WAIT if wait is None else wait
+    restore_wait = max(COMFY_RESTORE_WAIT, wait)
     scripts = f"{POSE_SKILL}/scripts"
-    commands = ['probe() { curl -sf -m 3 "http://127.0.0.1:$1/system_stats" >/dev/null; }', 'ready_port=']
+    commands = ['probe() { curl -sf -m 3 "http://127.0.0.1:$1/system_stats" >/dev/null; }',
+                'ready_port=',
+                'restoring=0']
     if autodl:
         commands.append(f"if probe 8188; then ready_port=8188; else bash {shlex.quote(AUTODL_START)} </dev/null >/dev/null 2>&1 & fi")
     commands.extend([
@@ -1259,7 +1418,13 @@ def prepare_generation_backend(host: str, port: int, *, autodl: bool, three_imag
         'while [ -z "$ready_port" ]; do',
         '    if probe 8188; then ready_port=8188; break; fi',
         '    if probe 18188; then ready_port=18188; break; fi',
-        '    [ "$(date +%s)" -lt "$deadline" ] || exit 1',
+        f'    if [ -f {AUTODL_MODEL_FS_READY} ] && [ ! -f {AUTODL_MODEL_DST_READY} ]; then',
+        '        restoring=1',
+        f'        deadline=$(( $(date +%s) + {max(0, restore_wait)} ))',
+        '    fi',
+        '    if [ "$(date +%s)" -lt "$deadline" ]; then :; else',
+        '        if [ "$restoring" = 1 ]; then exit 4; else exit 1; fi',
+        '    fi',
         '    sleep 5',
         'done',
         f'if [ ! -f {scripts}/qwen_pose_test.py ]; then',
@@ -1278,21 +1443,31 @@ def prepare_generation_backend(host: str, port: int, *, autodl: bool, three_imag
             '    script_state=three',
             'fi',
         ])
-    commands.append('printf "%s %s\\n" "$ready_port" "$script_state"')
+    commands.append('printf "%s %s %s\\n" "$ready_port" "$script_state" "$restoring"')
     command = "\n".join(commands)
-    rc, out, err = _ssh(host, port, command, timeout=wait + 60)
+    ssh_timeout = max(wait, restore_wait) + 90
+    rc, out, err = _ssh(host, port, command, timeout=ssh_timeout)
     if rc == 255 and "timed out" in err.lower():
-        rc, out, err = _ssh(host, port, command, timeout=wait + 60)
+        rc, out, err = _ssh(host, port, command, timeout=ssh_timeout)
     if rc == 255:
         raise RuntimeError("连接生成后端失败：" + err.strip()[:200])
     if rc == 2:
         raise RuntimeError("无法创建远端生成脚本目录")
+    if rc == 4:
+        raise RuntimeError(
+            f"生成后端正在从持久盘恢复模型（约 30GB），已等待 {restore_wait} 秒仍未完成。"
+            "首次开机后调用一次即可，之后再生成会走已恢复的副本；"
+            "若长时间不变，去实例上看 /root/restore_fs.log")
     if rc != 0 or not out.strip():
-        raise RuntimeError(f"ComfyUI 未就绪：等待 {wait} 秒后，8188/18188 仍不可达")
-    result = re.fullmatch(r"(8188|18188) (current|missing|old|three)", out.strip().splitlines()[-1])
+        raise RuntimeError(
+            f"ComfyUI 未就绪：等待 {wait} 秒后 8188/18188 仍不可达。"
+            "实例刚启动时要等约 1 分钟；若一直这样，去实例上看 /root/comfy.log")
+    result = re.fullmatch(r"(8188|18188) (current|missing|old|three)(?: ([01]))?",
+                          out.strip().splitlines()[-1])
     if not result:
         raise RuntimeError("生成后端未返回有效的环境检查结果")
-    comfy_port, script_state = result.groups()
+    comfy_port, script_state, _restoring = result.groups()
+    _restoring = _restoring or "0"
     if script_state == "missing":
         _rsync_up(host, port, f"{POSE_SKILL}/", f"{POSE_SKILL}/")
     else:
@@ -1674,6 +1849,74 @@ def _run_detached(host: str, port: int, command: str, marker_dir: str,
     raise RuntimeError(f"生成超时（{timeout} 秒）：远端仍在执行，结果可能稍后出现在 out/")
 
 
+def _fetch_outputs(job: dict, idx: int, host: str, port: int,
+                   py: str = REMOTE_PY, batch: int = 1) -> Path | list[Path]:
+    """把远端已生成的结果取回本地（只取，不生成）。
+
+    从 run_item 里拆出来，让「重启后补取」也能复用同一套 WebP 转换与分片逻辑，
+    不必为了捞一张已经算好的图再跑一遍生成。
+    """
+    job_id = job["id"]
+    root = f"/root/jobs/{job_id}"
+    platform = job.get("platform", "vast")
+
+    if batch > 1:
+        locals_ = []
+        for j in range(batch):
+            remote = (f"{root}/out/{idx:02d}.png" if j == 0
+                      else f"{root}/out/{idx:02d}_{j}.png")
+            local = OUT_DIR / job_id / f"{j:02d}.png"
+            if platform == "autodl":
+                remote_webp = _remote_to_webp(host, port, remote, py)
+                if remote_webp:
+                    webp_local = OUT_DIR / job_id / f"{j:02d}.webp"
+                    try:
+                        _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
+                        if webp_local.is_file() and webp_local.stat().st_size > 1000:
+                            locals_.append(webp_local)
+                            continue
+                        webp_local.unlink(missing_ok=True)
+                    except Exception:  # noqa: BLE001
+                        webp_local.unlink(missing_ok=True)
+            _fetch_sharded(host, port, remote, str(local), timeout=300)
+            locals_.append(local)
+        return locals_
+
+    ext = ".webm" if job.get("route") == "i2v" else ".png"
+    remote_out = f"{root}/out/{idx:02d}{ext}"
+    local = OUT_DIR / job_id / f"{idx:02d}{ext}"
+    try:
+        if platform == "autodl":
+            # AutoDL 上行只有约 17KB/s，先转 WebP 再回传（体积约降 94%）
+            if ext == ".png":
+                remote_webp = _remote_to_webp(host, port, remote_out, py)
+                if remote_webp:
+                    webp_local = OUT_DIR / job_id / f"{idx:02d}.webp"
+                    try:
+                        _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
+                        if webp_local.is_file() and webp_local.stat().st_size > 1000:
+                            return webp_local
+                        webp_local.unlink(missing_ok=True)
+                    except Exception:  # noqa: BLE001
+                        webp_local.unlink(missing_ok=True)
+            _fetch_sharded(host, port, remote_out, str(local), timeout=300)
+        else:
+            # 结果图通常 1MB+，直连必定超时，直接走桶
+            _fetch_via_bucket(host, port, remote_out, str(local), job_id)
+    except Exception:  # noqa: BLE001
+        if platform == "autodl":
+            raise
+        _fetch_via_bucket(host, port, remote_out, str(local), job_id)
+    return local
+
+
+def _item_batch(job: dict) -> int:
+    batch = int((job.get("params") or {}).get("batch") or 1)
+    if job.get("platform") != "autodl" or job.get("route") not in ("t2i", "compose_none"):
+        batch = 1
+    return max(1, min(batch, len(job.get("items") or [1])))
+
+
 def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
              comfy_url: str = "http://127.0.0.1:8188",
              py: str = REMOTE_PY, fetch: bool = True,
@@ -1740,63 +1983,18 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
                            f"生成失败（rc={rc}）：实例可能已停机"
                            f"或生成引擎报错，详情见 /root/jobs/{job_id}/{GEN_LOG}")
 
-    batch = int((job.get("params") or {}).get("batch") or 1)
-    if platform != "autodl" or job.get("route") not in ("t2i", "compose_none"):
-        batch = 1
-    if batch > 1:
-        locals_ = []
-        for j in range(batch):
-            remote = (f"{root}/out/{idx:02d}.png" if j == 0
-                      else f"{root}/out/{idx:02d}_{j}.png")
-            local = OUT_DIR / job_id / f"{j:02d}.png"
-            if platform == "autodl":
-                remote_webp = _remote_to_webp(host, port, remote, py)
-                if remote_webp:
-                    webp_local = OUT_DIR / job_id / f"{j:02d}.webp"
-                    try:
-                        _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
-                        if webp_local.is_file() and webp_local.stat().st_size > 1000:
-                            locals_.append(webp_local)
-                            continue
-                        webp_local.unlink(missing_ok=True)
-                    except Exception:  # noqa: BLE001
-                        webp_local.unlink(missing_ok=True)
-            _fetch_sharded(host, port, remote, str(local), timeout=300)
-            locals_.append(local)
-        return locals_
+    if _item_batch(job) > 1:
+        return _fetch_outputs(job, idx, host, port, py, batch=_item_batch(job))
 
-    ext = ".webm" if job.get("route") == "i2v" else ".png"
-    remote_out = f"{root}/out/{idx:02d}{ext}"
     if not fetch:
+        ext = ".webm" if job.get("route") == "i2v" else ".png"
+        remote_out = f"{root}/out/{idx:02d}{ext}"
         rc2, _, _ = _ssh(host, port, f"test -s {remote_out}", timeout=60)
         if rc2 != 0:
             raise RuntimeError("生成命令返回成功，但远端没有输出文件")
         return remote_out
 
-    local = OUT_DIR / job_id / f"{idx:02d}{ext}"
-    try:
-        if platform == "autodl":
-            # AutoDL 上行只有约 17KB/s，先转 WebP 再回传（体积约降 94%）
-            if ext == ".png":
-                remote_webp = _remote_to_webp(host, port, remote_out, py)
-                if remote_webp:
-                    webp_local = OUT_DIR / job_id / f"{idx:02d}.webp"
-                    try:
-                        _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
-                        if webp_local.is_file() and webp_local.stat().st_size > 1000:
-                            return webp_local
-                        webp_local.unlink(missing_ok=True)
-                    except Exception:  # noqa: BLE001
-                        webp_local.unlink(missing_ok=True)
-            _fetch_sharded(host, port, remote_out, str(local), timeout=300)
-        else:
-            # 结果图通常 1MB+，直连必定超时，直接走桶
-            _fetch_via_bucket(host, port, remote_out, str(local), job_id)
-    except Exception:  # noqa: BLE001
-        if platform == "autodl":
-            raise
-        _fetch_via_bucket(host, port, remote_out, str(local), job_id)
-    return local
+    return _fetch_outputs(job, idx, host, port, py)
 
 
 # ---------- worker ----------
@@ -4623,6 +4821,9 @@ def _no_cache(resp):
     elif request.path in ("/", "/index.html", "/login") or request.path.startswith("/static"):
         resp.headers["Cache-Control"] = "no-store, must-revalidate"
     return resp
+
+
+_start_recovery()   # 模块末尾调用：此时所有依赖函数都已定义
 
 
 if __name__ == "__main__":
