@@ -4356,8 +4356,9 @@ def _timing_stats(vals: list[float]) -> dict:
 # ---------- 生成耗时预估 ----------
 # 样本少的时候不给数：37 条历史记录里同一配置最快 23 秒、最慢 113 秒，
 # 4 倍差距，过早给「预计 30 秒」只会失信。所以设最小样本数，并只给区间。
-ETA_MIN_SAMPLES = 5
+ETA_MIN_SAMPLES = 3
 ETA_WINDOW = 8              # 每个桶只取最近 N 次：历史里混着两个性能档位
+ETA_OUTLIER_FACTOR = 2.5    # 比最近 3 次的中位数慢超过 2.5 倍 = 旧档位/异常，剔掉
 ETA_CACHE_TTL = 60          # 秒；jobs 每秒都在轮询，不必每次重读文件
 _ETA_CACHE: dict = {"stamp": None, "at": 0.0, "buckets": {}}
 
@@ -4382,7 +4383,7 @@ def _eta_buckets() -> dict[str, list[float]]:
         return {}
     stamp = (st.st_mtime, st.st_size)
     if _ETA_CACHE["stamp"] == stamp and time.time() - _ETA_CACHE["at"] < ETA_CACHE_TTL:
-        return {k: list(v) for k, v in _ETA_CACHE["buckets"].items()}
+        return {k: list(v[-ETA_WINDOW:]) for k, v in _ETA_CACHE["buckets"].items()}   # 命中缓存也要截窗口
     buckets: dict[str, list[float]] = {}
     try:
         lines = TIMINGS_FILE.read_text(encoding="utf-8").splitlines()
@@ -4405,12 +4406,31 @@ def _eta_buckets() -> dict[str, list[float]]:
     return {k: list(v[-ETA_WINDOW:]) for k, v in buckets.items()}
 
 
+def _recent_samples(vals: list[float]) -> list[float]:
+    """取最近样本并剔掉旧性能档位。
+
+    历史里并存两个档位：WebP 改动前 total 约 96–155 秒（取图要 70 秒），
+    改动后 25–37 秒。只靠“取最近 N 次”不够——N 稍大就会把旧档位拉回来。
+    所以用双向相对准则：与“最近 3 次的中位数”相差超过 ETA_OUTLIER_FACTOR 倍的，
+    判定为另一个档位或异常。偏高会高估，偏低会低估，两边都得剔。
+    若整机真的变慢，最近 3 次也会跟着变慢，基准随之上移，不会误删新数据。
+    """
+    vals = vals[-ETA_WINDOW:]
+    if not vals:
+        return []
+    tail = sorted(vals[-3:])
+    ref = tail[len(tail) // 2]
+    lo, hi = ref / ETA_OUTLIER_FACTOR, ref * ETA_OUTLIER_FACTOR
+    return [v for v in vals if lo <= v <= hi]
+
+
 def _eta_estimate(job: dict) -> dict | None:
     """预计总耗时区间；样本不足或任务不在跑时返回 None，前端就不显示。"""
     if job.get("status") != "running":
         return None
-    vals = sorted(_eta_buckets().get(_eta_key(job.get("route"),
-                                              (job.get("params") or {}).get("steps")), []))
+    vals = sorted(_recent_samples(
+        _eta_buckets().get(_eta_key(job.get("route"),
+                                    (job.get("params") or {}).get("steps")), [])))
     if len(vals) < ETA_MIN_SAMPLES:
         return None
     n = len(vals)

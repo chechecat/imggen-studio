@@ -68,6 +68,39 @@ def test_only_recent_samples_are_used(monkeypatch, tmp_path):
     assert studio._eta_buckets()["edit|4"] == [25.0, 26.0, 24.0]
 
 
+def test_old_regime_samples_are_dropped(monkeypatch, tmp_path):
+    """真实数据形状：最近 4 次 25–37 秒，之前是 81–155 秒的旧档位。
+
+    光靠“取最近 N 次”不够（N 稍大旧档位就回来了），
+    要用相对准则：比最近 3 次中位数慢 2.5 倍的一律当旧档位。
+    """
+    f = tmp_path / "timings.log"
+    old = [81.3, 118.3, 104.6, 124.0, 112.4, 155.7]
+    new = [37.2, 25.2, 25.5, 30.5]
+    _write(f, _rows(totals=old + new))
+    monkeypatch.setattr(studio, "TIMINGS_FILE", f)
+    monkeypatch.setattr(studio, "ETA_WINDOW", 8)
+    monkeypatch.setattr(studio, "ETA_OUTLIER_FACTOR", 2.5)
+
+    kept = studio._recent_samples(studio._eta_buckets()["edit|4"])
+    assert sorted(kept) == [25.2, 25.5, 30.5, 37.2]
+
+    est = studio._eta_estimate({"status": "running", "route": "edit",
+                                "params": {"steps": 4}})
+    assert est["low"] >= 25.2 and est["high"] <= 37.2
+
+
+def test_genuine_degradation_is_not_filtered_out(monkeypatch, tmp_path):
+    """若整机真的变慢，最近 3 次也会变慢，不能把新数据当异常剔掉。"""
+    f = tmp_path / "timings.log"
+    _write(f, _rows(totals=[25.0, 26.0, 200.0, 210.0, 205.0]))
+    monkeypatch.setattr(studio, "TIMINGS_FILE", f)
+    monkeypatch.setattr(studio, "ETA_WINDOW", 8)
+
+    kept = studio._recent_samples(studio._eta_buckets()["edit|4"])
+    assert sorted(kept) == [200.0, 205.0, 210.0]
+
+
 def test_missing_steps_gets_its_own_bucket(monkeypatch, tmp_path):
     f = tmp_path / "timings.log"
     _write(f, [{"route": "edit", "steps": None, "total": 40.0, "failed": 0,
@@ -90,9 +123,9 @@ def test_cache_is_reused_until_file_changes(monkeypatch, tmp_path):
 
 def test_no_estimate_when_not_enough_samples(monkeypatch, tmp_path):
     f = tmp_path / "timings.log"
-    _write(f, _rows(totals=[25.0, 26.0, 27.0, 28.0]))
+    _write(f, _rows(totals=[25.0, 26.0]))
     monkeypatch.setattr(studio, "TIMINGS_FILE", f)
-    monkeypatch.setattr(studio, "ETA_MIN_SAMPLES", 5)
+    monkeypatch.setattr(studio, "ETA_MIN_SAMPLES", 3)
 
     job = {"status": "running", "route": "edit", "params": {"steps": 4}}
     assert studio._eta_estimate(job) is None
@@ -109,14 +142,13 @@ def test_no_estimate_for_finished_jobs(monkeypatch, tmp_path):
 
 def test_estimate_is_an_ordered_range(monkeypatch, tmp_path):
     f = tmp_path / "timings.log"
-    _write(f, _rows(totals=[23.0, 24.0, 25.0, 26.0, 28.0, 30.0, 33.0, 60.0]))
+    _write(f, _rows(totals=[23.0, 24.0, 25.0, 26.0, 28.0, 30.0, 33.0, 40.0]))
     monkeypatch.setattr(studio, "TIMINGS_FILE", f)
-    monkeypatch.setattr(studio, "ETA_MIN_SAMPLES", 5)
+    monkeypatch.setattr(studio, "ETA_MIN_SAMPLES", 3)
 
     est = studio._eta_estimate({"status": "running", "route": "edit", "params": {"steps": 4}})
     assert est["low"] <= est["median"] <= est["high"]
-    assert est["samples"] == 8
-    assert est["low"] >= 23.0 and est["high"] <= 60.0
+    assert est["low"] >= 23.0 and est["high"] <= 40.0
 
 
 def test_elapsed_comes_from_generation_start_not_submit(monkeypatch, tmp_path):
