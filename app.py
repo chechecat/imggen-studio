@@ -244,6 +244,12 @@ HF_TOKEN_FILE = Path(os.environ.get("HF_TOKEN_FILE", str(APP_DIR / "data" / "hf_
 
 app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
 
+# 反向代理（nginx / Cloudflare）后取真实客户端 IP 与协议，
+# 否则 request.remote_addr 恒为 127.0.0.1，登录限流会退化成全局共享计数器。
+from werkzeug.middleware.proxy_fix import ProxyFix  # noqa: E402
+
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
 USER_STORE = UserStore(APP_DIR / "data" / "app.db")
 USER_STORE.init_db()
 app.extensions["user_store"] = USER_STORE
@@ -3538,11 +3544,21 @@ def api_out_thumb():
 
 @app.get("/api/jobs")
 def api_jobs():
+    raw_limit = request.args.get("limit", "").strip()
+    limit = 0
+    if raw_limit:
+        try:
+            limit = max(0, min(int(raw_limit), 5000))
+        except ValueError:
+            limit = 0
     with JOBS_LOCK:
         jobs = [job for job in JOBS.values() if can_access_job(g.user, job)]
         if request.args.get("active") == "1":
             jobs = [job for job in jobs if job["status"] in ("queued", "running")]
-        return jsonify([_public(j) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
+        ordered = sorted(jobs, key=lambda x: x["created"], reverse=True)
+        if limit > 0:
+            ordered = ordered[:limit]
+        return jsonify([_public(j) for j in ordered])
 
 
 @app.post("/api/history/delete")
@@ -4004,7 +4020,16 @@ def out_file(job_id: str, name: str):
 
 @app.get("/")
 def index():
-    return send_from_directory(APP_DIR / "static", "index.html")
+    user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
+    target = "index.html" if user else "login.html"
+    return send_from_directory(APP_DIR / "static", target)
+
+
+@app.get("/login")
+def login_page():
+    user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
+    target = "index.html" if user else "login.html"
+    return send_from_directory(APP_DIR / "static", target)
 
 
 @app.get("/advanced")
@@ -4014,7 +4039,9 @@ def advanced():
 
 @app.after_request
 def _no_cache(resp):
-    if request.path in ("/", "/index.html") or request.path.startswith("/static"):
+    if request.path.startswith("/static/costume_sheets/"):
+        resp.headers["Cache-Control"] = "public, max-age=604800"
+    elif request.path in ("/", "/index.html", "/login") or request.path.startswith("/static"):
         resp.headers["Cache-Control"] = "no-store, must-revalidate"
     return resp
 

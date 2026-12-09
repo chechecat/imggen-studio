@@ -92,3 +92,51 @@ def test_job_cost():
     assert job_credit_cost("edit", 1, 0) == 1
     assert job_credit_cost("compose_none", 4, 0) == 4
     assert job_credit_cost("i2v", 1, 3) == 15
+
+
+def test_change_password_validation_and_sessions(client, store):
+    user = store.create_user("pw@example.com", "oldpass123", "PwUser", status="active")
+    other_token, _ = store.create_session(user["id"])
+
+    # Unauthenticated request rejected
+    assert client.post("/api/auth/change-password", json={
+        "old_password": "oldpass123", "new_password": "newpass123",
+    }).status_code == 401
+
+    login = client.post("/api/auth/login", json={
+        "email": "pw@example.com", "password": "oldpass123",
+    }).get_json()
+    csrf = login["csrf"]
+
+    # Missing CSRF rejected
+    assert client.post("/api/auth/change-password", json={
+        "old_password": "oldpass123", "new_password": "newpass123",
+    }).status_code == 403
+
+    # Wrong current password rejected
+    r = client.post("/api/auth/change-password", json={
+        "old_password": "wrongpass", "new_password": "newpass123",
+    }, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 400
+
+    # Short new password rejected
+    r = client.post("/api/auth/change-password", json={
+        "old_password": "oldpass123", "new_password": "short",
+    }, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 400
+
+    # Valid password change succeeds, keeps current session, revokes other sessions
+    r = client.post("/api/auth/change-password", json={
+        "old_password": "oldpass123", "new_password": "newpass123",
+    }, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    assert client.get("/api/auth/me").status_code == 200
+    assert store.user_from_session(other_token) is None
+
+    # Old password fails, new password succeeds
+    assert client.post("/api/auth/login", json={
+        "email": "pw@example.com", "password": "oldpass123",
+    }).status_code == 401
+    assert client.post("/api/auth/login", json={
+        "email": "pw@example.com", "password": "newpass123",
+    }).status_code == 200

@@ -294,9 +294,14 @@ class UserStore:
         with self.lock, self.connect() as con:
             con.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
 
-    def delete_user_sessions(self, user_id: int) -> None:
+    def delete_user_sessions(self, user_id: int, keep_token: str = "") -> None:
         with self.lock, self.connect() as con:
-            con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            if keep_token:
+                keep_hash = hashlib.sha256(keep_token.encode()).hexdigest()
+                con.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?",
+                            (user_id, keep_hash))
+            else:
+                con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
 
     def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
         code = secrets.token_urlsafe(9)
@@ -429,6 +434,29 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         csrf = store.csrf_from_session(token)
         return jsonify({"user": _public_user(user), "csrf": csrf,
                         "adult_unlocked": store.adult_from_session(token)})
+
+    @bp.post("/change-password")
+    @login_required
+    @csrf_required
+    def change_password():
+        ip = request.remote_addr or "unknown"
+        rate_key = f"chpwd:{g.user['id']}:{ip}"
+        if not _rate_allowed(rate_key, limit=10):
+            return jsonify({"error": "尝试过于频繁，请稍后再试"}), 429
+        data = request.get_json(silent=True) or {}
+        old_password = str(data.get("old_password") or "")
+        new_password = str(data.get("new_password") or "")
+        if not old_password or not check_password_hash(g.user["password_hash"], old_password):
+            return jsonify({"error": "当前密码错误"}), 400
+        if len(new_password) < 8:
+            return jsonify({"error": "新密码至少 8 位"}), 400
+        if new_password == old_password:
+            return jsonify({"error": "新密码不能与当前密码相同"}), 400
+        _clear_rate(rate_key)
+        store.set_password(g.user["id"], new_password)
+        token = request.cookies.get(SESSION_COOKIE, "")
+        store.delete_user_sessions(g.user["id"], keep_token=token)
+        return jsonify({"ok": True})
 
     return bp
 
