@@ -3527,7 +3527,14 @@ def api_create():
         if (host, port) != (cfg["host"], cfg["port"]):
             autodl_save(host, port)
         instance_id = f"{host}:{port}"
-        rc, out, err = _ssh(host, port, "echo ok", timeout=30)
+        try:
+            rc, out, err = _ssh(host, port, "echo ok", timeout=30)
+        except subprocess.TimeoutExpired:
+            return jsonify({
+                "error": f"后端连接超时（{host}:{port}）：实例可能正在跑其他任务或网络不稳，请稍后重试"
+            }), 504
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"error": f"后端连接失败（{host}:{port}）：{str(exc)[:150]}"}), 502
         if rc != 0 or "ok" not in out:
             return jsonify({
                 "error": f"后端连接失败（{host}:{port}）："
