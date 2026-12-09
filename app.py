@@ -49,6 +49,46 @@ for _d in (OUT_DIR, TMP_DIR, OUT_THUMB_DIR):
 
 VAST = "/root/venv/bin/vastai"
 SSH_KEY = os.environ.get("SSH_KEY", str(Path.home() / ".ssh" / "id_ed25519"))
+
+# SSH 连接复用：把 prepare/upload/fetch 里的多次握手合并成一次。
+# 实测跨境 RackNerd→AutoDL 单次握手 3.7–4.6 秒，一个任务要建 3 次以上连接。
+SSH_MUX_DIR = Path(os.environ.get("SSH_MUX_DIR", "/root/.ssh/imggen-mux"))
+SSH_MUX = os.environ.get("SSH_MUX", "1") != "0"
+SSH_MUX_PERSIST = os.environ.get("SSH_MUX_PERSIST", "300")
+
+
+def _ssh_mux_opts() -> list[str]:
+    """返回 ControlMaster 相关参数；关闭复用或目录不可写时返回空列表。"""
+    if not SSH_MUX:
+        return []
+    try:
+        SSH_MUX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(SSH_MUX_DIR, 0o700)
+    except OSError:
+        return []
+    return [
+        "-o", "ControlMaster=auto",
+        "-o", f"ControlPath={SSH_MUX_DIR}/%C",
+        "-o", f"ControlPersist={SSH_MUX_PERSIST}",
+    ]
+
+
+def _ssh_close_masters() -> None:
+    """关闭并清理所有复用连接（服务停止/任务异常后调用）。"""
+    if not SSH_MUX_DIR.is_dir():
+        return
+    for sock in SSH_MUX_DIR.iterdir():
+        try:
+            subprocess.run(
+                ["ssh", "-O", "exit", "-o", f"ControlPath={sock}", "localhost"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sock.unlink(missing_ok=True)
+        except OSError:
+            pass
 POSE_SKILL = "/root/pose-skill"
 REMOTE_PY = "/venv/main/bin/python"
 REMOTE_COMFY = "/workspace/ComfyUI"
@@ -758,7 +798,8 @@ def _job_params(form) -> tuple[dict, str | None]:
 def _ssh(host: str, port: int, cmd: str, timeout: int = TIMEOUT) -> tuple[int, str, str]:
     p = subprocess.run(
         ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
-         "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"root@{host}", cmd],
+         "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", *_ssh_mux_opts(),
+         f"root@{host}", cmd],
         capture_output=True, text=True, timeout=timeout,
     )
     return p.returncode, p.stdout, p.stderr
@@ -767,7 +808,7 @@ def _ssh(host: str, port: int, cmd: str, timeout: int = TIMEOUT) -> tuple[int, s
 def _scp_up(host: str, port: int, src: str, dst: str, timeout: int = 20) -> None:
     p = subprocess.run(
         ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
-         "-o", "BatchMode=yes", src, f"root@{host}:{dst}"],
+         "-o", "BatchMode=yes", *_ssh_mux_opts(), src, f"root@{host}:{dst}"],
         capture_output=True, text=True, timeout=timeout,
     )
     if p.returncode != 0:
@@ -818,7 +859,7 @@ def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> No
             with temporary.open("wb") as stream:
                 result = subprocess.run(
                     ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
-                     "-o", "BatchMode=yes", f"root@{host}", f"cat {shlex.quote(src)}"],
+                     "-o", "BatchMode=yes", *_ssh_mux_opts(), f"root@{host}", f"cat {shlex.quote(src)}"],
                     stdout=stream, stderr=subprocess.PIPE, timeout=timeout,
                 )
             if result.returncode != 0:
@@ -827,7 +868,7 @@ def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> No
         else:
             result = subprocess.run(
                 ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
-                 "-o", "BatchMode=yes", f"root@{host}:{src}", str(temporary)],
+                 "-o", "BatchMode=yes", *_ssh_mux_opts(), f"root@{host}:{src}", str(temporary)],
                 capture_output=True, text=True, timeout=timeout,
             )
             if result.returncode != 0:
@@ -1100,7 +1141,9 @@ def _log_timing(job: dict) -> None:
 
 
 def _rsync_up(host: str, port: int, src: str, dst: str) -> None:
-    ssh_cmd = f"ssh -i {SSH_KEY} -p {port} -o StrictHostKeyChecking=no -o BatchMode=yes"
+    mux = " ".join(_ssh_mux_opts())
+    ssh_cmd = (f"ssh -i {SSH_KEY} -p {port} -o StrictHostKeyChecking=no "
+               f"-o BatchMode=yes{' ' + mux if mux else ''}")
     p = subprocess.run(["rsync", "-a", "-e", ssh_cmd, src, f"root@{host}:{dst}"],
                        capture_output=True, text=True, timeout=1800)
     if p.returncode != 0:
