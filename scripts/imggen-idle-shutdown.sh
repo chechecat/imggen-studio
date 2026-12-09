@@ -103,12 +103,25 @@ if ! timeout 40 $SSH root@$AD_HOST 'true' >/dev/null 2>&1; then
 fi
 
 # ---- 4) 再查一次：远端有没有正在写结果的进程（防漏判）----
+# 方括号技巧是必须的：用 ssh 执行 `pgrep -f 'qwen_pose_test|...'` 时，
+# 远端实际是 bash -c "pgrep -f 'qwen_pose_test|...'"，这个 bash 自己的
+# 命令行就含那些关键字，pgrep -f 匹配完整命令行会命中父 shell，
+# 于是恒返回 ≥0 个假匹配，导致脚本永远以为有任务在跑、永远不关机
+# （实测：原版 RUNNING=1，方括号版 RUNNING=0）。
+# 写成 [q]wen_pose_test 后，字面量是 "[q]wen..."，正则才匹配 "qwen..."。
 RUNNING=$(
   timeout 40 $SSH root@$AD_HOST \
-    "pgrep -fc 'qwen_pose_test|run_pose_transfer|run_wan_i2v' 2>/dev/null || echo 0" 2>/dev/null | tail -1
+    "pgrep -fc '[q]wen_pose_test|[r]un_pose_transfer|[r]un_wan_i2v' 2>/dev/null || echo 0" \
+    2>/dev/null | tail -1
 )
 RUNNING=${RUNNING:-0}
-if [ "$RUNNING" -gt 0 ] 2>/dev/null; then
+case "$RUNNING" in
+  ''|*[!0-9]*)
+    log "远端进程检查返回异常值 '$RUNNING'，为安全起见不关机"
+    exit 0
+    ;;
+esac
+if [ "$RUNNING" -gt 0 ]; then
   log "远端仍有 $RUNNING 个生成进程，不关机"
   exit 0
 fi
