@@ -2268,23 +2268,6 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       </fieldset>
     </form>
   </div>
-  <dialog id="change-password-dialog" aria-labelledby="chpwd-title">
-    <form class="auth-card" id="chpwd-form">
-      <div class="chpwd-head">
-        <h2 id="chpwd-title">修改密码</h2>
-        <button type="button" class="pd-close" id="chpwd-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
-      </div>
-      <p class="hint" id="chpwd-subtitle">修改当前账号的登录密码（至少 8 位）</p>
-      <label>当前密码<input id="chpwd-old" type="password" autocomplete="current-password" required></label>
-      <label>新密码<input id="chpwd-new" type="password" autocomplete="new-password" required minlength="8"></label>
-      <label>确认新密码<input id="chpwd-confirm" type="password" autocomplete="new-password" required minlength="8"></label>
-      <p class="auth-error" id="chpwd-error" role="alert"></p>
-      <div class="chpwd-actions">
-        <button type="button" class="mini" id="chpwd-cancel">取消</button>
-        <button type="submit" class="generate" id="chpwd-submit">确认修改</button>
-      </div>
-    </form>
-  </dialog>
   <footer class="pd-footer" id="material-pose-actions" hidden>
     <div class="pd-action-row">
       <button type="button" class="mini" id="material-pose-edit"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg>编辑信息</button>
