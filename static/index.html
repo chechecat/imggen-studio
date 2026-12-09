@@ -8341,12 +8341,25 @@ function updateProgress(job) {
   const phase = items.some(item => item.status === 'running') ? '正在生成并回传' :
     items.every(item => item.status === 'pending') ? '正在准备生成环境' : '正在处理生成结果';
   const count = job.total > 1 ? ` · 已完成 ${job.done || 0}/${job.total}` : '';
-  const startedAt = state.workbenchJobs.get(job.id)?.submittedAt;
-  const elapsed = Number.isFinite(startedAt) ? ` · 已用时 ${Math.floor((performance.now() - startedAt) / 1000)} 秒` : '';
+  const submittedAt = state.workbenchJobs.get(job.id)?.submittedAt;
+  // 优先用后端的生成起点：队列等待时间不该算进「已用时」，否则剩余时间会偏小
+  const elapsedSec = Number.isFinite(job.eta?.elapsed) ? job.eta.elapsed
+    : (Number.isFinite(submittedAt) ? (performance.now() - submittedAt) / 1000 : null);
+  const elapsed = Number.isFinite(elapsedSec) ? ` · 已用时 ${Math.floor(elapsedSec)} 秒` : '';
   el.hidden = false;
   el.classList.add('is-indeterminate');
   el.querySelector('.genbar-track i').style.width = '';
-  $('#gen-progress-text').textContent = phase + count + elapsed;
+  $('#gen-progress-text').textContent = phase + count + elapsed + etaSuffix(job, elapsedSec);
+}
+// 历史耗时最快 23 秒、最慢 113 秒，所以只给区间并明确写「预计」，不承诺具体秒数
+function etaSuffix(job, elapsedSec) {
+  const eta = job.eta;
+  if (!eta || !Number.isFinite(eta.high) || !Number.isFinite(elapsedSec)) return '';
+  const remainHigh = Math.max(0, Math.round(eta.high - elapsedSec));
+  const remainLow = Math.max(0, Math.round(eta.low - elapsedSec));
+  if (remainHigh <= 0) return ' · 预计即将完成';
+  if (remainLow <= 0) return ` · 预计还需 ${remainHigh} 秒内`;
+  return ` · 预计还需 ${remainLow}–${remainHigh} 秒`;
 }
 function preserveQueuePosition(job, previous) {
   if ((job.queue_revision ?? 0) < (previous?.queue_revision ?? 0)) {

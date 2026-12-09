@@ -2008,6 +2008,7 @@ def _run_job(job_id: str) -> None:
         _save_jobs()
         return
     t0 = time.time()
+    job["gen_started_at"] = datetime.now().isoformat(timespec="seconds")
     job["timings"] = {"phases": {}, "items": {}}
 
     def phase(name: str, started: float) -> None:
@@ -2213,6 +2214,7 @@ def _public(job: dict) -> dict:
         "meta": job.get("meta") or {},
         "created": job["created"],
         "timings": job.get("timings"),
+        "eta": _eta_estimate(job),
         "inputs_error": job.get("inputs_error"),
         "fetch_error": job.get("fetch_error"),
         "items": [
@@ -4349,6 +4351,82 @@ def _timing_stats(vals: list[float]) -> dict:
 
     return {"count": n, "avg": round(sum(vals) / n, 1), "median": round(pct(0.5), 1),
             "p90": round(pct(0.9), 1), "min": round(vals[0], 1), "max": round(vals[-1], 1)}
+
+
+# ---------- 生成耗时预估 ----------
+# 样本少的时候不给数：37 条历史记录里同一配置最快 23 秒、最慢 113 秒，
+# 4 倍差距，过早给「预计 30 秒」只会失信。所以设最小样本数，并只给区间。
+ETA_MIN_SAMPLES = 5
+ETA_WINDOW = 8              # 每个桶只取最近 N 次：历史里混着两个性能档位
+ETA_CACHE_TTL = 60          # 秒；jobs 每秒都在轮询，不必每次重读文件
+_ETA_CACHE: dict = {"stamp": None, "at": 0.0, "buckets": {}}
+
+
+def _eta_key(route: str | None, steps) -> str:
+    return f"{route or '?'}|{steps if steps is not None else '?'}"
+
+
+def _eta_buckets() -> dict[str, list[float]]:
+    """按 (路线, 步数) 汇总最近的端到端耗时。
+
+    两个坑：
+    1. 只用「真的出了图」的记录。timings.log 里有 10 条 done=0、items_done={}
+       的脏记录（total 却是 45.8 秒），和失败任务的「中断时刻」一样不能用。
+    2. 只取最近 ETA_WINDOW 次。total 含取图耗时，而 WebP 改动（commit f5d3656）
+       把取图从约 70 秒压到 1–3 秒，历史里因此并存 96 秒和 25 秒两个档位；
+       全量平均会给出一个谁都不符合的数字。
+    """
+    try:
+        st = TIMINGS_FILE.stat()
+    except OSError:
+        return {}
+    stamp = (st.st_mtime, st.st_size)
+    if _ETA_CACHE["stamp"] == stamp and time.time() - _ETA_CACHE["at"] < ETA_CACHE_TTL:
+        return {k: list(v) for k, v in _ETA_CACHE["buckets"].items()}
+    buckets: dict[str, list[float]] = {}
+    try:
+        lines = TIMINGS_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        total = rec.get("total")
+        if not isinstance(total, (int, float)) or total <= 0 or rec.get("failed"):
+            continue
+        per_item = rec.get("items_done")
+        if not isinstance(per_item, dict) or not any(
+                isinstance(v, (int, float)) and v > 0 for v in per_item.values()):
+            continue        # 没算出任何一张图，耗时无从参考
+        buckets.setdefault(_eta_key(rec.get("route"), rec.get("steps")), []).append(float(total))
+    _ETA_CACHE.update(stamp=stamp, at=time.time(), buckets=buckets)
+    return {k: list(v[-ETA_WINDOW:]) for k, v in buckets.items()}
+
+
+def _eta_estimate(job: dict) -> dict | None:
+    """预计总耗时区间；样本不足或任务不在跑时返回 None，前端就不显示。"""
+    if job.get("status") != "running":
+        return None
+    vals = sorted(_eta_buckets().get(_eta_key(job.get("route"),
+                                              (job.get("params") or {}).get("steps")), []))
+    if len(vals) < ETA_MIN_SAMPLES:
+        return None
+    n = len(vals)
+
+    def pct(p: float) -> float:
+        return vals[min(n - 1, int(round((n - 1) * p)))]
+
+    out = {"low": round(pct(0.25), 1), "high": round(pct(0.85), 1),
+           "median": round(pct(0.5), 1), "samples": n}
+    started = job.get("gen_started_at")
+    if started:
+        try:
+            out["elapsed"] = round((datetime.now() - datetime.fromisoformat(started)).total_seconds(), 1)
+        except ValueError:
+            pass
+    return out
 
 
 INTERPOLATION_PROGRESS = {}
