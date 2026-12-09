@@ -812,7 +812,9 @@ def _job_params(form) -> tuple[dict, str | None]:
 def _ssh(host: str, port: int, cmd: str, timeout: int = TIMEOUT) -> tuple[int, str, str]:
     p = subprocess.run(
         ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
-         "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", *_ssh_mux_opts(),
+         "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+         "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+         *_ssh_mux_opts(),
          f"root@{host}", cmd],
         capture_output=True, text=True, timeout=timeout,
     )
@@ -1529,6 +1531,149 @@ def _remote_to_webp(host: str, port: int, remote_png: str, py: str = REMOTE_PY,
     return None
 
 
+GEN_DONE_MARK = ".done"
+GEN_LOG = "gen.log"
+GEN_POLL = float(os.environ.get("GEN_POLL", "3"))
+
+
+def _ssh_mux_path() -> str | None:
+    """当前 ControlPath 模板；未启用复用或目录不可写时为 None。"""
+    try:
+        SSH_MUX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(SSH_MUX_DIR, 0o700)
+    except OSError:
+        return None
+    return f"{SSH_MUX_DIR}/%C"
+
+
+def _ssh_reset_master(host: str, port: int) -> None:
+    """丢掉这条目标的主连接。
+
+    隧道闪断后 ControlMaster 的 socket 会变成僵尸：连接还在、数据不通，
+    后续 ssh 连到它会一直卡住（实测卡满 45 秒超时，还留下过 25 分钟不退的进程）。
+    失败一次就把它关掉，下次调用会重新建，而不是继续等一个死连接。
+    """
+    path = _ssh_mux_path() if SSH_MUX else None
+    if not path:
+        return
+    try:
+        subprocess.run(
+            ["ssh", "-O", "exit", "-i", SSH_KEY, "-p", str(port),
+             "-o", "StrictHostKeyChecking=no", "-o", f"ControlPath={path}",
+             f"root@{host}"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _remote_gen_alive(host: str, port: int, tag: str) -> bool | None:
+    """远端是否还有带 tag 的生成进程。None 表示连问都问不到（链路不通）。"""
+    try:
+        _, out, _ = _ssh(
+            host, port,
+            f"pgrep -f {shlex.quote(tag)} >/dev/null 2>&1 && echo YES || echo NO",
+            timeout=25)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = (out or "")
+    if "YES" in text:
+        return True
+    if "NO" in text:
+        return False
+    return None
+
+
+def _detach_launch_line(marker_dir: str, command: str, tag: str = "") -> str:
+    """拼出「启动即返回」的远端命令行。
+
+    两个必须小心的地方，都踩过：
+    1. 命令要裹进子 shell。命令自己调 exit 时，exit 只会退出子 shell，
+       后面的 echo $? 仍然会执行；否则 .done 永远不落盘，轮询一直等到超时。
+    2. & 只能绑定 setsid 这一条命令。写成 `a && b && setsid ... &` 时，
+       & 作用于整条 && 链，ssh 会等整条链跑完才返回，分离就白做了
+       （实测：25 秒的命令 launch 花了 27.4 秒）。所以用 ; 分隔。
+    """
+    q = shlex.quote
+    done = f"{marker_dir}/{GEN_DONE_MARK}"
+    logfile = f"{marker_dir}/{GEN_LOG}"
+    # tag 让「这个任务是否已经在跑」可以用 pgrep 判断（cmdline 里带着它），
+    # 启动超时后据此决定是重试还是接着等，避免两次启动、两个 GPU 任务抢显存。
+    mark = f": {tag}; " if tag else ""
+    inner = f"{mark}( {command} ); echo $? > {q(done)}"
+    return (f"mkdir -p {q(marker_dir)} || exit 3; rm -f {q(done)}; "
+            f"setsid nohup bash -c {q(inner)} > {q(logfile)} 2>&1 < /dev/null & "
+            f"echo launched")
+
+
+def _run_detached(host: str, port: int, command: str, marker_dir: str,
+                  timeout: int, job: dict | None = None,
+                  poll: float | None = None) -> tuple[int, str]:
+    """把远端命令放进独立会话执行，然后轮询退出码，而不是阻塞等它。
+
+    原来是一次阻塞 ssh（timeout=1380）：跨境链路抖一下 subprocess 就返回非零，
+    任务判失败，可 GPU 其实已经把图算完了，结果白扔。
+
+    分离执行后每次轮询都是独立的短请求，抖动只损失一个轮询周期；
+    gunicorn 重启也不会杀掉远端进程，结果还能捞回来。
+
+    取消不用改：远端脚本自己检查 IMGGEN_CANCEL_FILE(.cancel)，与会话无关。
+    """
+    tag = f"imggen-gen-{Path(marker_dir).name}"
+    launch = _detach_launch_line(marker_dir, command, tag)
+    try:
+        rc, out, err = _ssh(host, port, launch, timeout=45)
+    except subprocess.TimeoutExpired:
+        # 主连接多半已经是僵尸（隧道刚断过）。先丢掉它，再确认任务是不是其实起来了，
+        # 起来了就直接进入轮询——绝不能再启一次，否则两个 GPU 任务抢显存。
+        _ssh_reset_master(host, port)
+        alive = _remote_gen_alive(host, port, tag)
+        if alive is None:
+            raise RuntimeError("启动生成任务超时：链路不稳定，请稍后重试") from None
+        if alive:
+            rc = 0
+        else:
+            try:
+                rc, out, err = _ssh(host, port, launch, timeout=45)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("启动生成任务超时：链路不稳定，请稍后重试") from None
+    if rc != 0:
+        raise RuntimeError("无法在生成后端启动任务：" + (err or out).strip()[:200])
+
+    q = shlex.quote
+    done = f"{marker_dir}/{GEN_DONE_MARK}"
+    logfile = f"{marker_dir}/{GEN_LOG}"
+    interval = GEN_POLL if poll is None else poll
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(interval)
+        if job is not None and job.get("cancel"):
+            return 130, ""
+        try:
+            probe_rc, status_out, _ = _ssh(
+                host, port, f"cat {q(done)} 2>/dev/null || echo RUNNING", timeout=25)
+        except (OSError, subprocess.TimeoutExpired):
+            _ssh_reset_master(host, port)   # 抖动：换一条新连接，下一轮接着问
+            continue
+        if probe_rc == 255:                 # 连接层错误也换连接，不算任务失败
+            _ssh_reset_master(host, port)
+            continue
+        tail = (status_out or "").strip().splitlines()
+        code = tail[-1].strip() if tail else ""
+        if code == "RUNNING":
+            continue
+        try:
+            status = int(code)
+        except ValueError:
+            continue
+        try:
+            _, log, _ = _ssh(host, port, f"tail -c 4000 {q(logfile)} 2>/dev/null", timeout=25)
+        except (OSError, subprocess.TimeoutExpired):
+            log = ""
+        return status, (log or "")
+    raise RuntimeError(f"生成超时（{timeout} 秒）：远端仍在执行，结果可能稍后出现在 out/")
+
+
 def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
              comfy_url: str = "http://127.0.0.1:8188",
              py: str = REMOTE_PY, fetch: bool = True,
@@ -1573,10 +1718,11 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
     command_params = job.get("params") or {}
     trial = job["route"] == "i2v" and command_params.get("video_model") in ("turbowan", "minimax")
     try:
-        rc, out, err = _ssh(host, port, build_command(job["route"], job_id, idx, item, seed,
-                                                      comfy_url, py, comfy_dir, vnccs_lib,
-                                                      params=command_params),
-                            timeout=1380 if trial else TIMEOUT)
+        rc, out = _run_detached(
+            host, port,
+            build_command(job["route"], job_id, idx, item, seed, comfy_url, py,
+                          comfy_dir, vnccs_lib, params=command_params),
+            root, timeout=1380 if trial else TIMEOUT, job=job)
     finally:
         if interruptible:
             with JOBS_LOCK:
@@ -1585,14 +1731,14 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
         job["cancel"] = True
         raise InterruptedError("生成任务已取消")
     if rc != 0:
-        raw = (out or "") + "\n" + (err or "")
         detail = "\n".join(
-            ln for ln in raw.splitlines()
+            ln for ln in (out or "").splitlines()
             if "Welcome to vast.ai" not in ln
             and not ln.lstrip().startswith(("Have fun!", "AI agents:"))
         ).strip()
         raise RuntimeError(detail[-800:] or
-                           f"SSH 执行失败（rc={rc}）：实例可能已停机或网络中断")
+                           f"生成失败（rc={rc}）：实例可能已停机"
+                           f"或生成引擎报错，详情见 /root/jobs/{job_id}/{GEN_LOG}")
 
     batch = int((job.get("params") or {}).get("batch") or 1)
     if platform != "autodl" or job.get("route") not in ("t2i", "compose_none"):
