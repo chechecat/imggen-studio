@@ -543,6 +543,16 @@ body.nsfw-on .nsfw-media:not(.revealed){filter:blur(18px);transform:scale(1.01)}
 .lb-side{position:fixed;top:12px;left:12px;width:320px;max-width:min(360px,40vw);max-height:calc(100vh - 24px);overflow:auto;z-index:104}
 @media(max-width:800px){.lb-wrap{flex-direction:column;max-height:92vh;overflow:auto;align-items:stretch}.lb-media{width:100%;order:1}.lb-side{position:fixed;top:12px;left:12px;width:calc(100vw - 24px);max-width:calc(100vw - 24px);max-height:70vh;order:0}#lb-img,#lb-video{max-height:60vh}}
 #lb-img{max-width:100%;max-height:98vh;border-radius:12px;box-shadow:0 12px 40px #0008;background:#111;margin:auto;user-select:none;-webkit-user-drag:none;transform-origin:center center;will-change:transform}
+/* 原图对比：左右并排，两边同步缩放/平移 */
+.lb-cmp{margin:0;min-width:0;height:100%;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;position:relative;overflow:hidden}
+.lb-cmp[hidden]{display:none!important}
+.lb-cmp img{flex:1 1 auto;min-height:0;max-width:100%;max-height:100%;object-fit:contain;border-radius:12px;box-shadow:0 12px 40px #0008;background:#111;user-select:none;-webkit-user-drag:none;transform-origin:center center;will-change:transform}
+.lb-cmp-cap{flex:none;font-size:12px;color:#a9a3bd;letter-spacing:.02em}
+#lb-media.comparing{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:stretch}
+/* 对比时结果图也要约束在容器内，max-height:100% 在 grid 里不可靠，改用 height + contain */
+#lb-media.comparing #lb-img{grid-column:2;max-height:100%;height:100%;width:100%;object-fit:contain;margin:0}
+#lb-media.comparing .lb-cmp{grid-column:1}
+@media(max-width:640px){#lb-media.comparing{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}}
 #lb-video{max-width:100%;max-height:98vh;border-radius:12px;box-shadow:0 12px 40px #0008;background:#111;margin:auto}
 #lb-cap{color:#fff;font-size:12px;margin-bottom:8px;text-shadow:0 1px 3px #000}
 #lb-info{text-align:left;color:#f2f3f5;display:flex;flex-direction:column;gap:8px}
@@ -2060,6 +2070,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
   <header class="lb-header">
     <div class="lb-header-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><span>作品详情</span><span class="lb-badge" id="lb-mode-badge" hidden></span></div>
     <div class="lb-header-actions">
+      <button type="button" id="lb-compare" hidden aria-pressed="false">对比原图</button>
       <button type="button" id="lb-watermark" hidden>隐藏水印</button>
       <button type="button" id="lb-download" title="下载"><svg class="studio-icon" aria-hidden="true"><use href="#studio-download"></use></svg></button>
       <button type="button" id="lb-close" title="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
@@ -2068,7 +2079,12 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
   <button type="button" id="lb-prev" class="lb-arrow" aria-label="上一张" hidden>‹</button>
   <button type="button" id="lb-next" class="lb-arrow" aria-label="下一张" hidden>›</button>
   <div class="lb-wrap">
-    <div class="lb-media"><img id="lb-img" alt="" title="滚轮缩放 · 放大后拖动平移" draggable="false"><video id="lb-video" controls playsinline hidden></video></div>
+    <div class="lb-media" id="lb-media"><img id="lb-img" alt="" title="滚轮缩放 · 放大后拖动平移" draggable="false"><video id="lb-video" controls playsinline hidden></video>
+      <figure class="lb-cmp" id="lb-cmp" hidden>
+        <img id="lb-cmp-img" alt="原图" draggable="false">
+        <figcaption class="lb-cmp-cap" id="lb-cmp-cap">原图</figcaption>
+      </figure>
+    </div>
     <aside class="lb-side" id="lb-side" hidden>
       <div class="lb-side-head"><h3>生成详情</h3><span id="lb-status" class="lb-status">生成成功</span></div>
       <nav class="lb-tabs" id="lb-tabs" role="tablist">
@@ -2678,6 +2694,55 @@ $('#lb-ref-dialog').addEventListener('click', event => {
   if (event.target.id === 'lb-ref-dialog') $('#lb-ref-dialog').close();
 });
 
+// ---- 大图对比原图 ----
+// 优先级：换衣用 source 原图；自由组合用头像/姿势；图生视频用首帧
+const LB_COMPARE_ROLES = [
+  ['source', '原图'], ['identity', '头像'], ['pose', '姿势'],
+  ['target', '目标图'], ['end_image', '尾帧'], ['outfit_ref', '服装参考'],
+];
+let lbCompare = null;
+let lbCompareOn = false;
+const LB_COMPARE_PREF = 'imggen.lbCompare';
+
+// 默认开启：用户要的就是「打开大图就同时看到原图」。手动关掉后记住选择。
+function lbComparePreferred() {
+  try { return localStorage.getItem(LB_COMPARE_PREF) !== '0'; } catch { return true; }
+}
+function saveLbComparePref(on) {
+  try { localStorage.setItem(LB_COMPARE_PREF, on ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+}
+
+function lbCompareTarget(job) {
+  const meta = job?.meta || {};
+  for (const [role, label] of LB_COMPARE_ROLES) {
+    if (meta[role]) return { role, label };
+  }
+  return null;
+}
+
+function setLightboxCompare(on) {
+  const media = $('#lb-media');
+  const box = $('#lb-cmp');
+  const cmpImg = $('#lb-cmp-img');
+  const btn = $('#lb-compare');
+  const want = Boolean(on) && Boolean(lbCompare) && Boolean(lbCtx?.job);
+  lbCompareOn = want;
+  media.classList.toggle('comparing', want);
+  box.hidden = !want;
+  btn.setAttribute('aria-pressed', String(want));
+  btn.textContent = want ? '收起对比' : '对比原图';
+  if (want) {
+    cmpImg.src = 'api/jobs/' + encodeURIComponent(lbCtx.job.id) +
+      '/input_file/' + lbCompare.role;
+    $('#lb-cmp-cap').textContent = lbCompare.label;
+  } else {
+    cmpImg.removeAttribute('src');
+    cmpImg.style.transform = '';
+    cmpImg.style.cursor = '';
+  }
+  applyLbTransform();
+}
+
 function updateLightboxResolution() {
   const meta = lbCtx?.job?.meta || {};
   const params = lbCtx?.job?.params || {};
@@ -2842,6 +2907,10 @@ function openLightbox(url, cap, ctx, expand, nav) {
     else { lbNavList = []; lbNavIndex = -1; }
   }
   lbCtx = ctx || null;
+  // 原图对比：只有图片、且该任务确实有输入图时才提供
+  lbCompare = isVid ? null : lbCompareTarget(lbCtx?.job);
+  $('#lb-compare').hidden = !lbCompare;
+  setLightboxCompare(Boolean(lbCompare) && lbComparePreferred());
   lbZoom = 1;
   lbPanX = 0;
   lbPanY = 0;
@@ -2890,6 +2959,13 @@ function closeLightbox() {
   lbNavIndex = -1;
   updateLbNav();
   lbCtx = null;
+  lbCompare = null;
+  lbCompareOn = false;
+  $('#lb-media').classList.remove('comparing');
+  $('#lb-cmp').hidden = true;
+  $('#lb-cmp-img').removeAttribute('src');
+  $('#lb-cmp-img').style.transform = '';
+  $('#lb-compare').hidden = true;
   if (queueTaskSuspended) {
     queueTaskSuspended = false;
     const entry = previewedEntry;
@@ -2898,15 +2974,26 @@ function closeLightbox() {
 }
 function applyLbTransform() {
   const img = $('#lb-img');
-  img.style.transform = `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom})`;
+  const transform = `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom})`;
+  img.style.transform = transform;
   img.style.cursor = lbZoom > 1 ? (lbDrag ? 'grabbing' : 'grab') : '';
+  // 对比时两张图共用同一 transform，缩放平移才具有可比性
+  if (lbCompareOn) {
+    const cmp = $('#lb-cmp-img');
+    if (cmp) {
+      cmp.style.transform = transform;
+      cmp.style.cursor = img.style.cursor;
+    }
+  }
   $('#lightbox').classList.toggle('zooming', lbZoom > 1);
 }
-$('#lb-img').addEventListener('wheel', e => {
-  if ($('#lb-img').hidden) return;
+$('#lb-media').addEventListener('wheel', e => {
+  if (!$('#lb-video').hidden) return;          // 视频交给自己处理
+  if ($('#lb-img').hidden && !lbCompareOn) return;
   e.preventDefault();
   const img = $('#lb-img');
-  const r = img.getBoundingClientRect();
+  const anchor = e.target && e.target.id === 'lb-cmp-img' ? $('#lb-cmp-img') : img;
+  const r = anchor.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   const old = lbZoom;
   lbZoom = Math.min(4, Math.max(0.25, lbZoom + (e.deltaY < 0 ? 0.1 : -0.1)));
@@ -2917,7 +3004,8 @@ $('#lb-img').addEventListener('wheel', e => {
   applyLbTransform();
 }, { passive: false });
 let lbDrag = null;
-$('#lb-img').addEventListener('mousedown', e => {
+$('#lb-media').addEventListener('mousedown', e => {
+  if (!$('#lb-video').hidden) return;
   if ($('#lb-img').hidden || lbZoom <= 1) return;
   e.preventDefault();
   lbDrag = { x: e.clientX, y: e.clientY, px: lbPanX, py: lbPanY };
@@ -2945,6 +3033,16 @@ $('#lb-info-close').addEventListener('click', () => {
 });
 $('#lb-prev').addEventListener('click', () => lbGo(-1));
 $('#lb-next').addEventListener('click', () => lbGo(1));
+$('#lb-compare').addEventListener('click', () => {
+  setLightboxCompare(!lbCompareOn);
+  saveLbComparePref(lbCompareOn);
+});
+// 原图可能已被清理（tmp/ 会定期回收）：不要留一张破图，直接收起对比并隐藏按钮
+$('#lb-cmp-img').addEventListener('error', () => {
+  if (!lbCompareOn) return;
+  setLightboxCompare(false);
+  $('#lb-compare').hidden = true;
+});
 function setLbTab(name) {
   $$('#lb-tabs button').forEach(button => {
     const active = button.dataset.lbTab === name;
