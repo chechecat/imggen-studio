@@ -256,6 +256,121 @@ app.extensions["user_store"] = USER_STORE
 app.register_blueprint(create_auth_blueprint(USER_STORE))
 app.register_blueprint(create_admin_blueprint(USER_STORE))
 
+_STORAGE_CACHE: dict[int, tuple[float, dict]] = {}
+_STORAGE_CACHE_LOCK = threading.Lock()
+_STORAGE_CACHE_TTL = 30.0
+
+
+def _invalidate_storage_cache(user_id: int | None = None) -> None:
+    with _STORAGE_CACHE_LOCK:
+        if user_id is None:
+            _STORAGE_CACHE.clear()
+        else:
+            _STORAGE_CACHE.pop(int(user_id), None)
+
+
+def _safe_file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size if path.is_file() else 0
+    except OSError:
+        return 0
+
+
+def _user_storage_breakdown(user_id: int, force: bool = False) -> dict:
+    uid = int(user_id)
+    now = time.monotonic()
+    if not force:
+        with _STORAGE_CACHE_LOCK:
+            cached = _STORAGE_CACHE.get(uid)
+            if cached and (now - cached[0]) < _STORAGE_CACHE_TTL:
+                return dict(cached[1])
+
+    outputs_bytes = 0
+    seen_out: set[str] = set()
+    with JOBS_LOCK:
+        user_jobs = [job for job in JOBS.values() if job.get("owner_id") == uid]
+    for job in user_jobs:
+        for it in job.get("items") or []:
+            rel = str(it.get("file") or "")
+            if rel and rel not in seen_out:
+                seen_out.add(rel)
+                outputs_bytes += _safe_file_size(OUT_DIR / rel)
+
+    materials_bytes = 0
+    try:
+        for stem, meta in (_portrait_meta() or {}).items():
+            if isinstance(meta, dict) and meta.get("owner_id") == uid:
+                for ext in (".webp", ".png", ".jpg", ".jpeg"):
+                    p = REF_PORTRAIT_DIR / f"{stem}{ext}"
+                    if p.is_file():
+                        materials_bytes += _safe_file_size(p)
+                        break
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for stem, meta in (_pose_meta() or {}).items():
+            if isinstance(meta, dict) and meta.get("owner_id") == uid:
+                for ext in (".png", ".webp", ".jpg", ".jpeg"):
+                    p = REF_POSE_DIR / f"{stem}{ext}"
+                    if p.is_file():
+                        materials_bytes += _safe_file_size(p)
+                        break
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for stem, meta in (_read_costume_metadata() or {}).items():
+            if isinstance(meta, dict) and meta.get("owner_id") == uid:
+                materials_bytes += _safe_file_size(REF_COSTUME_DIR / f"{stem}.webp")
+    except Exception:  # noqa: BLE001
+        pass
+
+    result = {
+        "outputs_bytes": outputs_bytes,
+        "materials_bytes": materials_bytes,
+        "used_bytes": outputs_bytes + materials_bytes,
+    }
+    with _STORAGE_CACHE_LOCK:
+        _STORAGE_CACHE[uid] = (now, result)
+    return dict(result)
+
+
+def _user_storage_bytes(user_id: int) -> int:
+    return _user_storage_breakdown(user_id)["used_bytes"]
+
+
+def _check_storage_quota(user: dict | None, extra_bytes: int = 0):
+    if not user:
+        return None
+    quota_mb = int(user.get("storage_quota_mb") or 0)
+    if quota_mb <= 0:
+        return None
+    quota_bytes = quota_mb * 1024 * 1024
+    used = _user_storage_bytes(user["id"])
+    if used + max(0, int(extra_bytes)) >= quota_bytes:
+        used_mb = used / (1024 * 1024)
+        return jsonify({
+            "error": f"存储空间已达上限（{used_mb:.0f} MB / {quota_mb} MB），请先在历史记录或素材库中清理旧文件"
+        }), 413
+    return None
+
+
+app.extensions["storage_usage_fn"] = _user_storage_bytes
+
+
+@app.get("/api/storage/me")
+def api_storage_me():
+    user = g.user
+    breakdown = _user_storage_breakdown(user["id"], force=request.args.get("fresh") == "1")
+    quota_mb = int(user.get("storage_quota_mb") or 0)
+    quota_bytes = quota_mb * 1024 * 1024 if quota_mb > 0 else 0
+    percent = round(min(100.0, breakdown["used_bytes"] * 100.0 / quota_bytes), 1) if quota_bytes > 0 else 0.0
+    return jsonify({
+        **breakdown,
+        "quota_mb": quota_mb,
+        "quota_bytes": quota_bytes,
+        "percent": percent,
+    })
+
 
 def _bootstrap_admin() -> None:
     email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
@@ -830,6 +945,9 @@ def _extract_outputs(job_id: str, local_tar: Path) -> None:
             f = tf.extractfile(m)
             if f is not None:
                 (out_dir / name).write_bytes(f.read())
+    with JOBS_LOCK:
+        owner = (JOBS.get(job_id) or {}).get("owner_id")
+    _invalidate_storage_cache(owner)
 
 
 def _fetch_outputs_via_bucket(job: dict, host: str, port: int,
@@ -1474,8 +1592,10 @@ def _run_job(job_id: str) -> None:
         phase("fetch", t)
 
     if job["stop_after"] and job["failed"] == 0 and job["done"] == job["total"]:
-        if platform != "vast":
-            # 该后端没有 API Token，不能远程关机
+        with JOBS_LOCK:
+            has_more_queued = bool(_queued_generations(_generation_key(job)))
+        if platform != "vast" or has_more_queued:
+            # 非 Vast 或队列里还有其他待跑任务，不能关机
             job["stopped"] = False
         else:
             try:
@@ -2566,6 +2686,9 @@ def _lib_image_ref(field: str, directory: Path) -> str | None:
 def api_studio_create():
     if g.user.get("status") != "active":
         return jsonify({"error": "账号未通过审核或已被封禁"}), 403
+    quota_err = _check_storage_quota(g.user)
+    if quota_err:
+        return quota_err
     mode = request.form.get("mode", "compose").strip()
     generic = mode == "compose" and request.form.get("reference_layout") == "generic"
     prompt = (request.form.get("prompt") or "").strip()[:2000]
@@ -2921,6 +3044,9 @@ def api_studio_create():
 
 @app.post("/api/library/save")
 def api_library_save():
+    quota_err = _check_storage_quota(g.user)
+    if quota_err:
+        return quota_err
     data = request.get_json(silent=True) or {}
     job_id = str(data.get("job_id") or "")
     file = str(data.get("file") or "")
@@ -2947,6 +3073,7 @@ def api_library_save():
             "发长": "未标注", "发型名称": "",
             "owner_id": g.user["id"], "visibility": "private",
         })
+        _invalidate_storage_cache(g.user["id"])
         return jsonify({"ok": True, "name": name})
     if kind == "pose":
         REF_POSE_DIR.mkdir(parents=True, exist_ok=True)
@@ -2988,9 +3115,11 @@ def api_library_delete():
     meta = _portrait_meta() if kind == "avatar" else _pose_meta()
     if not _ref_item_editable(meta.get(Path(name).stem, {})):
         return jsonify({"error": "无权删除该素材"}), 403
+    owner_id = (meta.get(Path(name).stem, {}) or {}).get("owner_id") or g.user["id"]
     target.unlink()
     if kind == "pose":
         (REF_POSE_THUMB_DIR / f"{Path(name).stem}.webp").unlink(missing_ok=True)
+    _invalidate_storage_cache(owner_id)
     return jsonify({"ok": True})
 
 
@@ -3172,6 +3301,9 @@ def api_ref_costume_img(name: str):
 
 @app.post("/api/library/upload")
 def api_library_upload():
+    quota_err = _check_storage_quota(g.user)
+    if quota_err:
+        return quota_err
     kind = request.form.get("type", "")
     up = request.files.get("file")
     if not up or not up.filename:
@@ -3245,6 +3377,9 @@ def api_library_upload():
 
 @app.post("/api/jobs")
 def api_create():
+    quota_err = _check_storage_quota(g.user)
+    if quota_err:
+        return quota_err
     instance_id = request.form.get("instance_id", "").strip()
     route = request.form.get("route", "t2i")
     prompt_text = request.form.get("prompt_text", "")
@@ -3416,6 +3551,8 @@ def api_move_generation(job_id: str):
         if job["status"] != "queued":
             return jsonify({"error": "只能移动等待中的任务"}), 409
         queued = _queued_generations(_generation_key(job))
+        if g.user.get("role") != "admin":
+            queued = [entry for entry in queued if entry.get("owner_id") == g.user.get("id")]
         index = queued.index(job) + (-1 if direction == "up" else 1)
         if index < 0 or index >= len(queued):
             return jsonify({"jobs": [_generation_position(job)]})
@@ -3596,6 +3733,7 @@ def api_history_delete():
             except OSError:
                 pass
         _save_jobs()
+    _invalidate_storage_cache(job.get("owner_id"))
     return jsonify({"ok": True})
 
 
@@ -3636,6 +3774,9 @@ def api_video_interpolate_progress(token):
 
 @app.post("/api/video/interpolate")
 def api_video_interpolate():
+    quota_err = _check_storage_quota(g.user)
+    if quota_err:
+        return quota_err
     data = request.get_json(silent=True) or {}
     name = str(data.get("file") or "")
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(webm|mp4)", name):
@@ -3733,6 +3874,9 @@ def concat_input_info(ffmpeg, path):
 
 @app.post("/api/video/concat")
 def api_video_concat():
+    quota_err = _check_storage_quota(g.user)
+    if quota_err:
+        return quota_err
     data = request.get_json(silent=True) or {}
     files = data.get("files")
     if not isinstance(files, list):

@@ -94,6 +94,47 @@ def test_job_cost():
     assert job_credit_cost("i2v", 1, 3) == 15
 
 
+def test_storage_quota_defaults_and_update(client, store):
+    user = store.create_user("q@example.com", "password123", "Q", status="active")
+    assert store.get_user(user["id"])["storage_quota_mb"] == 2048
+    admin = store.create_user("aq@example.com", "password123", "AQ",
+                              role="admin", status="active")
+    assert store.get_user(admin["id"])["storage_quota_mb"] == 0
+
+    login = client.post("/api/auth/login", json={
+        "email": "aq@example.com", "password": "password123",
+    }).get_json()
+    csrf = login["csrf"]
+    r = client.post(f"/api/admin/users/{user['id']}/storage-quota",
+                    json={"quota_mb": 512}, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    assert r.get_json()["storage_quota_mb"] == 512
+    assert store.get_user(user["id"])["storage_quota_mb"] == 512
+
+    bad = client.post(f"/api/admin/users/{user['id']}/storage-quota",
+                      json={"quota_mb": -1}, headers={"X-CSRF-Token": csrf})
+    assert bad.status_code == 400
+
+    # 普通用户不能改配额
+    client.post("/api/auth/logout")
+    client.post("/api/auth/login", json={"email": "q@example.com", "password": "password123"})
+    assert client.post(f"/api/admin/users/{user['id']}/storage-quota",
+                       json={"quota_mb": 0}).status_code == 403
+
+
+def test_storage_quota_listed_in_admin_users(client, store):
+    store.create_user("admin2@example.com", "password123", "A2",
+                      role="admin", status="active")
+    u = store.create_user("u2@example.com", "password123", "U2", status="active")
+    client.post("/api/auth/login", json={
+        "email": "admin2@example.com", "password": "password123",
+    })
+    data = client.get("/api/admin/users").get_json()
+    row = next(item for item in data["users"] if item["id"] == u["id"])
+    assert row["storage_quota_mb"] == 2048
+    assert row["storage_used_bytes"] == 0
+
+
 def test_change_password_validation_and_sessions(client, store):
     user = store.create_user("pw@example.com", "oldpass123", "PwUser", status="active")
     other_token, _ = store.create_session(user["id"])

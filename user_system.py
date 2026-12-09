@@ -40,6 +40,7 @@ def _clear_rate(key: str) -> None:
 
 CREDIT_COST_IMAGE = 1
 CREDIT_COST_VIDEO_SECOND = 5
+DEFAULT_STORAGE_QUOTA_MB = 2048  # 普通用户默认 2 GB；0 表示不限
 
 
 def utcnow() -> str:
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS users (
   status TEXT NOT NULL DEFAULT 'pending',
   adult_allowed INTEGER NOT NULL DEFAULT 0,
   credits INTEGER NOT NULL DEFAULT 0,
+  storage_quota_mb INTEGER NOT NULL DEFAULT 2048,
   created_at TEXT NOT NULL,
   approved_at TEXT,
   approved_by INTEGER
@@ -133,6 +135,11 @@ class UserStore:
             cols = {row[1] for row in con.execute("PRAGMA table_info(users)").fetchall()}
             if "adult_allowed" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
+            if "storage_quota_mb" not in cols:
+                con.execute(
+                    f"ALTER TABLE users ADD COLUMN storage_quota_mb INTEGER NOT NULL DEFAULT {DEFAULT_STORAGE_QUOTA_MB}"
+                )
+                con.execute("UPDATE users SET storage_quota_mb=0 WHERE role='admin'")
             scols = {row[1] for row in con.execute("PRAGMA table_info(sessions)").fetchall()}
             if "adult_unlocked" not in scols:
                 con.execute("ALTER TABLE sessions ADD COLUMN adult_unlocked INTEGER NOT NULL DEFAULT 0")
@@ -142,7 +149,7 @@ class UserStore:
         return dict(row) if row else None
 
     def create_user(self, email, password, display_name, role="user",
-                    status="pending", credits=0, adult_allowed=0) -> dict:
+                    status="pending", credits=0, adult_allowed=0, storage_quota_mb=None) -> dict:
         email = str(email).strip().lower()
         if "@" not in email:
             raise ValueError("邮箱不合法")
@@ -150,12 +157,16 @@ class UserStore:
             raise ValueError("密码至少 8 位")
         if role not in ("admin", "user") or status not in ("pending", "active", "blocked"):
             raise ValueError("非法角色或状态")
+        if storage_quota_mb is None:
+            quota_mb = 0 if role == "admin" else DEFAULT_STORAGE_QUOTA_MB
+        else:
+            quota_mb = max(0, int(storage_quota_mb))
         with self.lock, self.connect() as con:
             cur = con.execute(
-                "INSERT INTO users (email, password_hash, display_name, role, status, adult_allowed, credits, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (email, password_hash, display_name, role, status, adult_allowed, credits, storage_quota_mb, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (email, generate_password_hash(str(password)),
-                 str(display_name).strip() or email, role, status, int(bool(adult_allowed)), int(credits), utcnow()),
+                 str(display_name).strip() or email, role, status, int(bool(adult_allowed)), int(credits), quota_mb, utcnow()),
             )
             row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
             return dict(row)
@@ -180,7 +191,7 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,email,display_name,role,status,adult_allowed,credits,created_at "
+                "SELECT id,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
@@ -202,6 +213,14 @@ class UserStore:
                         (1 if allowed else 0, user_id))
             if not allowed:
                 con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=?", (user_id,))
+
+    def set_storage_quota(self, user_id: int, quota_mb: int) -> int:
+        quota_mb = int(quota_mb)
+        if quota_mb < 0 or quota_mb > 1048576:
+            raise ValueError("配额必须在 0（不限）到 1048576 MB 之间")
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE users SET storage_quota_mb=? WHERE id=?", (quota_mb, user_id))
+        return quota_mb
 
     def set_password(self, user_id: int, password: str) -> None:
         if len(str(password)) < 8:
@@ -373,7 +392,11 @@ def csrf_required(fn):
 
 
 def _public_user(user: dict) -> dict:
-    return {k: user[k] for k in ("id", "email", "display_name", "role", "status", "adult_allowed", "credits")}
+    return {
+        k: user[k]
+        for k in ("id", "email", "display_name", "role", "status", "adult_allowed", "credits", "storage_quota_mb")
+        if k in user
+    }
 
 
 def create_auth_blueprint(store: UserStore) -> Blueprint:
@@ -467,7 +490,17 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @bp.get("/users")
     @admin_required
     def users():
-        return jsonify({"users": store.list_users()})
+        items = store.list_users()
+        usage_fn = current_app.extensions.get("storage_usage_fn")
+        for u in items:
+            used = 0
+            if callable(usage_fn):
+                try:
+                    used = int(usage_fn(u["id"]))
+                except Exception:  # noqa: BLE001
+                    used = 0
+            u["storage_used_bytes"] = used
+        return jsonify({"users": items})
 
     @bp.post("/users/<int:user_id>/approve")
     @admin_required
@@ -514,6 +547,17 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         data = request.get_json(silent=True) or {}
         store.set_adult_allowed(user_id, bool(data.get("allowed")))
         return jsonify({"ok": True})
+
+    @bp.post("/users/<int:user_id>/storage-quota")
+    @admin_required
+    @csrf_required
+    def storage_quota(user_id):
+        data = request.get_json(silent=True) or {}
+        try:
+            quota_mb = store.set_storage_quota(user_id, int(data.get("quota_mb")))
+        except (TypeError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "storage_quota_mb": quota_mb})
 
     @bp.post("/users/<int:user_id>/reset-password")
     @admin_required

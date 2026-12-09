@@ -1983,6 +1983,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-video"></use></svg></span><span class="usage-name">视频生成</span><span class="usage-bar"><i id="usage-videos-bar"></i></span><b id="usage-videos">—</b><span class="hint">本月</span></div>
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></span><span class="usage-name">素材库</span><span class="usage-bar"><i id="usage-materials-bar"></i></span><b id="usage-materials">—</b><span class="hint">头像/姿势/服装</span></div>
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-book"></use></svg></span><span class="usage-name">提示词</span><span class="usage-bar"><i id="usage-prompts-bar"></i></span><b id="usage-prompts">—</b><span class="hint">条</span></div>
+            <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sliders"></use></svg></span><span class="usage-name">存储空间</span><span class="usage-bar"><i id="usage-storage-bar"></i></span><b id="usage-storage">—</b><span class="hint" id="usage-storage-limit"></span></div>
           </div>
           <div class="hint" style="margin-top:12px">统计来自生成记录和素材库，登录后可跨设备同步。</div>
         </section>
@@ -9505,8 +9506,9 @@ async function loadUsage() {
     }
     $('#usage-images').textContent = images;
     $('#usage-videos').textContent = videos;
-    const [portraits, poses, costumes, prompts] = await Promise.all([
+    const [portraits, poses, costumes, prompts, storage] = await Promise.all([
       api('api/ref_portraits'), api('api/ref_poses'), api('api/ref_costumes'), api('api/prompts'),
+      api('api/storage/me').catch(() => null),
     ]);
     const materials = (portraits.portraits || []).length + (poses.poses || []).length
       + (costumes.costumes || []).length + (costumes.outfits || []).length;
@@ -9518,6 +9520,13 @@ async function loadUsage() {
     for (const [key, value] of Object.entries(values)) {
       const bar = $('#usage-' + key + '-bar');
       if (bar) bar.style.width = Math.round(value / max * 100) + '%';
+    }
+    if (storage && $('#usage-storage')) {
+      const usedMb = (storage.used_bytes || 0) / (1024 * 1024);
+      $('#usage-storage').textContent = usedMb >= 1024 ? (usedMb / 1024).toFixed(2) + ' GB' : Math.round(usedMb) + ' MB';
+      $('#usage-storage-limit').textContent = storage.quota_mb > 0 ? `/ ${(storage.quota_mb / 1024).toFixed(storage.quota_mb % 1024 === 0 ? 0 : 1)} GB` : '不限';
+      const sbar = $('#usage-storage-bar');
+      if (sbar) sbar.style.width = (storage.quota_mb > 0 ? Math.min(100, storage.percent || 0) : 12) + '%';
     }
   } catch (e) { /* 保留占位 */ }
 }
@@ -9920,10 +9929,17 @@ $('#chpwd-form').addEventListener('submit', async event => {
   }
 });
 
+function formatStorageMb(bytes) {
+  const mb = (Number(bytes) || 0) / (1024 * 1024);
+  return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : Math.round(mb) + ' MB';
+}
 function adminRow(user) {
   const row = document.createElement('div');
   row.className = 'admin-row';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 18+ ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
+  const usedTxt = formatStorageMb(user.storage_used_bytes);
+  const quotaMb = Number(user.storage_quota_mb || 0);
+  const quotaTxt = quotaMb > 0 ? (quotaMb >= 1024 && quotaMb % 1024 === 0 ? (quotaMb / 1024) + ' GB' : quotaMb + ' MB') : '不限';
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 18+ ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {
@@ -9938,6 +9954,10 @@ function adminRow(user) {
   add('加积分', () => {
     const value = prompt('增加多少积分？', '10');
     if (value !== null) adminAction(user.id, 'credits', { delta: Number(value) || 0 });
+  });
+  add('配额', () => {
+    const value = prompt('设置存储上限（MB，2048 = 2GB，0 = 不限）', String(quotaMb));
+    if (value !== null && value.trim() !== '') adminAction(user.id, 'storage-quota', { quota_mb: Number(value) });
   });
   add('重置密码', () => {
     const value = prompt('输入新密码（至少 8 位）');

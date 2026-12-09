@@ -35,3 +35,33 @@ def test_root_serves_login_when_logged_out_and_studio_when_logged_in():
     logged_in = client.get("/")
     assert logged_in.status_code == 200
     assert b'id="view-workbench"' in logged_in.data
+
+
+def test_storage_endpoint_and_quota_block(monkeypatch):
+    store = app_module.USER_STORE
+    email = f"quota-{uuid.uuid4().hex[:8]}@example.com"
+    user = store.create_user(email, "password123", "QuotaUser", status="active",
+                             storage_quota_mb=1)
+    client = app_module.app.test_client()
+    assert client.post("/api/auth/login", json={"email": email,
+                                                "password": "password123"}).status_code == 200
+
+    me = client.get("/api/storage/me").get_json()
+    assert me["quota_mb"] == 1
+    assert me["quota_bytes"] == 1024 * 1024
+    assert me["used_bytes"] >= 0
+
+    # 模拟已用 5 MB，超过 1 MB 配额 -> 提交任务被 413 拦截
+    monkeypatch.setattr(app_module, "_user_storage_bytes", lambda uid: 5 * 1024 * 1024)
+    app_module._invalidate_storage_cache()
+    r = client.post("/api/studio/jobs", data={"mode": "compose"})
+    assert r.status_code == 413
+    assert "存储空间" in r.get_json()["error"]
+
+    # 管理员不受配额限制
+    admin_email = f"admin-{uuid.uuid4().hex[:8]}@example.com"
+    store.create_user(admin_email, "password123", "AdminQ", role="admin", status="active")
+    admin_client = app_module.app.test_client()
+    admin_client.post("/api/auth/login", json={"email": admin_email,
+                                               "password": "password123"})
+    assert admin_client.get("/api/storage/me").get_json()["quota_mb"] == 0
