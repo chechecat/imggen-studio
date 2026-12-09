@@ -519,7 +519,10 @@ def _load_jobs() -> None:
         folder = OUT_DIR / job["id"]
         pngs = {}
         if folder.is_dir():
-            pngs = {int(p.stem): p for p in folder.glob("*.png") if p.stem.isdigit()}
+            for pattern in ("*.png", "*.webp"):
+                for p in folder.glob(pattern):
+                    if p.stem.isdigit():
+                        pngs[int(p.stem)] = p
         if not pngs:
             if job.get("status") in ("queued", "running"):
                 job["status"] = "failed"
@@ -1323,6 +1326,35 @@ def build_command(route: str, job_id: str, idx: int, item: dict, seed: int,
     raise ValueError("未知路线")
 
 
+WEBP_QUALITY = 90
+
+
+def _remote_to_webp(host: str, port: int, remote_png: str, py: str = REMOTE_PY,
+                    quality: int = WEBP_QUALITY) -> str | None:
+    """在远端把 PNG 转成 WebP，返回远端 webp 路径；失败返回 None。
+
+    AutoDL 的国际上行被限速到约 17KB/s，1.1MB 的 PNG 要传 65 秒；
+    同画质的 WebP 只有约 70KB，回传约 4 秒。
+    """
+    if not remote_png.endswith(".png"):
+        return None
+    remote_webp = remote_png[:-4] + ".webp"
+    script = (
+        "from PIL import Image; "
+        f"im = Image.open({remote_png!r}).convert('RGB'); "
+        f"im.save({remote_webp!r}, 'WEBP', quality={int(quality)}, method=6)"
+    )
+    cmd = (f"{py} -c {shlex.quote(script)} && "
+           f"test -s {remote_webp} && echo IMGGEN_WEBP_OK")
+    try:
+        rc, out, _ = _ssh(host, port, cmd, timeout=120)
+    except Exception:  # noqa: BLE001
+        return None
+    if rc == 0 and "IMGGEN_WEBP_OK" in (out or ""):
+        return remote_webp
+    return None
+
+
 def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
              comfy_url: str = "http://127.0.0.1:8188",
              py: str = REMOTE_PY, fetch: bool = True,
@@ -1397,7 +1429,19 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
             remote = (f"{root}/out/{idx:02d}.png" if j == 0
                       else f"{root}/out/{idx:02d}_{j}.png")
             local = OUT_DIR / job_id / f"{j:02d}.png"
-            _scp_down(host, port, remote, str(local), timeout=120)
+            if platform == "autodl":
+                remote_webp = _remote_to_webp(host, port, remote, py)
+                if remote_webp:
+                    webp_local = OUT_DIR / job_id / f"{j:02d}.webp"
+                    try:
+                        _scp_down(host, port, remote_webp, str(webp_local), timeout=300)
+                        if webp_local.is_file() and webp_local.stat().st_size > 1000:
+                            locals_.append(webp_local)
+                            continue
+                        webp_local.unlink(missing_ok=True)
+                    except Exception:  # noqa: BLE001
+                        webp_local.unlink(missing_ok=True)
+            _scp_down(host, port, remote, str(local), timeout=300)
             locals_.append(local)
         return locals_
 
@@ -1412,7 +1456,19 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
     local = OUT_DIR / job_id / f"{idx:02d}{ext}"
     try:
         if platform == "autodl":
-            _scp_down(host, port, remote_out, str(local), timeout=120)
+            # AutoDL 上行只有约 17KB/s，先转 WebP 再回传（体积约降 94%）
+            if ext == ".png":
+                remote_webp = _remote_to_webp(host, port, remote_out, py)
+                if remote_webp:
+                    webp_local = OUT_DIR / job_id / f"{idx:02d}.webp"
+                    try:
+                        _scp_down(host, port, remote_webp, str(webp_local), timeout=300)
+                        if webp_local.is_file() and webp_local.stat().st_size > 1000:
+                            return webp_local
+                        webp_local.unlink(missing_ok=True)
+                    except Exception:  # noqa: BLE001
+                        webp_local.unlink(missing_ok=True)
+            _scp_down(host, port, remote_out, str(local), timeout=300)
         else:
             # 结果图通常 1MB+，直连必定超时，直接走桶
             _fetch_via_bucket(host, port, remote_out, str(local), job_id)
