@@ -275,6 +275,9 @@ label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
 .genbar[hidden]{display:none!important}
 .genbar-track{height:4px;border-radius:999px;background:#ffffff33;overflow:hidden}
 .genbar-track i{display:block;height:100%;width:0;background:#c9c1ff;transition:width .6s linear}
+.genbar.is-indeterminate .genbar-track i{width:100%;transition:none;animation:genbar-activity 1.4s ease-in-out infinite alternate}
+@keyframes genbar-activity{from{opacity:.35}to{opacity:.85}}
+@media(prefers-reduced-motion:reduce){.genbar.is-indeterminate .genbar-track i{animation:none}}
 #gen-progress-text{color:#eee;font-variant-numeric:tabular-nums}
 .result-stage{aspect-ratio:3/4;border-radius:14px;background:linear-gradient(160deg,#f7f5ff,#efedf9);border:1px solid var(--line);display:grid;place-items:center;overflow:hidden}
 .result-stage img{width:100%;height:100%;object-fit:contain;display:block}
@@ -578,6 +581,8 @@ body.nsfw-on .nsfw-media:not(.revealed){filter:blur(18px);transform:scale(1.01)}
 .lb-badge{margin-left:4px;padding:4px 10px;border-radius:999px;background:#3a2a55;color:#cbb8f2;font-size:11px;font-weight:500}
 .lb-header-actions{display:flex;gap:7px;pointer-events:auto}
 .lb-header-actions button{display:grid;place-items:center;width:38px;height:38px;border:1px solid #ffffff1a;border-radius:10px;background:rgba(15,14,20,.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#fff;cursor:pointer}
+.lb-header-actions #lb-watermark{width:auto;padding:0 10px;font-size:12px;white-space:nowrap}
+#lb-watermark[hidden]{display:none}
 .lb-header-actions .studio-icon{width:18px;height:18px;stroke-width:1.8}
 .lb-header-actions button:hover{background:#ffffff1c}
 .lb-header #lb-close{position:static;width:38px;height:38px;background:rgba(15,14,20,.72);border:1px solid #ffffff1a;border-radius:10px}
@@ -2055,6 +2060,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
   <header class="lb-header">
     <div class="lb-header-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><span>作品详情</span><span class="lb-badge" id="lb-mode-badge" hidden></span></div>
     <div class="lb-header-actions">
+      <button type="button" id="lb-watermark" hidden>隐藏水印</button>
       <button type="button" id="lb-download" title="下载"><svg class="studio-icon" aria-hidden="true"><use href="#studio-download"></use></svg></button>
       <button type="button" id="lb-close" title="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
     </div>
@@ -2517,9 +2523,13 @@ let lbPanX = 0, lbPanY = 0;
 let lbInfoOpen = true;
 let lbNavList = [];
 let lbNavIndex = -1;
+let lbWatermarkedSrc = '';
+function outputThumbUrl(file) {
+  return 'api/out_thumb?file=' + encodeURIComponent(file) + (isVideoFile(file) ? '' : '&wm=2');
+}
 function lbThumbUrl(url) {
   if (!url) return '';
-  if (url.startsWith('out/')) return 'api/out_thumb?file=' + encodeURIComponent(url.slice(4));
+  if (url.startsWith('out/')) return outputThumbUrl(url.slice(4));
   return url;
 }
 function updateLbNav() {
@@ -2815,6 +2825,14 @@ function updateLightboxInfo() {
 function openLightbox(url, cap, ctx, expand, nav) {
   const isVid = /\.(webm|mp4)(\?|$)/i.test(url);
   const img = $('#lb-img'), vid = $('#lb-video');
+  const media = new URL(url, document.baseURI);
+  const outputs = new URL('out/', document.baseURI);
+  media.searchParams.delete('preview');
+  lbWatermarkedSrc = !isVid && media.origin === outputs.origin && media.pathname.startsWith(outputs.pathname) &&
+    /\.(png|webp|jpe?g)$/i.test(media.pathname) ? media.href : '';
+  const watermarkButton = $('#lb-watermark');
+  watermarkButton.hidden = !lbWatermarkedSrc;
+  watermarkButton.textContent = '隐藏水印';
   if (nav && Array.isArray(nav.list)) {
     lbNavList = nav.list;
     lbNavIndex = nav.index;
@@ -2840,7 +2858,7 @@ function openLightbox(url, cap, ctx, expand, nav) {
     const p = vid.play(); if (p && p.catch) p.catch(() => {});
   } else {
     vid.hidden = true; vid.pause(); vid.removeAttribute('src'); vid.load();
-    img.hidden = false; img.src = url;
+    img.hidden = false; img.src = lbWatermarkedSrc || url;
   }
   $('#lb-cap').textContent = cap || '';
   const db = $('#lb-detail-body');
@@ -2856,6 +2874,7 @@ function openLightbox(url, cap, ctx, expand, nav) {
 }
 function closeLightbox() {
   $('#lightbox').hidden = true;
+  lbWatermarkedSrc = '';
   $('#lb-img').src = '';
   $('#lb-img').style.zoom = '';
   $('#lb-img').style.transform = '';
@@ -2956,9 +2975,18 @@ $('#lb-reuse').addEventListener('click', async () => {
     toast('复用失败：' + error.message);
   }
 });
+$('#lb-watermark').addEventListener('click', () => {
+  if (!lbWatermarkedSrc) return;
+  const image = $('#lb-img');
+  const hideWatermark = image.src === lbWatermarkedSrc;
+  const preview = new URL(lbWatermarkedSrc);
+  if (hideWatermark) preview.searchParams.set('preview', 'original');
+  image.src = preview.href;
+  $('#lb-watermark').textContent = hideWatermark ? '显示水印' : '隐藏水印';
+});
 $('#lb-download').addEventListener('click', () => {
   const image = $('#lb-img'), video = $('#lb-video');
-  const src = (!video.hidden && (video.currentSrc || video.src)) || image.currentSrc || image.src;
+  const src = (!video.hidden && (video.currentSrc || video.src)) || lbWatermarkedSrc || image.currentSrc || image.src;
   if (!src) return;
   const link = document.createElement('a');
   link.href = src;
@@ -3188,8 +3216,6 @@ const state = {
   jobQueue: [],
   workbenchJobs: new Map(),
   cancelingJob: null,
-  progressJobId: null,
-  progressStarted: 0,
   progressExpected: 55,
   resultsByMode: new Map(),
   resultStatusByMode: new Map(),
@@ -4684,10 +4710,10 @@ for (const { key, selector, presets } of composeOptions) {
   }
 }
 let lastUploadKind = null;
-function setUpload(kind, file, libraryRef = null) {
+function setUpload(kind, file, libraryRef = null, outputRef = null) {
   if (!file) return;
   const url = URL.createObjectURL(file);
-  replaceMaterialSelection(kind, { type: 'file', file, url, fullUrl: url, label: file.name, libraryRef });
+  replaceMaterialSelection(kind, { type: 'file', file, url, fullUrl: url, label: file.name, libraryRef, outputRef });
 }
 async function fetchMaterialFile(url, filename) {
   try {
@@ -7668,7 +7694,7 @@ function renderQueueTaskOutput(job, entry = {}) {
   const image = new Image();
   image.className = 'nsfw-media';
   image.alt = '生成结果';
-  image.src = video ? 'api/out_thumb?file=' + encodeURIComponent(target.file) : 'out/' + target.file;
+  image.src = video ? outputThumbUrl(target.file) : 'out/' + target.file;
   image.onclick = () => {
     const current = previewedEntry;
     queueTaskSuspended = Boolean(current);
@@ -8187,6 +8213,10 @@ async function generate() {
     if (state.mode !== mode) return;
   }
   const mode = state.mode;
+  if (mode !== 'i2v' && $('#adv-lora').selectedOptions[0]?.disabled) {
+    toast('当前 LoRA 未安装，请选择其他生成模式或 LoRA', 'warn');
+    return;
+  }
   const fd = new FormData();
   fd.append('mode', mode);
   appendGenerationSeed(fd, seed);
@@ -8232,7 +8262,8 @@ async function generate() {
     if (state.i2vEndImage && !state.i2vImage) { toast('使用尾帧前请先上传首帧图', 'warn'); return; }
     if (!$('#prompt').value.trim()) { toast('请输入视频提示词', 'warn'); return; }
     if (state.i2vImage) {
-      fd.append('source_image', state.i2vImage.file);
+      if (state.i2vImage.outputRef) fd.append('source_output', state.i2vImage.outputRef);
+      else fd.append('source_image', state.i2vImage.file);
       if (selTitle(state.i2vImage)) fd.append('source_label', selTitle(state.i2vImage));
     }
     if (state.i2vEndImage) {
@@ -8273,18 +8304,24 @@ async function generate() {
     if (selTitle(state.smartOutfitImage)) fd.append('outfit_label', selTitle(state.smartOutfitImage));
     if (selTitle(state.composeImage3)) fd.append('image3_label', selTitle(state.composeImage3));
   }
+  const submittedAt = performance.now();
   setGenerationSubmitFeedback('pending', '正在提交生成任务', mode);
   setWorkbenchStatus(mode, '提交中…');
   try {
     if (target) fd.append('target_image', await faceswapTargetFile(target));
     const res = await api('api/studio/jobs', { method: 'POST', body: fd });
     if (!res.job_id) throw new Error('未收到任务编号');
-    state.workbenchJobs.set(res.job_id, { mode, job: { ...res, id: res.job_id, status: 'queued' } });
-    state.jobQueue.push(res.job_id);
+    const existing = state.workbenchJobs.get(res.job_id);
+    if (existing) {
+      existing.submittedAt = submittedAt;
+    } else {
+      state.workbenchJobs.set(res.job_id, { mode, submittedAt, job: { ...res, id: res.job_id, status: 'queued' } });
+      state.jobQueue.push(res.job_id);
+    }
     setWorkbenchStatus(mode, '');
     setGenerationSubmitFeedback('sent', '✓ 已加入队列', mode);
     refreshWorkbenchActivity();
-    pollJob(res.job_id);
+    if (!existing) pollJob(res.job_id);
   } catch (e) {
     const message = '提交失败：' + e.message;
     setGenerationSubmitFeedback('error', message, mode);
@@ -8295,57 +8332,21 @@ async function generate() {
 }
 $('#generate').addEventListener('click', generate);
 
-function estimateJobSeconds(job) {
-  const p = job.params || {};
-  const steps = Number(p.steps) || 20;
-  const w = Number(p.width) || 1152;
-  const h = Number(p.height) || 1536;
-  if (job.route === 'i2v') {
-    if (p.video_model === 'minimax') {
-      if (steps === 3) return Math.round(115 + ((Number(p.length) || 73) - 73) * 15 / 51);
-      if (steps === 4) return Math.round(145 + ((Number(p.length) || 73) - 73) * 15 / 51);
-      return 210;
-    }
-    if (p.video_model === 'turbowan') return 180;
-    const length = Number(p.length) || 49;
-    const factor = (p.video_model || '14b') === '14b' ? 3.0 : 1.0;
-    const est = 50 * (length / 49) * (steps / 20) * ((w * h) / (832 * 480)) * factor;
-    return Math.min(1800, Math.max(30, est));
-  }
-  const factor = Math.max(0.15, (w * h) / (1152 * 1536));
-  return Math.min(180, Math.max(12, steps * 2.05 * factor + 12));
-}
 function resetProgress() {
-  state.progressJobId = null;
-  const el = $('#gen-progress');
-  if (el) el.hidden = true;
+  $('#gen-progress').hidden = true;
 }
 function updateProgress(job) {
   const el = $('#gen-progress');
-  if (!el) return;
-  const per = estimateJobSeconds(job);
-  const total = Math.max(1, job.total || 1);
-  const running = (job.items || []).find(it => it.status === 'running' && it.started_at);
-  let itemElapsed = 0;
-  if (running) {
-    const t = Date.parse(running.started_at);
-    if (!Number.isNaN(t)) itemElapsed = Math.max(0, (Date.now() - t) / 1000);
-  } else if (state.progressJobId === job.id && state.progressStarted) {
-    itemElapsed = Math.max(0, (Date.now() - state.progressStarted) / 1000);
-  }
-  if (state.progressJobId !== job.id) {
-    state.progressJobId = job.id;
-    state.progressStarted = Date.now() - itemElapsed * 1000;
-  }
-  const done = job.done || 0;
-  const frac = Math.min(0.95, itemElapsed / per);
-  const pct = Math.min(95, ((done + frac) / total) * 100);
-  const remaining = Math.max(0, Math.round((total - done) * per - itemElapsed));
+  const items = job.items || [];
+  const phase = items.some(item => item.status === 'running') ? '正在生成并回传' :
+    items.every(item => item.status === 'pending') ? '正在准备生成环境' : '正在处理生成结果';
+  const count = job.total > 1 ? ` · 已完成 ${job.done || 0}/${job.total}` : '';
+  const startedAt = state.workbenchJobs.get(job.id)?.submittedAt;
+  const elapsed = Number.isFinite(startedAt) ? ` · 已用时 ${Math.floor((performance.now() - startedAt) / 1000)} 秒` : '';
   el.hidden = false;
-  const fill = el.querySelector('.genbar-track i');
-  if (fill) fill.style.width = pct.toFixed(1) + '%';
-  const text = $('#gen-progress-text');
-  if (text) text.textContent = `生成中 ${Math.round(pct)}% · 预计剩余 ${remaining} 秒`;
+  el.classList.add('is-indeterminate');
+  el.querySelector('.genbar-track i').style.width = '';
+  $('#gen-progress-text').textContent = phase + count + elapsed;
 }
 function preserveQueuePosition(job, previous) {
   if ((job.queue_revision ?? 0) < (previous?.queue_revision ?? 0)) {
@@ -8376,10 +8377,8 @@ async function pollJob(id) {
     if (st === 'done') {
       const hasResult = renderResults(job, undefined, entry.mode);
       loadRecent(true);
-      const vals = Object.values((job.timings && job.timings.items) || {}).filter(v => typeof v === 'number');
-      const secs = vals.length ? vals.reduce((a, b) => a + b, 0) : null;
-      setWorkbenchStatus(entry.mode, hasResult ? `完成 · ${job.done}/${job.total}` +
-        (secs ? ` · 耗时 ${secs.toFixed(1)} 秒` : '') : '没有结果');
+      if (hasResult) showWorkbenchCompletion(job, entry);
+      else setWorkbenchStatus(entry.mode, '没有结果');
     } else if (st === 'canceled') {
       setWorkbenchStatus(entry.mode, '已取消');
     } else {
@@ -8389,6 +8388,27 @@ async function pollJob(id) {
   } catch (e) {
     if (state.workbenchJobs.has(id)) setTimeout(() => pollJob(id), 3000);
   }
+}
+
+function showWorkbenchCompletion(job, entry) {
+  const done = `完成 · ${job.done}/${job.total}`;
+  const seconds = job.timings?.total;
+  const serverTime = Number.isFinite(seconds) ? ` · 服务器处理 ${seconds.toFixed(1)} 秒` : '';
+  const image = state.mode === entry.mode && Number.isFinite(entry.submittedAt) ? $('#stage > img') : null;
+  if (!image) {
+    setWorkbenchStatus(entry.mode, done + serverTime);
+    return;
+  }
+  setWorkbenchStatus(entry.mode, '正在加载图片…');
+  const finish = (text, warning = false) => {
+    if (state.resultsByMode.get(entry.mode)?.job?.id !== job.id) return;
+    state.resultStatusByMode.set(entry.mode, { text, warning });
+    if (state.mode === entry.mode) refreshWorkbenchActivity();
+  };
+  image.decode().then(() => {
+    const seconds = (performance.now() - entry.submittedAt) / 1000;
+    finish(image.isConnected ? `${done} · 提交到显示 ${seconds.toFixed(1)} 秒` : done + serverTime);
+  }, () => finish(image.isConnected ? '生成完成，图片加载失败' + serverTime : done + serverTime, image.isConnected));
 }
 
 function isCompletedResultItem(item) {
@@ -8413,7 +8433,9 @@ function showWorkbenchResult() {
   state.lastJob = result?.job || null;
   const file = state.lastFile;
   const isVideo = isVideoFile(file);
-  $('#stage').innerHTML = !file ? $('#stage-idle').innerHTML : isVideo
+  const stage = $('#stage');
+  delete stage.dataset.placeholder;
+  stage.innerHTML = !file ? $('#stage-idle').innerHTML : isVideo
     ? '<div class="video-result-preview"><video class="nsfw-media" src="out/' + esc(file) + '" preload="metadata" playsinline></video><button type="button" class="video-result-play" aria-label="播放视频">▶</button><div class="video-result-caption"><span></span><button type="button" aria-label="放大视频">⛶</button></div></div>' 
     : '<img class="nsfw-media" src="out/' + esc(file) + '" alt="" title="点击查看">';
   $('#save-avatar').hidden = isVideo;
@@ -8455,9 +8477,14 @@ function refreshWorkbenchActivity() {
     (longRunning && state.longCancel && !state.longJobId);
   updateGeneratingUI();
   if (!state.lastFile) {
-    $('#stage').innerHTML = longRunning || ids.length
-      ? '<div class="ph"><div class="spinner"></div>' + (canceling ? '正在取消…' : (running || longRunning) ? '正在生成…' : '等待生成…') + '</div>'
-      : $('#stage-idle').innerHTML;
+    const stage = $('#stage');
+    const placeholder = canceling ? '正在取消…' : running || longRunning ? '正在生成…' : ids.length ? '等待生成…' : '';
+    if (stage.dataset.placeholder !== placeholder) {
+      stage.dataset.placeholder = placeholder;
+      stage.innerHTML = placeholder
+        ? '<div class="ph"><div class="spinner"></div>' + placeholder + '</div>'
+        : $('#stage-idle').innerHTML;
+    }
   }
   if (canceling) {
     resetProgress();
@@ -8467,6 +8494,7 @@ function refreshWorkbenchActivity() {
   if (longRunning && state.longVideoProgress) {
     const { percent, text } = state.longVideoProgress;
     $('#gen-progress').hidden = false;
+    $('#gen-progress').classList.remove('is-indeterminate');
     $('#gen-progress .genbar-track i').style.width = percent.toFixed(1) + '%';
     $('#gen-progress-text').textContent = text;
     renderWorkbenchStatus({ text });
@@ -8474,8 +8502,7 @@ function refreshWorkbenchActivity() {
   }
   if (running) {
     updateProgress(running);
-    renderWorkbenchStatus({ text: `生成中 · ${running.done}/${running.total}` +
-      (waiting.length ? ` · 等待 ${waiting.length} 个` : '') });
+    renderWorkbenchStatus({ text: waiting.length ? `等待 ${waiting.length} 个` : '' });
     return;
   }
   resetProgress();
@@ -8510,7 +8537,7 @@ function updateChainUI() {
   $('#chain-count').textContent = '拼接队列（' + files.length + '）';
   $('#merge-chain').disabled = files.length < 2 || $('#merge-chain').dataset.busy === 'true';
   $('#chain-list').innerHTML = files.map((file, index) =>
-    '<li><button type="button" class="chain-preview" data-chain-preview="' + index + '" aria-label="预览视频"><img class="nsfw-media" src="api/out_thumb?file=' + encodeURIComponent(file) + '" alt=""><span class="playbadge">▶</span></button><span class="chain-name">' + esc(file.split('/').pop()) + '</span><button type="button" class="mini" data-chain-remove="' + index + '" aria-label="从队列移除视频">移除</button></li>'
+    '<li><button type="button" class="chain-preview" data-chain-preview="' + index + '" aria-label="预览视频"><img class="nsfw-media" src="' + outputThumbUrl(file) + '" alt=""><span class="playbadge">▶</span></button><span class="chain-name">' + esc(file.split('/').pop()) + '</span><button type="button" class="mini" data-chain-remove="' + index + '" aria-label="从队列移除视频">移除</button></li>'
   ).join('');
   $('#add-chain').disabled = files.includes(state.lastFile);
 }
@@ -8764,7 +8791,7 @@ function renderRecentItem(file, firstFrame) {
   const video = isVideoFile(file);
   const seconds = Number(state.recentMap?.[file]?.job?.meta?.duration);
   const duration = video ? videoDurationLabel(seconds) : '';
-  const preview = '<div class="recent-preview"><img class="nsfw-media" loading="lazy" src="api/out_thumb?file=' + encodeURIComponent(file) + '" data-file="' + esc(file) + '" alt="">' +
+  const preview = '<div class="recent-preview"><img class="nsfw-media" loading="lazy" src="' + outputThumbUrl(file) + '" data-file="' + esc(file) + '" alt="">' +
     (video ? '<span class="playbadge">▶</span>' : '') +
     (duration ? '<span class="recent-duration">' + duration + '</span>' : '') + '</div>';
   const action = firstFrame ? '<button type="button" class="mini recent-action recent-first-frame">用作首帧</button>' :
@@ -8784,7 +8811,7 @@ async function useRecentImageAsFirstFrame(button) {
   try {
     const image = await fetchMaterialFile('out/' + file.split('/').map(encodeURIComponent).join('/'), file.split('/').at(-1));
     if (request !== recentFrameRequest || state.i2vImage !== current || state.mode !== 'i2v') return;
-    setUpload('i2vImage', image);
+    setUpload('i2vImage', image, null, file);
     lastUploadKind = 'i2vImage';
     renderPreviews();
     updateHint();
@@ -9051,7 +9078,7 @@ function historyTile(r, navList, navIndex) {
   const entry = { url: 'out/' + r.file, cap: r.id, ctx: { job: r.job, item: r.item } };
   const nav = navList ? { list: navList, index: navIndex } : null;
   const isVid = isVideoFile(r.file);
-  const thumb = `api/out_thumb?file=${encodeURIComponent(r.file)}`;
+  const thumb = outputThumbUrl(r.file);
   const tpl = historyTemplateOf(r);
   d.innerHTML = `<img class="nsfw-media" loading="lazy" src="${thumb}" alt="">` +
     (isVid ? '<span class="playbadge">▶</span>' : '') +
@@ -9167,7 +9194,7 @@ function renderFavorites() {
     const d = document.createElement('div');
     d.className = 'tile';
     const isVid = /\.(webm|mp4)$/i.test(f.file);
-    const thumb = `api/out_thumb?file=${encodeURIComponent(f.file)}`;
+    const thumb = outputThumbUrl(f.file);
     d.innerHTML = `<img class="nsfw-media" loading="lazy" src="${thumb}" alt="">` +
       (isVid ? '<span class="playbadge">▶</span>' : '') +
       `<button class="libdel" title="从收藏移除">×</button>` +
@@ -9241,7 +9268,9 @@ function refreshAdvPresets() {
     tip.textContent = lines.join('\n');
   }
   const status = $('#adv-preset-status');
-  status.textContent = loraLoading ? '正在加载生成模式…' :
+  const selectedUnavailable = $('#adv-lora').selectedOptions[0]?.disabled;
+  status.textContent = loraLoading ? '' :
+    selectedUnavailable ? '当前 LoRA 未安装，请选择其他生成模式或 LoRA' :
     unavailable.length ? unavailable.join('、') + '在当前平台不可用' : '';
   status.hidden = !status.textContent;
 }
@@ -9297,6 +9326,31 @@ function loadLoras() {
   return loraLoadRequest;
 }
 
+function updateLoraOptionAvailability(option, available) {
+  option.disabled = !available;
+  option.textContent = option.dataset.label + (available ? '' : ' · 未安装');
+}
+
+async function refreshLoraAvailability(query, loadId) {
+  try {
+    for (const delay of [1200, 2000, 3500, 6500]) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (loadId !== loraLoadId) return;
+      const result = await api('api/loras?' + query);
+      if (loadId !== loraLoadId) return;
+      if (result.refresh_pending) continue;
+      if (result.available_known) {
+        const availability = new Map(result.loras.map(lora => [lora.file, lora.available]));
+        for (const option of $('#adv-lora').options) {
+          if (availability.has(option.value)) updateLoraOptionAvailability(option, availability.get(option.value));
+        }
+        refreshAdvPresets();
+      }
+      return;
+    }
+  } catch (e) { /* 保留当前选项，等待下次刷新 */ }
+}
+
 async function loadLoraOptions() {
   const sel = $('#adv-lora');
   const loadId = ++loraLoadId;
@@ -9323,8 +9377,8 @@ async function loadLoraOptions() {
       o.dataset.model = l.model || '';
       const name = l.label.replace(/\s*(?:（[^（）]*）|\([^()]*\))\s*$/, '')
         .replace(/^(ChatR Turbo)\s*4\s*步$/, '$1');
-      o.textContent = (name || l.label) + (l.available ? '' : ' · 未安装');
-      o.disabled = !l.available;
+      o.dataset.label = name || l.label;
+      updateLoraOptionAvailability(o, l.available);
       sel.appendChild(o);
     });
     const saved = localStorage.getItem('studio.lora');
@@ -9341,6 +9395,7 @@ async function loadLoraOptions() {
     if (!pick) pick = [...sel.options].find(o => !o.disabled);
     if (pick) sel.value = pick.value;
     syncModelLora('model');
+    if (r.refresh_pending) refreshLoraAvailability(qs.toString(), loadId);
   } catch (e) {
     if (loadId === loraLoadId) sel.innerHTML = '<option value="">默认 LoRA</option>';
   } finally {

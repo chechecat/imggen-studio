@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -26,9 +27,12 @@ from datetime import datetime
 from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
+from werkzeug.security import safe_join
+
 from user_system import (SESSION_COOKIE, UserStore, can_access_job,
                          create_admin_blueprint, create_auth_blueprint,
                          job_credit_cost, material_visible)
+from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
     from PIL import Image, ImageOps
@@ -585,8 +589,8 @@ def instance_info(instance_id: str) -> dict:
     }
 
 
-def ssh_target(instance_id: str) -> tuple[str, int]:
-    out = _run([VAST, "ssh-url", str(instance_id)], timeout=60)
+def ssh_target(instance_id: str, timeout: int = 60) -> tuple[str, int]:
+    out = _run([VAST, "ssh-url", str(instance_id)], timeout=timeout)
     body = out.strip().removeprefix("ssh://")
     userhost, port = body.rsplit(":", 1)
     return userhost.split("@", 1)[-1], int(port)
@@ -668,37 +672,52 @@ def autodl_power_off() -> str:
 
 _LORA_CACHE: dict[str, tuple[float, set[str] | None]] = {}
 _LORA_CACHE_LOCK = threading.Lock()
+_LORA_PROBES: set[str] = set()
 
 
-def _available_loras(platform: str, instance_id: str = "") -> set[str] | None:
-    """实例 models/loras 下的 .safetensors 文件名；SSH 失败返回 None（未知）。"""
-    key = f"{platform}:{instance_id}"
-    now = time.time()
+def _probe_loras(key: str, instance_id: str, target: tuple[str, int] | None) -> None:
+    names = None
+    try:
+        host, port = target if target is not None else ssh_target(instance_id, timeout=5)
+        base = "/root/ComfyUI/models/loras" if target is not None else "/workspace/ComfyUI/models/loras"
+        rc, out, _ = _ssh(
+            host, port, f"ls -1 {base}/*.safetensors 2>/dev/null || true", timeout=8)
+        if rc == 0:
+            names = {Path(x).name for x in out.splitlines() if x.strip()}
+    except Exception:  # noqa: BLE001
+        pass
     with _LORA_CACHE_LOCK:
-        hit = _LORA_CACHE.get(key)
-        if hit and now - hit[0] < 120:
-            return hit[1]
+        previous = _LORA_CACHE.get(key)
+        if previous is None and len(_LORA_CACHE) >= 64:
+            _LORA_CACHE.pop(next(iter(_LORA_CACHE)))
+        _LORA_CACHE[key] = (time.monotonic() + (120 if names is not None else 15),
+                            names if names is not None else previous[1] if previous else None)
+        _LORA_PROBES.discard(key)
+
+
+def _available_loras(platform: str, instance_id: str = "") -> tuple[set[str] | None, bool]:
+    """Return cached availability immediately and refresh the inventory in the background."""
+    target = None
     if platform == "autodl":
         cfg = autodl_config()
-        host, port = cfg["host"], cfg["port"]
-        base = "/root/ComfyUI/models/loras"
+        target = (cfg["host"], cfg["port"])
+        if not target[0] or not target[1]:
+            return None, False
+        key = f"autodl:{target[0]}:{target[1]}"
+    elif platform == "vast" and re.fullmatch(r"[0-9]{1,20}", instance_id):
+        key = f"vast:{instance_id}"
     else:
-        try:
-            host, port = ssh_target(instance_id)
-        except Exception:  # noqa: BLE001
-            return None
-        base = "/workspace/ComfyUI/models/loras"
-    try:
-        rc, out, _ = _ssh(
-            host, port, f"ls -1 {base}/*.safetensors 2>/dev/null || true", timeout=30)
-        if rc != 0:
-            return None
-        names = {Path(x).name for x in out.splitlines() if x.strip()}
-    except Exception:  # noqa: BLE001
-        return None
+        return None, False
+
     with _LORA_CACHE_LOCK:
-        _LORA_CACHE[key] = (now, names)
-    return names
+        cached = _LORA_CACHE.get(key)
+        if cached and time.monotonic() < cached[0]:
+            return cached[1], False
+        names = cached[1] if cached else None
+        if key not in _LORA_PROBES and len(_LORA_PROBES) < 2:
+            _LORA_PROBES.add(key)
+            threading.Thread(target=_probe_loras, args=(key, instance_id, target), daemon=True).start()
+        return names, key in _LORA_PROBES
 
 
 def _job_params(form) -> tuple[dict, str | None]:
@@ -788,27 +807,34 @@ def _push_via_bucket(host: str, port: int, local: str, job_id: str) -> None:
 
 
 def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> None:
-    Path(dst).parent.mkdir(parents=True, exist_ok=True)
-    if re.search(r"[^A-Za-z0-9_./\-]", src):
-        # scp 的远端路径解析不了空格/中文等字符，改用 ssh cat
-        import shlex
-        with open(dst, "wb") as f:
-            p = subprocess.run(
-                ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
-                 "-o", "BatchMode=yes", f"root@{host}", f"cat {shlex.quote(src)}"],
-                stdout=f, stderr=subprocess.PIPE, timeout=timeout,
+    destination = Path(dst)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Publish the output only after its transfer succeeds, so recovery never treats a partial file as a result.
+    with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".part", delete=False) as pending:
+        temporary = Path(pending.name)
+    try:
+        if re.search(r"[^A-Za-z0-9_./\-]", src):
+            # scp 的远端路径解析不了空格/中文等字符，改用 ssh cat
+            with temporary.open("wb") as stream:
+                result = subprocess.run(
+                    ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
+                     "-o", "BatchMode=yes", f"root@{host}", f"cat {shlex.quote(src)}"],
+                    stdout=stream, stderr=subprocess.PIPE, timeout=timeout,
+                )
+            if result.returncode != 0:
+                err = (result.stderr or b"").decode(errors="ignore").strip()
+                raise RuntimeError(err[:400] or "SSH 下载失败")
+        else:
+            result = subprocess.run(
+                ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
+                 "-o", "BatchMode=yes", f"root@{host}:{src}", str(temporary)],
+                capture_output=True, text=True, timeout=timeout,
             )
-        if p.returncode != 0:
-            err = (p.stderr or b"").decode(errors="ignore").strip()
-            raise RuntimeError(err[:400] or "SSH 下载失败")
-        return
-    p = subprocess.run(
-        ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
-         "-o", "BatchMode=yes", f"root@{host}:{src}", dst],
-        capture_output=True, text=True, timeout=timeout,
-    )
-    if p.returncode != 0:
-        raise RuntimeError(p.stderr.strip()[:400] or "scp 下载失败")
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr.strip()[:400] or "scp 下载失败")
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _fetch_via_bucket(host: str, port: int, remote: str, local: str, job_id: str) -> None:
@@ -1081,52 +1107,61 @@ def _rsync_up(host: str, port: int, src: str, dst: str) -> None:
         raise RuntimeError(p.stderr.strip()[:400] or "rsync 同步失败")
 
 
-def ensure_ready(host: str, port: int, wait: int = 180) -> str:
-    """等 ComfyUI 起来（实例刚启动时通常要 40–60 秒），最长等 wait 秒。"""
-    loops = max(1, wait // 5)
-    cmd = (
-        f"for i in $(seq 1 {loops}); do "
-        "curl -sf http://127.0.0.1:8188/system_stats >/dev/null && echo 8188 && exit 0; "
-        "curl -sf http://127.0.0.1:18188/system_stats >/dev/null && echo 18188 && exit 0; "
-        "sleep 5; done; exit 1"
-    )
-    rc, out, _ = _ssh(host, port, cmd, timeout=wait + 60)
-    if rc == 0 and out.strip():
-        return f"http://127.0.0.1:{out.strip().splitlines()[-1]}"
-    raise RuntimeError(
-        f"ComfyUI 未就绪：已等待 {wait} 秒，8188/18188 都不可达。"
-        "实例刚启动时要等约 1 分钟；若一直这样，去实例上执行 supervisorctl restart comfyui"
-    )
-
-
-def ensure_autodl_ready(host: str, port: int) -> None:
-    """后端实例不会在开机后自动拉起 ComfyUI：探活失败就执行 start_comfy.sh。"""
-    rc, out, _ = _ssh(
-        host, port,
-        "curl -sf -m 3 http://127.0.0.1:8188/system_stats >/dev/null && echo up || echo down",
-        timeout=60,
-    )
-    if rc == 0 and "up" in out:
-        return
-    _ssh(host, port, f"bash {AUTODL_START} >/dev/null 2>&1 &", timeout=60)
-
-
-def ensure_scripts(host: str, port: int, three_images: bool = False) -> None:
+def prepare_generation_backend(host: str, port: int, *, autodl: bool, three_images: bool, wait: int = 180) -> str:
+    """Check ComfyUI and script compatibility in one SSH session."""
     scripts = f"{POSE_SKILL}/scripts"
-    rc, _, _ = _ssh(host, port, f"test -f {scripts}/qwen_pose_test.py", timeout=60)
-    if rc == 0:
-        rc, _, _ = _ssh(host, port, f"grep -q '^def stop_comfy_prompt(' {scripts}/qwen_pose_test.py", timeout=60)
-        if rc != 0:
-            for name in ("run_pose_transfer.py", "run_wan_i2v.py", "qwen_pose_test.py"):
-                _rsync_up(host, port, f"{scripts}/{name}", f"{scripts}/{name}")
-        elif three_images:
-            rc, _, _ = _ssh(host, port, f"grep -q -- --outfit-ref {scripts}/run_pose_transfer.py && grep -q images.image_3 {scripts}/qwen_pose_test.py", timeout=60)
-            if rc != 0:
-                for name in ("run_pose_transfer.py", "qwen_pose_test.py"):
-                    _rsync_up(host, port, f"{scripts}/{name}", f"{scripts}/{name}")
-        return
-    _ssh(host, port, f"mkdir -p {POSE_SKILL}", timeout=60)
-    _rsync_up(host, port, f"{POSE_SKILL}/", f"{POSE_SKILL}/")
+    commands = ['probe() { curl -sf -m 3 "http://127.0.0.1:$1/system_stats" >/dev/null; }', 'ready_port=']
+    if autodl:
+        commands.append(f"if probe 8188; then ready_port=8188; else bash {shlex.quote(AUTODL_START)} </dev/null >/dev/null 2>&1 & fi")
+    commands.extend([
+        f'deadline=$(( $(date +%s) + {max(0, wait)} ))',
+        'while [ -z "$ready_port" ]; do',
+        '    if probe 8188; then ready_port=8188; break; fi',
+        '    if probe 18188; then ready_port=18188; break; fi',
+        '    [ "$(date +%s)" -lt "$deadline" ] || exit 1',
+        '    sleep 5',
+        'done',
+        f'if [ ! -f {scripts}/qwen_pose_test.py ]; then',
+        f'    mkdir -p {POSE_SKILL} || exit 2',
+        '    script_state=missing',
+        f"elif ! grep -q '^def stop_comfy_prompt(' {scripts}/qwen_pose_test.py; then",
+        '    script_state=old',
+        'else',
+        '    script_state=current',
+        'fi',
+    ])
+    if three_images:
+        commands.extend([
+            f'if [ "$script_state" = current ] && {{ ! grep -q -- --outfit-ref {scripts}/run_pose_transfer.py ||',
+            f'    ! grep -q images.image_3 {scripts}/qwen_pose_test.py; }}; then',
+            '    script_state=three',
+            'fi',
+        ])
+    commands.append('printf "%s %s\\n" "$ready_port" "$script_state"')
+    command = "\n".join(commands)
+    rc, out, err = _ssh(host, port, command, timeout=wait + 60)
+    if rc == 255 and "timed out" in err.lower():
+        rc, out, err = _ssh(host, port, command, timeout=wait + 60)
+    if rc == 255:
+        raise RuntimeError("连接生成后端失败：" + err.strip()[:200])
+    if rc == 2:
+        raise RuntimeError("无法创建远端生成脚本目录")
+    if rc != 0 or not out.strip():
+        raise RuntimeError(f"ComfyUI 未就绪：等待 {wait} 秒后，8188/18188 仍不可达")
+    result = re.fullmatch(r"(8188|18188) (current|missing|old|three)", out.strip().splitlines()[-1])
+    if not result:
+        raise RuntimeError("生成后端未返回有效的环境检查结果")
+    comfy_port, script_state = result.groups()
+    if script_state == "missing":
+        _rsync_up(host, port, f"{POSE_SKILL}/", f"{POSE_SKILL}/")
+    else:
+        updates = {
+            "old": ("run_pose_transfer.py", "run_wan_i2v.py", "qwen_pose_test.py"),
+            "three": ("run_pose_transfer.py", "qwen_pose_test.py"),
+        }
+        for name in updates.get(script_state, ()):
+            _rsync_up(host, port, f"{scripts}/{name}", f"{scripts}/{name}")
+    return f"http://127.0.0.1:{comfy_port}"
 
 
 # ---------- 任务规划 ----------
@@ -1500,19 +1535,16 @@ def _run_job(job_id: str) -> None:
         if platform == "autodl":
             cfg = autodl_config()
             host, port = cfg["host"], cfg["port"]
-            ensure_autodl_ready(host, port)
-            comfy_url = ensure_ready(host, port)
-            ensure_scripts(host, port, any(item.get("image") and item.get("pose_ref") and item.get("outfit_ref") for item in job["items"]))
             py = AUTODL_PY
             comfy_dir = AUTODL_COMFY
             vnccs_lib = AUTODL_VNCCS_LIB
         else:
             host, port = ssh_target(job["instance"])
-            comfy_url = ensure_ready(host, port)
-            ensure_scripts(host, port, any(item.get("image") and item.get("pose_ref") and item.get("outfit_ref") for item in job["items"]))
             py = REMOTE_PY
             comfy_dir = REMOTE_COMFY
             vnccs_lib = REMOTE_VNCCS_LIB
+        three_images = any(item.get("image") and item.get("pose_ref") and item.get("outfit_ref") for item in job["items"])
+        comfy_url = prepare_generation_backend(host, port, autodl=platform == "autodl", three_images=three_images)
         phase("prepare", t)
     except Exception as exc:  # noqa: BLE001
         job["status"] = "canceled" if job.get("cancel") else "failed"
@@ -2529,13 +2561,13 @@ def api_prompt_example_recover():
 def api_loras():
     platform = request.args.get("platform", "vast")
     instance_id = request.args.get("instance_id", "")
-    names = _available_loras(platform, instance_id)
+    names, refreshing = _available_loras(platform, instance_id)
     out = [{"file": "none", "label": "无 LoRA（原版底模）", "strength": 1.0,
             "cfg": DEFAULT_CFG, "steps": DEFAULT_STEPS,
             "width": DEFAULT_W, "height": DEFAULT_H, "available": True}]
     out += [{**p, "available": True if names is None else p["file"] in names}
             for p in LORA_PRESETS]
-    return jsonify({"loras": out, "available_known": names is not None})
+    return jsonify({"loras": out, "available_known": names is not None, "refresh_pending": refreshing})
 
 
 @app.post("/api/power")
@@ -2738,6 +2770,25 @@ def _lib_image_ref(field: str, directory: Path) -> str | None:
     return str(p)
 
 
+def _stage_output_first_frame(file: str, folder: Path) -> str:
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+\.(png|webp|jpe?g)", file, flags=re.ASCII | re.IGNORECASE):
+        raise ValueError("首帧图片路径不合法")
+    job_id, _ = file.split("/", 1)
+    joined = safe_join(str(OUT_DIR), file)
+    with JOBS_LOCK:
+        job = _job_for_output(job_id, file)
+        if joined is None or not job or not can_access_job(g.user, job) or not any(
+            item.get("status") == "done" and item.get("file") == file for item in job.get("items", [])
+        ):
+            raise ValueError("首帧图片不存在")
+    dest = folder / f"source{Path(joined).suffix.lower()}"
+    try:
+        shutil.copyfile(joined, dest)
+    except FileNotFoundError as exc:
+        raise ValueError("首帧图片不存在") from exc
+    return str(dest)
+
+
 @app.post("/api/studio/jobs")
 def api_studio_create():
     if g.user.get("status") != "active":
@@ -2869,7 +2920,9 @@ def api_studio_create():
             identity = stage_ref(identity, "identity_ref", "image1")
             pose = stage_ref(pose, "pose_ref", "image2")
         target = _save_upload("target_image", folder, "target")
-        source = _save_upload("source_image", folder, "source")
+        source_output = request.form.get("source_output", "") if mode == "i2v" else ""
+        source = (_stage_output_first_frame(source_output, folder) if source_output else
+                  _save_upload("source_image", folder, "source"))
         end_image = _save_upload("end_image", folder, "end")
         outfit_ref = _save_upload("outfit_image", folder, "outfit") if mode == "smart_pose" else (
             _save_upload("image3", folder, "image3") if generic else None)
@@ -3699,40 +3752,42 @@ def api_out_thumb():
     src = OUT_DIR / file
     if not src.is_file():
         abort(404)
-    OUT_THUMB_DIR.mkdir(parents=True, exist_ok=True)
-    cache = OUT_THUMB_DIR / (hashlib.sha1(file.encode()).hexdigest() + ".webp")
+    still_image = src.suffix.lower() in STILL_IMAGE_FORMATS
+    cache_key = f"{WATERMARK_VERSION}:{file}" if still_image else file
+    cache = OUT_THUMB_DIR / (hashlib.sha1(cache_key.encode()).hexdigest() + ".webp")
     try:
-        fresh = cache.is_file() and cache.stat().st_mtime >= src.stat().st_mtime
-    except OSError:
-        fresh = False
-    if not fresh:
-        with _OUT_THUMB_LOCK:
-            fresh = cache.is_file() and cache.stat().st_mtime >= src.stat().st_mtime
-            if not fresh:
-                if Image is None:
-                    abort(500)
-                ext = src.suffix.lower()
-                try:
-                    if ext in (".png", ".webp", ".jpg", ".jpeg"):
-                        with Image.open(src) as im:
-                            im = im.convert("RGB")
-                            im.thumbnail((320, 320))
-                            tmp = cache.with_name(cache.stem + ".tmp.webp")
-                            im.save(tmp, "WEBP", quality=75)
-                            tmp.replace(cache)
+        if not cache.is_file() or cache.stat().st_mtime < src.stat().st_mtime:
+            with _OUT_THUMB_LOCK:
+                if not cache.is_file() or cache.stat().st_mtime < src.stat().st_mtime:
+                    if Image is None:
+                        abort(500)
+                    OUT_THUMB_DIR.mkdir(parents=True, exist_ok=True)
+                    if still_image:
+                        with Image.open(src) as original:
+                            im = ImageOps.exif_transpose(original)
+                        im.thumbnail((320, 320), Image.Resampling.LANCZOS)
+                        im = add_watermark(im, thumbnail=True)
                     else:
                         import imageio_ffmpeg
-                        gen = imageio_ffmpeg.read_frames(str(src), pix_fmt="rgb24")
-                        meta = next(gen)
-                        frame = next(gen)
+                        with contextlib.closing(imageio_ffmpeg.read_frames(str(src), pix_fmt="rgb24")) as gen:
+                            meta = next(gen)
+                            frame = next(gen)
                         im = Image.frombytes("RGB", meta["size"], frame)
                         im.thumbnail((320, 320))
-                        tmp = cache.with_name(cache.stem + ".tmp.webp")
-                        im.save(tmp, "WEBP", quality=75)
+                    with tempfile.NamedTemporaryFile(dir=OUT_THUMB_DIR, suffix=".webp", delete=False) as pending:
+                        tmp = Path(pending.name)
+                    try:
+                        im.save(tmp, "WEBP", quality=85 if still_image else 75)
                         tmp.replace(cache)
-                except Exception:  # noqa: BLE001
-                    abort(500)
-    return send_from_directory(OUT_THUMB_DIR, cache.name, mimetype="image/webp", max_age=86400)
+                    finally:
+                        tmp.unlink(missing_ok=True)
+    except FileNotFoundError:
+        abort(404)
+    except (OSError, RuntimeError, ValueError, StopIteration):
+        abort(500)
+    response = send_from_directory(OUT_THUMB_DIR, cache.name, mimetype="image/webp", max_age=86400)
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
 
 
 @app.get("/api/jobs")
@@ -4215,7 +4270,39 @@ def out_file(job_id: str, name: str):
         job = _job_for_output(job_id, f"{job_id}/{name}")
     if not job or not can_access_job(g.user, job):
         abort(404)
-    return send_from_directory(OUT_DIR / job_id, name)
+    image_format = STILL_IMAGE_FORMATS.get(Path(name).suffix.lower())
+    if image_format is None:
+        return send_from_directory(OUT_DIR / job_id, name)
+    joined = safe_join(str(OUT_DIR), job_id, name)
+    if joined is None or not Path(joined).is_file():
+        abort(404)
+    if request.args.get("preview") == "original":
+        response = send_from_directory(OUT_DIR / job_id, name, max_age=0)
+        response.headers["Cache-Control"] = "private, no-cache"
+        return response
+    try:
+        stat = Path(joined).stat()
+        cache_key = f"{WATERMARK_VERSION}:{job_id}/{name}:{stat.st_mtime_ns}:{stat.st_size}"
+        etag = hashlib.sha256(cache_key.encode()).hexdigest()
+        if request.if_none_match.star_tag or request.if_none_match.contains_weak(etag):
+            response = app.response_class(status=304)
+            response.set_etag(etag)
+        else:
+            if Image is None:
+                abort(500)
+            with Image.open(joined) as original:
+                display = add_watermark(ImageOps.exif_transpose(original))
+            content = io.BytesIO()
+            options = {"JPEG": {"quality": 94}, "WEBP": {"quality": 90}}.get(image_format, {})
+            display.save(content, image_format, **options)
+            content.seek(0)
+            response = send_file(content, download_name=Path(name).name, etag=etag)
+    except FileNotFoundError:
+        abort(404)
+    except (OSError, ValueError):
+        abort(500)
+    response.headers["Cache-Control"] = "private, no-cache"
+    return response
 
 
 @app.get("/")
