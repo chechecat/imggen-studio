@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import io
@@ -57,8 +58,11 @@ SSH_MUX = os.environ.get("SSH_MUX", "1") != "0"
 SSH_MUX_PERSIST = os.environ.get("SSH_MUX_PERSIST", "300")
 
 
-def _ssh_mux_opts() -> list[str]:
-    """返回 ControlMaster 相关参数；关闭复用或目录不可写时返回空列表。"""
+def _ssh_mux_opts(suffix: str = "") -> list[str]:
+    """返回 ControlMaster 相关参数；关闭复用或目录不可写时返回空列表。
+
+    suffix 用于让并行分片各自的连接不互相复用（复用会把并行流量挤进同一条 TCP）。
+    """
     if not SSH_MUX:
         return []
     try:
@@ -66,9 +70,10 @@ def _ssh_mux_opts() -> list[str]:
         os.chmod(SSH_MUX_DIR, 0o700)
     except OSError:
         return []
+    name = "%C" if not suffix else f"%C-{suffix}"
     return [
         "-o", "ControlMaster=auto",
-        "-o", f"ControlPath={SSH_MUX_DIR}/%C",
+        "-o", f"ControlPath={SSH_MUX_DIR}/{name}",
         "-o", f"ControlPersist={SSH_MUX_PERSIST}",
     ]
 
@@ -265,6 +270,15 @@ DIRECT_MAX = 64 * 1024          # ≤64KB 才尝试直连 scp
 IMG_COMPRESS_MIN = 256 * 1024   # 大于 256KB 的输入图先转 JPEG
 IMG_JPEG_QUALITY = 92
 SHARD_COUNT = 4                 # 结果包分片并行上传（绕单连接限速）
+SHARD_FETCH = int(os.environ.get("SHARD_FETCH", "1"))  # 结果回传并行分片数，1=关闭
+# 实测（RackNerd→AutoDL，走 Cloudflare 隧道，2026-12-10）：
+#   256KB 单流 225KB/s，分片(2/4/8) 均 104KB/s
+#   1MB   单流 879KB/s，分片 400KB/s
+#   4MB   单流 2618KB/s，分片 1400–1560KB/s
+# 即单流不再被限速，分片反而多付 ~2.4s 握手/启动开销。默认关闭，仅当链路
+# 重新出现「单流限制」时用 SHARD_FETCH=4 开回来。
+SHARD_FETCH_MAX = 8
+SHARD_FETCH_MIN = 128 * 1024    # 小于 128KB 不值得分片
 TIMINGS_FILE = APP_DIR / "data" / "timings.log"
 
 # SSH 后端（实例需保持开机；有 API Token 时支持远程关机）
@@ -847,7 +861,8 @@ def _push_via_bucket(host: str, port: int, local: str, job_id: str) -> None:
         raise RuntimeError(f"实例从桶取回失败: {(err or out).strip()[-300:]}")
 
 
-def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> None:
+def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45,
+              mux_suffix: str = "") -> None:
     destination = Path(dst)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Publish the output only after its transfer succeeds, so recovery never treats a partial file as a result.
@@ -859,7 +874,8 @@ def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> No
             with temporary.open("wb") as stream:
                 result = subprocess.run(
                     ["ssh", "-i", SSH_KEY, "-p", str(port), "-o", "StrictHostKeyChecking=no",
-                     "-o", "BatchMode=yes", *_ssh_mux_opts(), f"root@{host}", f"cat {shlex.quote(src)}"],
+                     "-o", "BatchMode=yes", *_ssh_mux_opts(mux_suffix), f"root@{host}",
+                     f"cat {shlex.quote(src)}"],
                     stdout=stream, stderr=subprocess.PIPE, timeout=timeout,
                 )
             if result.returncode != 0:
@@ -868,7 +884,7 @@ def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> No
         else:
             result = subprocess.run(
                 ["scp", "-O", "-i", SSH_KEY, "-P", str(port), "-o", "StrictHostKeyChecking=no",
-                 "-o", "BatchMode=yes", *_ssh_mux_opts(), f"root@{host}:{src}", str(temporary)],
+                 "-o", "BatchMode=yes", *_ssh_mux_opts(mux_suffix), f"root@{host}:{src}", str(temporary)],
                 capture_output=True, text=True, timeout=timeout,
             )
             if result.returncode != 0:
@@ -876,6 +892,86 @@ def _scp_down(host: str, port: int, src: str, dst: str, timeout: int = 45) -> No
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _remote_size(host: str, port: int, remote: str) -> int:
+    try:
+        rc, out, _ = _ssh(host, port, f"stat -c %s {shlex.quote(remote)} 2>/dev/null || echo 0", timeout=30)
+        return int((out or "").strip().splitlines()[-1]) if rc == 0 else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _fetch_sharded(host: str, port: int, remote: str, local: str,
+                   timeout: int = 300, shards: int = SHARD_FETCH) -> None:
+    """分片并行回传（默认关闭）。
+
+    早前测得单流只有 76KB/s、8 路并行可到 495KB/s；2026-12-10 复测时单流已达
+    2.6MB/s，分片全程更慢，所以 SHARD_FETCH 默认为 1 且此路径直接透传。
+    做法：远端 split -n N → 本地 N 路 scp（各自 ControlPath）→ 按序拼接 → 校验大小。
+    任一步失败都退回整文件单流，不丢结果。
+    """
+    destination = Path(local)
+    if shards < 2:  # 关闭状态：零额外开销，不探测远端大小
+        _scp_down(host, port, remote, str(destination), timeout=timeout)
+        return
+    size = _remote_size(host, port, remote)
+    if size < SHARD_FETCH_MIN:
+        _scp_down(host, port, remote, str(destination), timeout=timeout)
+        return
+
+    parts_prefix = f"{remote}.pz"
+    rc, out, err = _ssh(
+        host, port,
+        f"rm -f {shlex.quote(parts_prefix)}* && "
+        f"split -n {int(shards)} -d -a 2 {shlex.quote(remote)} {shlex.quote(parts_prefix)} && "
+        f"ls {shlex.quote(parts_prefix)}* | wc -l",
+        timeout=120,
+    )
+    made = 0
+    if rc == 0:
+        try:
+            made = int((out or "").strip().splitlines()[-1])
+        except Exception:  # noqa: BLE001
+            made = 0
+    if made < 2:
+        _scp_down(host, port, remote, str(destination), timeout=timeout)
+        return
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    tmpdir = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".shard-"))
+
+    def grab(idx: int) -> Path | None:
+        part = tmpdir / f"{idx:02d}"
+        try:
+            _scp_down(host, port, f"{parts_prefix}{idx:02d}", str(part),
+                      timeout=timeout, mux_suffix=f"sh{idx:02d}")
+            return part if part.is_file() else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(made, SHARD_FETCH_MAX)) as pool:
+            results = list(pool.map(grab, range(made)))
+        if any(r is None for r in results):
+            raise RuntimeError("分片回传不完整")
+        pending = destination.with_name(destination.name + ".join")
+        with pending.open("wb") as fh:
+            for part in results:
+                fh.write(part.read_bytes())
+        got = pending.stat().st_size
+        if size and got != size:
+            pending.unlink(missing_ok=True)
+            raise RuntimeError(f"拼接后大小不符 {got} != {size}")
+        pending.replace(destination)
+    except Exception:  # noqa: BLE001
+        _scp_down(host, port, remote, str(destination), timeout=timeout)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        try:
+            _ssh(host, port, f"rm -f {shlex.quote(parts_prefix)}*", timeout=60)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _fetch_via_bucket(host: str, port: int, remote: str, local: str, job_id: str) -> None:
@@ -1512,14 +1608,14 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
                 if remote_webp:
                     webp_local = OUT_DIR / job_id / f"{j:02d}.webp"
                     try:
-                        _scp_down(host, port, remote_webp, str(webp_local), timeout=300)
+                        _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
                         if webp_local.is_file() and webp_local.stat().st_size > 1000:
                             locals_.append(webp_local)
                             continue
                         webp_local.unlink(missing_ok=True)
                     except Exception:  # noqa: BLE001
                         webp_local.unlink(missing_ok=True)
-            _scp_down(host, port, remote, str(local), timeout=300)
+            _fetch_sharded(host, port, remote, str(local), timeout=300)
             locals_.append(local)
         return locals_
 
@@ -1540,13 +1636,13 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
                 if remote_webp:
                     webp_local = OUT_DIR / job_id / f"{idx:02d}.webp"
                     try:
-                        _scp_down(host, port, remote_webp, str(webp_local), timeout=300)
+                        _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
                         if webp_local.is_file() and webp_local.stat().st_size > 1000:
                             return webp_local
                         webp_local.unlink(missing_ok=True)
                     except Exception:  # noqa: BLE001
                         webp_local.unlink(missing_ok=True)
-            _scp_down(host, port, remote_out, str(local), timeout=300)
+            _fetch_sharded(host, port, remote_out, str(local), timeout=300)
         else:
             # 结果图通常 1MB+，直连必定超时，直接走桶
             _fetch_via_bucket(host, port, remote_out, str(local), job_id)
