@@ -13,8 +13,8 @@ from user_system import SESSION_COOKIE, UserStore
 def saved_output(tmp_path, monkeypatch):
     store = UserStore(tmp_path / "users.sqlite3")
     store.init_db()
-    owner = store.create_user("owner@example.invalid", "test-owner-pass", "Owner", status="active")
-    other = store.create_user("other@example.invalid", "test-other-pass", "Other", status="active")
+    owner = store.create_user("owner@example.invalid", "Harbor-Quill-82", "Owner", status="active")
+    other = store.create_user("other@example.invalid", "Jasper-Lint-64", "Other", status="active")
     output_dir = tmp_path / "out"
     thumb_dir = tmp_path / "thumbs"
     relative = "generated/00.png"

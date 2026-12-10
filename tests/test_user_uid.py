@@ -34,14 +34,14 @@ def _uid_ok(value: str) -> bool:
 
 
 def test_new_user_gets_random_six_char_uid(store):
-    user = store.create_user("a@example.invalid", "password123", "A", status="active")
+    user = store.create_user("a@example.invalid", "Field-Note-7q4v", "A", status="active")
     assert _uid_ok(user["uid"])
     assert isinstance(user["id"], int)          # 内部主键仍是整数
     assert user["uid"] != str(user["id"])
 
 
 def test_uids_are_unique_across_many_users(store):
-    uids = {store.create_user(f"u{i}@example.invalid", "password123", f"U{i}",
+    uids = {store.create_user(f"u{i}@example.invalid", "Field-Note-7q4v", f"U{i}",
                               status="active")["uid"] for i in range(50)}
     assert len(uids) == 50
     assert all(_uid_ok(u) for u in uids)
@@ -49,13 +49,13 @@ def test_uids_are_unique_across_many_users(store):
 
 def test_uid_alphabet_avoids_lookalikes(store):
     """0/O/o、1/l/I 不该出现：这串 ID 是要念给人、抄下来的。"""
-    uids = "".join(store.create_user(f"x{i}@example.invalid", "password123", "X",
+    uids = "".join(store.create_user(f"x{i}@example.invalid", "Field-Note-7q4v", "X",
                                      status="active")["uid"] for i in range(60))
     assert not (set(uids) & set("0Oo1lI"))
 
 
 def test_public_user_exposes_uid_not_sequence(store):
-    user = store.create_user("p@example.invalid", "password123", "P", status="active")
+    user = store.create_user("p@example.invalid", "Field-Note-7q4v", "P", status="active")
     public = us._public_user(user)
     assert public["id"] == user["uid"]
     assert public["uid"] == user["uid"]
@@ -63,7 +63,7 @@ def test_public_user_exposes_uid_not_sequence(store):
 
 
 def test_resolve_id_accepts_uid_and_legacy_number(store):
-    user = store.create_user("r@example.invalid", "password123", "R", status="active")
+    user = store.create_user("r@example.invalid", "Field-Note-7q4v", "R", status="active")
     assert store.resolve_id(user["uid"]) == user["id"]
     assert store.resolve_id(str(user["id"])) == user["id"]   # 旧链接/书签
     with pytest.raises(LookupError):
@@ -101,11 +101,11 @@ def test_init_db_backfills_uid_for_old_rows(tmp_path):
 
 def test_admin_routes_accept_uid(client, store):
     """管理员按 6 位码操作；旧数字 ID 依旧能用，不能把现有书签打死。"""
-    store.create_user("admin3@example.invalid", "password123", "A3",
+    store.create_user("admin3@example.invalid", "Field-Note-7q4v", "A3",
                       role="admin", status="active")
-    u = store.create_user("target@example.invalid", "password123", "T", status="pending")
+    u = store.create_user("target@example.invalid", "Field-Note-7q4v", "T", status="pending")
     client.post("/api/auth/login", json={"email": "admin3@example.invalid",
-                                        "password": "password123"})
+                                        "password": "Field-Note-7q4v"})
     csrf = client.get("/api/auth/me").get_json()["csrf"]
     headers = {"X-CSRF-Token": csrf}
 
@@ -116,8 +116,8 @@ def test_admin_routes_accept_uid(client, store):
 
 
 def test_login_response_hides_sequence(client, store):
-    store.create_user("vis@example.invalid", "password123", "V", status="active")
+    store.create_user("vis@example.invalid", "Field-Note-7q4v", "V", status="active")
     data = client.post("/api/auth/login", json={
-        "email": "vis@example.invalid", "password": "password123"}).get_json()
+        "email": "vis@example.invalid", "password": "Field-Note-7q4v"}).get_json()
     assert _uid_ok(data["user"]["id"])
     assert data["user"]["id"] == data["user"]["uid"]

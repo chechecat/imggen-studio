@@ -297,9 +297,9 @@
         </div>
 
         <div class="field">
-          <label for="auth-password">密码 <small id="pw-hint">至少 8 位</small></label>
+          <label for="auth-password">密码 <small id="pw-hint">至少 10 位</small></label>
           <div class="input-wrap">
-            <input id="auth-password" class="has-toggle" type="password" autocomplete="current-password" placeholder="请输入密码" required minlength="8">
+            <input id="auth-password" class="has-toggle" type="password" autocomplete="current-password" placeholder="请输入密码" required>
             <button type="button" class="pw-toggle" id="pw-toggle" aria-label="显示密码" aria-pressed="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/>
@@ -338,6 +338,35 @@
   <script>
     const $ = (s) => document.querySelector(s);
     let registerMode = false;
+
+    /* 密码强度预检：与后端 password_problem 同规则。
+       前端只负责尽早给提示，真正堵住的是后端 —— 前端可以被绕过。*/ 
+    const PWD_MIN = 10;
+    const WEAK_PASSWORDS = new Set([
+      '12345678', '123456789', '1234567890', '12341234', '123123123', '11111111',
+      '00000000', '88888888', '66666666', 'password', 'password1', 'password12',
+      'password123', 'password1234', 'passw0rd', 'p@ssw0rd', 'passw0rd1',
+      'qwerty', 'qwerty123', 'qwertyuiop', 'qwerty12345', 'asdfghjkl', 'zxcvbnm',
+      'abc123', 'abc123456', 'abcd1234', 'a123456', 'a1234567', 'a123456789',
+      'aa123456', 'aa123456789', '1qaz2wsx', '1qazxsw2', '1q2w3e4r', 'qazwsx123',
+      'iloveyou', 'iloveyou1', 'woaini', 'woaini1314', 'woaini520', '5201314',
+      '1314520', '5201314520', 'qq123456', 'qq123456789', 'admin123', 'admin1234',
+      'admin888', 'administrator', 'root1234', 'test1234', 'guest1234', 'letmein',
+      'letmein1', 'welcome', 'welcome1', 'welcome123', 'monkey123', 'dragon123',
+      'football', 'baseball', 'sunshine', 'princess', 'shadow123', 'master123',
+      'superman', 'batman123', 'trustno1', 'starwars', 'whatever', 'changeme',
+      'changeme123', 'default123', 'temp1234', 'temp123456', 'testtest', 'mypassword',
+    ]);
+    function passwordWeakness(pwd, email) {
+      if (pwd.length < PWD_MIN) return '密码至少 ' + PWD_MIN + ' 位';
+      const lower = pwd.toLowerCase();
+      if (WEAK_PASSWORDS.has(lower)) return '这个密码太常见，很容易被猜中，请换一个';
+      if (/^\d+$/.test(pwd)) return '密码不能全是数字';
+      if (new Set(pwd).size <= 2) return '密码重复字符太多，请换一个';
+      const local = String(email || '').toLowerCase().split('@')[0];
+      if (local.length >= 4 && lower.includes(local)) return '密码不能包含你的邮箱或昵称';
+      return '';
+    }
 
     /* ---- Cloudflare Turnstile（只在注册时出现；未配置密钥时整个不渲染）---- */
     let turnstileToken = '';
@@ -406,10 +435,13 @@
       $('#invite-field').hidden = !isReg;
       $('#turnstile-field').hidden = !(isReg && turnstileReady);
       $('#auth-password').autocomplete = isReg ? 'new-password' : 'current-password';
+      // minlength 也跟着切：登录时不能卡 10 位，否则 8~9 位密码的老账号就登不进了
+      $('#auth-password').minLength = isReg ? PWD_MIN : 1;
       $('#pw-hint').hidden = !isReg;
       $('#submit-btn').textContent = isReg ? '注册账号' : '登录工作台';
       if (!keepNotice) hideNotice();
     }
+    setMode(false);   // 显式初始化：保证 minlength / 提示文案与当前模式一致
 
     $('#tab-login').addEventListener('click', () => setMode(false));
     $('#tab-register').addEventListener('click', () => setMode(true));
@@ -435,10 +467,15 @@
         $('#auth-email').focus();
         return;
       }
-      if (password.length < 8) {
-        showNotice('error', '密码长度至少为 8 位');
-        $('#auth-password').focus();
-        return;
+      if (registerMode) {
+        // 强度只在注册时查。登录不能卡长度：老账号的密码可能是 8~9 位，
+        // 那是历史行为，那时候的要求就是 8 位。
+        const weak = passwordWeakness(password, email);
+        if (weak) {
+          showNotice('error', weak);
+          $('#auth-password').focus();
+          return;
+        }
       }
 
       const btn = $('#submit-btn');

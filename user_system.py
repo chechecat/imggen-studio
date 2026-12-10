@@ -68,6 +68,56 @@ def client_ip() -> str:
             return value
     return request.remote_addr or "unknown"
 
+# ---------- 密码强度 ----------
+# 规则有意偏向「足够长 + 不在常见密码表 + 与身份无关」，而不是强制大小写符号混用：
+# NIST SP 800-63B 明确指出强制复杂度收益低、副作用大（用户会把 a 换成 @、把 o 换成 0，
+# 依然可预测），长度和是否在泄露库里才是真正决定强度的东西。
+PASSWORD_MIN_LEN = 10
+PASSWORD_MAX_LEN = 128
+WEAK_PASSWORDS = frozenset({
+    "12345678", "123456789", "1234567890", "12341234", "123123123", "11111111",
+    "00000000", "88888888", "66666666", "password", "password1", "password12",
+    "password123", "password1234", "passw0rd", "p@ssw0rd", "passw0rd1",
+    "qwerty", "qwerty123", "qwertyuiop", "qwerty12345", "asdfghjkl", "zxcvbnm",
+    "abc123", "abc123456", "abcd1234", "a123456", "a1234567", "a123456789",
+    "aa123456", "aa123456789", "1qaz2wsx", "1qazxsw2", "1q2w3e4r", "qazwsx123",
+    "iloveyou", "iloveyou1", "woaini", "woaini1314", "woaini520", "5201314",
+    "1314520", "5201314520", "qq123456", "qq123456789", "admin123", "admin1234",
+    "admin888", "administrator", "admin12345", "admin123456", "root1234", "test1234", "guest1234", "letmein",
+    "letmein1", "welcome", "welcome1", "welcome123", "monkey123", "dragon123",
+    "football", "baseball", "sunshine", "princess", "shadow123", "master123",
+    "superman", "batman123", "trustno1", "starwars", "whatever", "changeme",
+    "changeme123", "default123", "temp1234", "temp123456", "testtest", "mypassword",
+})
+
+
+def password_problem(password, email: str = "", display_name: str = "") -> str:
+    """返回拒绝理由；空串表示通过。
+
+    只在设置/修改密码时校验 —— 不回头检查老密码，
+    否则现有用户会被立刻锁在门外。
+    """
+    pwd = str(password or "")
+    if len(pwd) < PASSWORD_MIN_LEN:
+        return f"密码至少 {PASSWORD_MIN_LEN} 位"
+    if len(pwd) > PASSWORD_MAX_LEN:
+        return f"密码最多 {PASSWORD_MAX_LEN} 位"
+    lower = pwd.lower()
+    if lower in WEAK_PASSWORDS:
+        return "这个密码太常见，很容易被猜中，请换一个"
+    if pwd.isdigit():
+        return "密码不能全是数字"
+    if len(set(pwd)) <= 2:
+        return "密码重复字符太多，请换一个"
+    # 与邮箱/昵称过于相似：只比本地部分（@ 前），且 ≥4 位，
+    # 避开 1~2 位短用户名导致的误伤。
+    for text in (str(email or ""), str(display_name or "")):
+        local = text.strip().lower().split("@", 1)[0]
+        if len(local) >= 4 and local in lower:
+            return "密码不能包含你的邮箱或昵称"
+    return ""
+
+
 # 用户对外 ID：6 位随机英文数字。
 # 刻意去掉 0/O/o、1/l/I：这串东西是给人念、给人抄的，形近字符只会制造事故。
 UID_LEN = 6
@@ -252,8 +302,9 @@ class UserStore:
         email = str(email).strip().lower()
         if "@" not in email:
             raise ValueError("邮箱不合法")
-        if len(str(password)) < 8:
-            raise ValueError("密码至少 8 位")
+        problem = password_problem(password, email, display_name)
+        if problem:
+            raise ValueError(problem)
         if role not in ("admin", "user") or status not in ("pending", "active", "blocked"):
             raise ValueError("非法角色或状态")
         if storage_quota_mb is None:
@@ -323,8 +374,10 @@ class UserStore:
         return quota_mb
 
     def set_password(self, user_id: int, password: str) -> None:
-        if len(str(password)) < 8:
-            raise ValueError("密码至少 8 位")
+        user = self.get_user(user_id) or {}
+        problem = password_problem(password, user.get("email", ""), user.get("display_name", ""))
+        if problem:
+            raise ValueError(problem)
         with self.lock, self.connect() as con:
             con.execute("UPDATE users SET password_hash=? WHERE id=?",
                         (generate_password_hash(str(password)), user_id))
@@ -639,8 +692,11 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         email = str(data.get("email") or "").strip().lower()
         password = str(data.get("password") or "")
         name = str(data.get("display_name") or "").strip()
-        if "@" not in email or len(password) < 8:
-            return jsonify({"error": "邮箱或密码不合法"}), 400
+        if "@" not in email:
+            return jsonify({"error": "邮箱格式不正确"}), 400
+        problem = password_problem(password, email, name)
+        if problem:
+            return jsonify({"error": problem}), 400
         if store.get_user_by_email(email):
             return jsonify({"error": "注册失败"}), 409
         invited = store.consume_invite(str(data.get("invite_code") or ""))
@@ -713,10 +769,12 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         new_password = str(data.get("new_password") or "")
         if not old_password or not check_password_hash(g.user["password_hash"], old_password):
             return jsonify({"error": "当前密码错误"}), 400
-        if len(new_password) < 8:
-            return jsonify({"error": "新密码至少 8 位"}), 400
         if new_password == old_password:
             return jsonify({"error": "新密码不能与当前密码相同"}), 400
+        problem = password_problem(new_password, g.user.get("email", ""),
+                                   g.user.get("display_name", ""))
+        if problem:
+            return jsonify({"error": problem}), 400
         _clear_rate(rate_key)
         store.set_password(g.user["id"], new_password)
         token = request.cookies.get(SESSION_COOKIE, "")
@@ -857,8 +915,10 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         internal_id = _internal_id(user_id)
         data = request.get_json(silent=True) or {}
         password = str(data.get("password") or "")
-        if len(password) < 8:
-            return jsonify({"error": "密码至少 8 位"}), 400
+        target = store.get_user(internal_id) or {}
+        problem = password_problem(password, target.get("email", ""), target.get("display_name", ""))
+        if problem:
+            return jsonify({"error": problem}), 400
         store.set_password(internal_id, password)
         store.delete_user_sessions(internal_id)
         return jsonify({"ok": True})

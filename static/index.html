@@ -1236,7 +1236,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       <h2 id="auth-title">登录</h2>
       <p class="hint" id="auth-subtitle">登录后使用工作台</p>
       <label>邮箱<input id="auth-email" type="email" autocomplete="username" required></label>
-      <label>密码<input id="auth-password" type="password" autocomplete="current-password" required minlength="8"></label>
+      <label>密码<input id="auth-password" type="password" autocomplete="current-password" required></label>
       <label id="auth-name-row" hidden>昵称<input id="auth-name" autocomplete="nickname"></label>
       <label id="auth-invite-row" hidden>邀请码（可选）<input id="auth-invite" autocomplete="off"></label>
       <p class="auth-error" id="auth-error" role="alert"></p>
@@ -1250,10 +1250,11 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <h2 id="chpwd-title">修改密码</h2>
         <button type="button" class="pd-close" id="chpwd-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint" id="chpwd-subtitle">修改当前账号的登录密码（至少 8 位）</p>
+      <p class="hint" id="chpwd-subtitle">修改当前账号的登录密码（至少 10 位）</p>
       <label>当前密码<input id="chpwd-old" type="password" autocomplete="current-password" required></label>
-      <label>新密码<input id="chpwd-new" type="password" autocomplete="new-password" required minlength="8"></label>
-      <label>确认新密码<input id="chpwd-confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label>新密码<input id="chpwd-new" type="password" autocomplete="new-password" required minlength="10"></label>
+      <label>确认新密码<input id="chpwd-confirm" type="password" autocomplete="new-password" required minlength="10"></label>
+      <p class="hint" style="margin:0 0 4px" id="chpwd-hint">至少 10 位，不要用常见密码或你的邮箱</p>
       <p class="auth-error" id="chpwd-error" role="alert"></p>
       <div class="chpwd-actions">
         <button type="button" class="mini" id="chpwd-cancel">取消</button>
@@ -10340,6 +10341,10 @@ $('#auth-switch').addEventListener('click', () => {
   $('#auth-name-row').hidden = $('#auth-invite-row').hidden = !authRegisterMode;
   $('#auth-switch').textContent = authRegisterMode ? '已有账号？登录' : '没有账号？注册';
   $('#auth-error').textContent = '';
+  if (authRegisterMode) {
+    const weak = passwordWeakness(body.password, body.email);
+    if (weak) { $('#auth-error').textContent = weak; return; }
+  }
 });
 
 $('#auth-form').addEventListener('submit', async event => {
@@ -10352,6 +10357,10 @@ $('#auth-form').addEventListener('submit', async event => {
     invite_code: $('#auth-invite').value.trim(),
   };
   $('#auth-error').textContent = '';
+  if (authRegisterMode) {
+    const weak = passwordWeakness(body.password, body.email);
+    if (weak) { $('#auth-error').textContent = weak; return; }
+  }
   try {
     const r = await fetch('api/auth/' + mode, {
       method: 'POST',
@@ -10410,6 +10419,33 @@ $('#chpwd-cancel').addEventListener('click', closeChangePasswordDialog);
 $('#change-password-dialog').addEventListener('click', event => {
   if (event.target === $('#change-password-dialog')) closeChangePasswordDialog();
 });
+/* 密码强度预检：与后端 password_problem 同规则。前端只负责给提示，后端才是门。 */
+const PWD_MIN = 10;
+const WEAK_PASSWORDS = new Set([
+  '12345678', '123456789', '1234567890', '12341234', '123123123', '11111111',
+  '00000000', '88888888', '66666666', 'password', 'password1', 'password12',
+  'password123', 'password1234', 'passw0rd', 'p@ssw0rd', 'passw0rd1',
+  'qwerty', 'qwerty123', 'qwertyuiop', 'qwerty12345', 'asdfghjkl', 'zxcvbnm',
+  'abc123', 'abc123456', 'abcd1234', 'a123456', 'a1234567', 'a123456789',
+  'aa123456', 'aa123456789', '1qaz2wsx', '1qazxsw2', '1q2w3e4r', 'qazwsx123',
+  'iloveyou', 'iloveyou1', 'woaini', 'woaini1314', 'woaini520', '5201314',
+  '1314520', '5201314520', 'qq123456', 'qq123456789', 'admin123', 'admin1234',
+  'admin888', 'administrator', 'root1234', 'test1234', 'guest1234', 'letmein',
+  'letmein1', 'welcome', 'welcome1', 'welcome123', 'monkey123', 'dragon123',
+  'football', 'baseball', 'sunshine', 'princess', 'shadow123', 'master123',
+  'superman', 'batman123', 'trustno1', 'starwars', 'whatever', 'changeme',
+  'changeme123', 'default123', 'temp1234', 'temp123456', 'testtest', 'mypassword',
+]);
+function passwordWeakness(pwd, email) {
+  if (pwd.length < PWD_MIN) return '密码至少 ' + PWD_MIN + ' 位';
+  const lower = pwd.toLowerCase();
+  if (WEAK_PASSWORDS.has(lower)) return '这个密码太常见，很容易被猜中，请换一个';
+  if (/^\d+$/.test(pwd)) return '密码不能全是数字';
+  if (new Set(pwd).size <= 2) return '密码重复字符太多，请换一个';
+  const local = String(email || '').toLowerCase().split('@')[0];
+  if (local.length >= 4 && lower.includes(local)) return '密码不能包含你的邮箱或昵称';
+  return '';
+}
 $('#chpwd-form').addEventListener('submit', async event => {
   event.preventDefault();
   const oldPassword = $('#chpwd-old').value;
@@ -10418,8 +10454,13 @@ $('#chpwd-form').addEventListener('submit', async event => {
   const errEl = $('#chpwd-error');
   const submitBtn = $('#chpwd-submit');
   errEl.textContent = '';
-  if (newPassword.length < 8) {
-    errEl.textContent = '新密码至少 8 位';
+  const weak = passwordWeakness(newPassword, currentUser?.email || currentUser?.display_name || '');
+  if (weak) {
+    errEl.textContent = weak;
+    return;
+  }
+  if (newPassword === oldPassword) {
+    errEl.textContent = '新密码不能与当前密码相同';
     return;
   }
   if (newPassword !== confirmPassword) {
@@ -10579,8 +10620,11 @@ function adminRow(user) {
     if (value !== null && value.trim() !== '') adminAction(user.id, 'storage-quota', { quota_mb: Number(value) });
   });
   add('重置密码', () => {
-    const value = prompt('输入新密码（至少 8 位）');
-    if (value) adminAction(user.id, 'reset-password', { password: value });
+    const value = prompt('输入新密码（至少 ' + PWD_MIN + ' 位，不能是常见密码或该用户的邮箱）');
+    if (!value) return;
+    const weak = passwordWeakness(value, user.email || '');
+    if (weak) { toast(weak, 'warn'); return; }
+    adminAction(user.id, 'reset-password', { password: value });
   });
   row.appendChild(actions);
   return row;

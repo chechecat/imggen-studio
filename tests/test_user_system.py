@@ -23,7 +23,7 @@ def client(store):
     return app.test_client()
 
 
-def register(client, email="a@example.com", password="password123", **extra):
+def register(client, email="a@example.com", password="Field-Note-7q4v", **extra):
     return client.post("/api/auth/register", json={
         "email": email, "password": password, "display_name": "Alice", **extra,
     })
@@ -33,7 +33,7 @@ def test_register_pending_and_login(client, store):
     r = register(client)
     assert r.status_code == 201
     assert r.get_json()["user"]["status"] == "pending"
-    r = client.post("/api/auth/login", json={"email": "a@example.com", "password": "password123"})
+    r = client.post("/api/auth/login", json={"email": "a@example.com", "password": "Field-Note-7q4v"})
     assert r.status_code == 200
     assert r.get_json()["csrf"]
     me = client.get("/api/auth/me").get_json()
@@ -48,7 +48,7 @@ def test_invite_registers_active(client, store):
 
 
 def test_credits_reserve_and_refund(store):
-    user = store.create_user("c@example.com", "password123", "C", status="active", credits=10)
+    user = store.create_user("c@example.com", "Field-Note-7q4v", "C", status="active", credits=10)
     assert store.reserve_credits(user["id"], 4, "job-1") is True
     assert store.get_user(user["id"])["credits"] == 6
     store.refund_credits(user["id"], 4, "job-1")
@@ -56,13 +56,13 @@ def test_credits_reserve_and_refund(store):
 
 
 def test_admin_approve_and_credit(client, store):
-    admin = store.create_user("admin@example.com", "password123", "Admin",
+    admin = store.create_user("admin@example.com", "Field-Note-7q4v", "Admin",
                               role="admin", status="active")
     login = client.post("/api/auth/login", json={
-        "email": "admin@example.com", "password": "password123",
+        "email": "admin@example.com", "password": "Field-Note-7q4v",
     }).get_json()
     csrf = login["csrf"]
-    u = store.create_user("u@example.com", "password123", "User")
+    u = store.create_user("u@example.com", "Field-Note-7q4v", "User")
     r = client.post(f"/api/admin/users/{u['id']}/approve", headers={"X-CSRF-Token": csrf})
     assert r.status_code == 200
     r = client.post(f"/api/admin/users/{u['id']}/credits", json={"delta": 20},
@@ -72,9 +72,9 @@ def test_admin_approve_and_credit(client, store):
 
 
 def test_admin_requires_csrf_and_role(client, store):
-    store.create_user("admin@example.com", "password123", "Admin", role="admin", status="active")
-    store.create_user("u@example.com", "password123", "User", status="active")
-    client.post("/api/auth/login", json={"email": "u@example.com", "password": "password123"})
+    store.create_user("admin@example.com", "Field-Note-7q4v", "Admin", role="admin", status="active")
+    store.create_user("u@example.com", "Field-Note-7q4v", "User", status="active")
+    client.post("/api/auth/login", json={"email": "u@example.com", "password": "Field-Note-7q4v"})
     assert client.get("/api/admin/users").status_code == 403
 
 
@@ -95,14 +95,14 @@ def test_job_cost():
 
 
 def test_storage_quota_defaults_and_update(client, store):
-    user = store.create_user("q@example.com", "password123", "Q", status="active")
+    user = store.create_user("q@example.com", "Field-Note-7q4v", "Q", status="active")
     assert store.get_user(user["id"])["storage_quota_mb"] == 2048
-    admin = store.create_user("aq@example.com", "password123", "AQ",
+    admin = store.create_user("aq@example.com", "Field-Note-7q4v", "AQ",
                               role="admin", status="active")
     assert store.get_user(admin["id"])["storage_quota_mb"] == 0
 
     login = client.post("/api/auth/login", json={
-        "email": "aq@example.com", "password": "password123",
+        "email": "aq@example.com", "password": "Field-Note-7q4v",
     }).get_json()
     csrf = login["csrf"]
     r = client.post(f"/api/admin/users/{user['id']}/storage-quota",
@@ -117,17 +117,17 @@ def test_storage_quota_defaults_and_update(client, store):
 
     # 普通用户不能改配额
     client.post("/api/auth/logout")
-    client.post("/api/auth/login", json={"email": "q@example.com", "password": "password123"})
+    client.post("/api/auth/login", json={"email": "q@example.com", "password": "Field-Note-7q4v"})
     assert client.post(f"/api/admin/users/{user['id']}/storage-quota",
                        json={"quota_mb": 0}).status_code == 403
 
 
 def test_storage_quota_listed_in_admin_users(client, store):
-    store.create_user("admin2@example.com", "password123", "A2",
+    store.create_user("admin2@example.com", "Field-Note-7q4v", "A2",
                       role="admin", status="active")
-    u = store.create_user("u2@example.com", "password123", "U2", status="active")
+    u = store.create_user("u2@example.com", "Field-Note-7q4v", "U2", status="active")
     client.post("/api/auth/login", json={
-        "email": "admin2@example.com", "password": "password123",
+        "email": "admin2@example.com", "password": "Field-Note-7q4v",
     })
     data = client.get("/api/admin/users").get_json()
     row = next(item for item in data["users"] if item["id"] == u["uid"])
@@ -136,39 +136,39 @@ def test_storage_quota_listed_in_admin_users(client, store):
 
 
 def test_change_password_validation_and_sessions(client, store):
-    user = store.create_user("pw@example.com", "oldpass123", "PwUser", status="active")
+    user = store.create_user("pw@example.com", "Old-Field-7q4v", "PwUser", status="active")
     other_token, _ = store.create_session(user["id"])
 
     # Unauthenticated request rejected
     assert client.post("/api/auth/change-password", json={
-        "old_password": "oldpass123", "new_password": "newpass123",
+        "old_password": "Old-Field-7q4v", "new_password": "New-Field-7q4v",
     }).status_code == 401
 
     login = client.post("/api/auth/login", json={
-        "email": "pw@example.com", "password": "oldpass123",
+        "email": "pw@example.com", "password": "Old-Field-7q4v",
     }).get_json()
     csrf = login["csrf"]
 
     # Missing CSRF rejected
     assert client.post("/api/auth/change-password", json={
-        "old_password": "oldpass123", "new_password": "newpass123",
+        "old_password": "Old-Field-7q4v", "new_password": "New-Field-7q4v",
     }).status_code == 403
 
     # Wrong current password rejected
     r = client.post("/api/auth/change-password", json={
-        "old_password": "wrongpass", "new_password": "newpass123",
+        "old_password": "wrongpass", "new_password": "New-Field-7q4v",
     }, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 400
 
     # Short new password rejected
     r = client.post("/api/auth/change-password", json={
-        "old_password": "oldpass123", "new_password": "short",
+        "old_password": "Old-Field-7q4v", "new_password": "short",
     }, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 400
 
     # Valid password change succeeds, keeps current session, revokes other sessions
     r = client.post("/api/auth/change-password", json={
-        "old_password": "oldpass123", "new_password": "newpass123",
+        "old_password": "Old-Field-7q4v", "new_password": "New-Field-7q4v",
     }, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 200
     assert client.get("/api/auth/me").status_code == 200
@@ -176,8 +176,8 @@ def test_change_password_validation_and_sessions(client, store):
 
     # Old password fails, new password succeeds
     assert client.post("/api/auth/login", json={
-        "email": "pw@example.com", "password": "oldpass123",
+        "email": "pw@example.com", "password": "Old-Field-7q4v",
     }).status_code == 401
     assert client.post("/api/auth/login", json={
-        "email": "pw@example.com", "password": "newpass123",
+        "email": "pw@example.com", "password": "New-Field-7q4v",
     }).status_code == 200
