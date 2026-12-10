@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import atexit
 import contextlib
 import hashlib
 import io
@@ -633,23 +634,66 @@ def _queue_ahead_for(job: dict) -> dict | None:
 JOBS_FILE = APP_DIR / "data" / "jobs.json"
 JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
 
+# 合并写入的节流参数，见 _save_jobs()
+JOBS_FLUSH_INTERVAL = 2.0
+_JOBS_WRITE_LOCK = threading.Lock()
+_JOBS_PENDING_LOCK = threading.Lock()
+_JOBS_PENDING: dict = {"dirty": False, "timer": None}
 
-def _save_jobs() -> None:
-    with JOBS_LOCK:
-        for _job in JOBS.values():
-            if (_job.get("status") == "failed" and not _job.get("cancel")
-                    and _job.get("credits_charged") and not _job.get("credits_refunded")):
-                amount = int(_job.get("credits_charged") or 0)
-                owner = _job.get("owner_id")
-                if amount > 0 and owner:
-                    USER_STORE.refund_credits(owner, amount, _job.get("id"))
-                _job["credits_refunded"] = True
+
+def _flush_jobs() -> None:
+    """真正把 JOBS 写到磁盘。全量序列化，所以调用得越少越好。"""
+    with _JOBS_WRITE_LOCK:
+        with JOBS_LOCK:
+            for _job in JOBS.values():
+                if (_job.get("status") == "failed" and not _job.get("cancel")
+                        and _job.get("credits_charged") and not _job.get("credits_refunded")):
+                    amount = int(_job.get("credits_charged") or 0)
+                    owner = _job.get("owner_id")
+                    if amount > 0 and owner:
+                        USER_STORE.refund_credits(owner, amount, _job.get("id"))
+                    _job["credits_refunded"] = True
+            payload = json.dumps(JOBS, ensure_ascii=False)
         try:
             tmp = JOBS_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(JOBS, ensure_ascii=False), encoding="utf-8")
+            tmp.write_text(payload, encoding="utf-8")
             tmp.replace(JOBS_FILE)
         except Exception:  # noqa: BLE001
             pass
+
+
+def _save_jobs(force: bool = False) -> None:
+    """标记需要落盘，合并写入。
+
+    为什么不直接写：jobs.json 已有 3.1MB，而任务状态变得极频繁
+    （queued -> running -> 每张图 done 都算一次），全量序列化 + 写盘
+    会随任务数线性变慢 —— 1094 个任务时每次都要序列化 3MB。
+
+    现在改为「标记 + 2 秒内合并一次」，20 个调用点不用改，写入次数降两个量级。
+    代价：进程被 kill -9 时最多丢 2 秒的任务状态。可以接受 ——
+    _load_jobs() 启动时会用磁盘上的结果图反向修正状态，
+    真正要紧的成品图不在 jobs.json 里。
+    """
+    if force:
+        _flush_jobs()
+        return
+    with _JOBS_PENDING_LOCK:
+        _JOBS_PENDING["dirty"] = True
+        if _JOBS_PENDING["timer"] is not None:
+            return                       # 已排程，等它把这次变更一起带上
+        timer = threading.Timer(JOBS_FLUSH_INTERVAL, _delayed_flush)
+        timer.daemon = True
+        _JOBS_PENDING["timer"] = timer
+        timer.start()
+
+
+def _delayed_flush() -> None:
+    with _JOBS_PENDING_LOCK:
+        _JOBS_PENDING["timer"] = None
+        dirty = _JOBS_PENDING["dirty"]
+        _JOBS_PENDING["dirty"] = False
+    if dirty:
+        _flush_jobs()
 
 
 def _default_owner_id() -> int | None:
@@ -5315,6 +5359,10 @@ def _security_headers(resp):
 
 
 _start_recovery()   # 模块末尾调用：此时所有依赖函数都已定义
+
+# 退出时把积压的 jobs 变更写下去。_save_jobs() 有 2 秒窗口，
+# 正常停止（systemctl stop / 重启部署）不应该丢掉那一段。
+atexit.register(lambda: _save_jobs(force=True))
 
 
 if __name__ == "__main__":

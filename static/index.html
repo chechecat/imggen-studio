@@ -1990,6 +1990,11 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <div class="admin-head"><h2>用户</h2><button type="button" class="mini" id="admin-users-refresh">刷新</button></div>
         <div id="admin-users" class="admin-list"></div>
       </section>
+      <section class="card" style="margin-top:16px">
+        <div class="admin-head"><h2>操作日志</h2><button type="button" class="mini" id="admin-audit-refresh">刷新</button></div>
+        <p class="hint" style="margin:0 0 8px">谁在什么时候、从哪个 IP 做了什么。只读，不可删改。</p>
+        <div id="admin-audit" class="admin-list"></div>
+      </section>
     </section>
 
     <section class="view" id="view-settings" hidden>
@@ -10612,9 +10617,54 @@ async function loadAdmin() {
     }));
     if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无邀请码</p>';
   } catch (e) { toast(e.message, 'warn'); }
+  loadAudit();
+}
+
+// 操作日志：只展示，不提供删改 —— 审计能被管理员改就失去意义了。
+const AUDIT_LABELS = {
+  'auth.register': '注册',
+  'auth.login': '登录',
+  'auth.login_fail': '登录失败',
+  'auth.change_password': '改密码',
+  'user.approve': '审核通过',
+  'user.block': '封禁',
+  'user.unblock': '解封',
+  'user.credits': '改积分',
+  'user.adult': '无审查权限',
+  'user.quota': '改存储额度',
+  'user.reset_password': '重置密码',
+  'user.force_logout': '强制下线',
+  'invite.create': '生成邀请码',
+  'invite.revoke': '作废邀请码',
+};
+async function loadAudit() {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  const box = $('#admin-audit');
+  if (!box) return;
+  try {
+    const data = await api('api/admin/audit?limit=120');
+    const logs = data.logs || [];
+    if (!logs.length) { box.innerHTML = '<p class="hint">还没有记录</p>'; return; }
+    box.replaceChildren(...logs.map(item => {
+      const row = document.createElement('div');
+      row.className = 'admin-row';
+      const when = String(item.at || '').replace('T', ' ').slice(0, 19);
+      const what = AUDIT_LABELS[item.action] || item.action;
+      const who = item.actor_email || '匿名';
+      const parts = [when, who, what];
+      if (item.target) parts.push(item.target);
+      if (item.detail) parts.push(item.detail);
+      if (item.ip) parts.push(item.ip);
+      row.innerHTML = `<div class="grow"><b>${esc(what)}</b><span>${esc(parts.join(' · '))}</span></div>`;
+      return row;
+    }));
+  } catch (e) {
+    box.innerHTML = '<p class="hint">加载失败：' + esc(e.message) + '</p>';
+  }
 }
 
 $('#admin-users-refresh').addEventListener('click', loadAdmin);
+$('#admin-audit-refresh').addEventListener('click', loadAudit);
 $('#admin-invite-create').addEventListener('click', async () => {
   try {
     await api('api/admin/invites', {

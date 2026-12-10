@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 import urllib.parse
@@ -156,6 +157,9 @@ ADULT_ACK_TEXT = (
     "我自愿查看这些内容，且所在地区法律不禁止我查看。"
 )
 
+# 审计日志保留条数。只增不减的表最终会拖慢每一次写入，必须有上限。
+AUDIT_KEEP = 20000
+
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -204,6 +208,17 @@ CREATE TABLE IF NOT EXISTS auth_throttle (
   locked_until REAL NOT NULL DEFAULT 0,
   last_at REAL NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  actor_id INTEGER,
+  actor_email TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
 CREATE TABLE IF NOT EXISTS credit_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -628,6 +643,47 @@ class UserStore:
                 "UPDATE users SET adult_ack_at=NULL, adult_ack_ip=NULL, adult_ack_version=0 "
                 "WHERE id=?", (int(user_id),))
 
+    # ---------- 操作审计 ----------
+    def audit(self, actor, action: str, target: str = "", detail: str = "",
+              ip: str = "") -> None:
+        """写一条审计记录。
+
+        用 try 包住：审计写入失败不能连带业务失败（比如磁盘满），
+        但也不能静默——会往 stderr 打一行，便于发现。
+        自动保留最近 AUDIT_KEEP 条。
+        """
+        actor = actor or {}
+        try:
+            with self.lock, self.connect() as con:
+                con.execute(
+                    "INSERT INTO audit_log (at, actor_id, actor_email, action, target, detail, ip) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (utcnow(), actor.get("id"), str(actor.get("email") or "")[:120],
+                     str(action)[:64], str(target)[:120], str(detail)[:400],
+                     str(ip or "")[:64]))
+                n = con.execute("SELECT count(*) FROM audit_log").fetchone()[0]
+                if n > AUDIT_KEEP:
+                    con.execute(
+                        "DELETE FROM audit_log WHERE id <= (SELECT id FROM audit_log "
+                        "ORDER BY id DESC LIMIT 1 OFFSET ?)", (AUDIT_KEEP,))
+        except Exception as exc:  # noqa: BLE001
+            try:
+                print("[audit] 写入失败: %r" % (exc,), file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def list_audit(self, limit: int = 200, action: str = "") -> list[dict]:
+        limit = max(1, min(int(limit), 1000))
+        with self.connect() as con:
+            if action:
+                rows = con.execute(
+                    "SELECT * FROM audit_log WHERE action=? ORDER BY id DESC LIMIT ?",
+                    (action, limit)).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
     def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
         code = secrets.token_urlsafe(9)
         with self.lock, self.connect() as con:
@@ -782,6 +838,8 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
                                      status="active" if invited else "pending")
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
+        store.audit(user, "auth.register", str(user.get("uid") or ""),
+                    "status=%s" % user.get("status"), ip)
         return jsonify({"user": _public_user(user)}), 201
 
     @bp.post("/login")
@@ -803,6 +861,9 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         user = store.authenticate(email, password)
         if not user:
             lock = store.throttle_fail(email_key) if email else 0
+            # 登录失败也进审计：暴力破解 / 撞库在这里现形
+            store.audit({"id": None, "email": email}, "auth.login_fail", email,
+                        "locked=%ds" % lock if lock else "", ip)
             if lock:
                 return jsonify({"error": f"失败次数过多，请 {max(1, lock // 60)} 分钟后再试"}), 429
             return jsonify({"error": "邮箱或密码错误"}), 401
@@ -810,6 +871,8 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             store.throttle_clear(email_key)
         _clear_rate("login:" + ip)
         token, csrf = store.create_session(user["id"], ip, request.user_agent.string)
+        store.audit(user, "auth.login", str(user.get("uid") or ""),
+                    (request.user_agent.string or "")[:120], ip)
         resp = jsonify({"user": _public_user(user), "csrf": csrf, "adult_unlocked": False})
         secure = request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
         resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
@@ -857,6 +920,7 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         store.set_password(g.user["id"], new_password)
         token = request.cookies.get(SESSION_COOKIE, "")
         store.delete_user_sessions(g.user["id"], keep_token=token)
+        store.audit(g.user, "auth.change_password", str(g.user.get("uid") or ""), "", ip)
         return jsonify({"ok": True})
 
     @bp.get("/sessions")
@@ -896,6 +960,17 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
 def create_admin_blueprint(store: UserStore) -> Blueprint:
     bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
+    def _audit(action: str, internal_id=None, detail: str = "") -> None:
+        """审计一条。目标写邮箱而不写内部数字 ID：日志要给人看。"""
+        target = ""
+        if internal_id is not None:
+            row = store.get_user(int(internal_id)) or {}
+            target = row.get("uid") or str(internal_id)
+            if row.get("email"):
+                target = "%s (%s)" % (target, row["email"])
+        store.audit(g.user, action, target, detail, client_ip())
+
+
     @bp.errorhandler(404)
     def _not_found(err):
         # 这是 API：404 也要给 JSON，否则前端 e.message 拿到整页 HTML
@@ -931,21 +1006,27 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @admin_required
     @csrf_required
     def approve(user_id):
-        store.set_status(_internal_id(user_id), "active")
+        internal_id = _internal_id(user_id)
+        store.set_status(internal_id, "active")
+        _audit("user.approve", internal_id)
         return jsonify({"ok": True})
 
     @bp.post("/users/<user_id>/block")
     @admin_required
     @csrf_required
     def block(user_id):
-        store.set_status(_internal_id(user_id), "blocked")
+        internal_id = _internal_id(user_id)
+        store.set_status(internal_id, "blocked")
+        _audit("user.block", internal_id)
         return jsonify({"ok": True})
 
     @bp.post("/users/<user_id>/unblock")
     @admin_required
     @csrf_required
     def unblock(user_id):
-        store.set_status(_internal_id(user_id), "active")
+        internal_id = _internal_id(user_id)
+        store.set_status(internal_id, "active")
+        _audit("user.unblock", internal_id)
         return jsonify({"ok": True})
 
     @bp.post("/users/<user_id>/credits")
@@ -964,14 +1045,18 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             balance = store.add_credits(internal_id, delta, "admin")
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
+        _audit("user.credits", internal_id, "%+d -> %d" % (delta, balance))
         return jsonify({"ok": True, "credits": balance})
 
     @bp.post("/users/<user_id>/adult")
     @admin_required
     @csrf_required
     def adult(user_id):
+        internal_id = _internal_id(user_id)
         data = request.get_json(silent=True) or {}
-        store.set_adult_allowed(_internal_id(user_id), bool(data.get("allowed")))
+        allowed = bool(data.get("allowed"))
+        store.set_adult_allowed(internal_id, allowed)
+        _audit("user.adult", internal_id, "allowed=%s" % allowed)
         return jsonify({"ok": True})
 
     @bp.post("/users/<user_id>/storage-quota")
@@ -984,6 +1069,7 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             quota_mb = store.set_storage_quota(internal_id, int(data.get("quota_mb")))
         except (TypeError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
+        _audit("user.quota", internal_id, "quota_mb=%d" % quota_mb)
         return jsonify({"ok": True, "storage_quota_mb": quota_mb})
 
     @bp.post("/users/<user_id>/reset-password")
@@ -999,7 +1085,19 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             return jsonify({"error": problem}), 400
         store.set_password(internal_id, password)
         store.delete_user_sessions(internal_id)
+        _audit("user.reset_password", internal_id)
         return jsonify({"ok": True})
+
+    @bp.get("/audit")
+    @admin_required
+    def audit_log():
+        """最近的审计记录。这是“谁干了什么”的唯一可查来源。"""
+        try:
+            limit = int(request.args.get("limit") or 200)
+        except (TypeError, ValueError):
+            limit = 200
+        rows = store.list_audit(limit, str(request.args.get("action") or ""))
+        return jsonify({"logs": rows, "keep": AUDIT_KEEP})
 
     @bp.get("/invites")
     @admin_required
@@ -1016,6 +1114,7 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         except (TypeError, ValueError):
             uses = 1
         code = store.create_invite(g.user["id"], uses)
+        _audit("invite.create", "", "uses=%d" % uses)
         return jsonify({"code": code, "uses_left": uses}), 201
 
     @bp.get("/users/<user_id>/sessions")
@@ -1041,6 +1140,7 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         """
         internal_id = _internal_id(user_id)
         removed = store.revoke_all_sessions(internal_id)
+        _audit("user.force_logout", internal_id, "removed=%d" % removed)
         return jsonify({"ok": True, "removed": removed})
 
     @bp.post("/invites/<code>/revoke")
@@ -1048,6 +1148,7 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @csrf_required
     def revoke_invite(code):
         store.revoke_invite(code)
+        _audit("invite.revoke", "", str(code)[:40])
         return jsonify({"ok": True})
 
     return bp

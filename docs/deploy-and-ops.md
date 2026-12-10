@@ -1,0 +1,92 @@
+# 部署与运维（2026-12-10 之后）
+
+## 路径变了
+
+应用不再在 `/root/imggen`，而是 **`/srv/imggen`**。
+
+原因：服务改为以低权限用户 `imggen` 运行，而 `/root` 是 `700`，
+非 root 用户无法穿过它。把 `/root` 放宽等于把整个 root 家目录暴露给系统上
+任意用户，不划算，所以整体搬到 `/srv/imggen`。
+
+| 项目 | 旧 | 新 |
+|---|---|---|
+| 应用目录 | `/root/imggen` | `/srv/imggen` |
+| Python 环境 | `/root/venv` | `/srv/venv` |
+| SSH 私钥 | `/root/.ssh/autodl_ed25519` | `/srv/imggen/.ssh/autodl_ed25519` |
+| 备份 | `/root/imggen-backups` | 不变（仍由 root 持有） |
+| 服务用户 | root | `imggen` |
+
+`/root/imggen` 仍保留一份旧副本，仅作回滚参考，**不要再去改它**。
+
+## 部署步骤
+
+```bash
+# 1. 上传到 /tmp
+# 2. 备份（自动命名含内容哈希，只留最近 5 份 + 最早 1 份）
+/usr/local/bin/imggen-backup.sh app.py
+/usr/local/bin/imggen-backup.sh user_system.py
+/usr/local/bin/imggen-backup.sh static/index.html
+sqlite3 /srv/imggen/data/app.db ".backup /root/imggen-backups/app-$(date +%Y%m%d-%H%M%S).db"
+
+# 3. 安装（必须保持 imggen 属主，否则服务读不到）
+install -m 644 -o imggen -g imggen /tmp/new_app.py /srv/imggen/app.py
+install -m 644 -o imggen -g imggen /tmp/new_us.py  /srv/imggen/user_system.py
+install -m 644 -o imggen -g imggen /tmp/new_ix.html /srv/imggen/static/index.html
+
+# 4. 重启并验证
+systemctl restart imggen
+systemctl is-active imggen nginx imggen-cf-access
+sha256sum /srv/imggen/app.py
+ps -o user= -C gunicorn | head -1     # 必须是 imggen
+```
+
+## 权限自检
+
+```bash
+/usr/local/bin/imggen-selfcheck.sh
+```
+应全部 `OK`。它检查的是「以 imggen 身份能否读写」关键路径，
+比「服务是否 active」更能发现权限问题。
+
+## 系统加固已开启
+
+`imggen.service` 里有：
+
+```
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/imggen/data /srv/imggen/out /srv/imggen/tmp /srv/imggen/.gunicorn
+```
+
+含义：整个文件系统只读，只有那四个目录可写。
+**新增需要写入的目录时，必须同时加到 `ReadWritePaths`，否则服务会以
+`status=226/NAMESPACE` 启动失败**（本目录必须在配置前已存在）。
+
+## 管理员凭据
+
+`/srv/imggen/.env` 里已经**没有** `ADMIN_EMAIL` / `ADMIN_PASSWORD`。
+管理员账号改用脚本创建：
+
+```bash
+runuser -u imggen -- /srv/venv/bin/python /srv/imggen/scripts/create_admin.py
+# 重置已有账号：
+runuser -u imggen -- /srv/venv/bin/python /srv/imggen/scripts/create_admin.py \
+    --email admin@minimg.local --reset
+```
+
+为什么删：那份明文密码等于把管理员权限写在磁盘上，而账号早就建好了，
+`_bootstrap_admin()` 之后再也不会用到它。
+
+## 日志
+
+`journald` 已限制到 200M / 单文件 50M / 保留 30 天
+（`/etc/systemd/journald.conf.d/99-imggen-limit.conf`）。
+
+## 审计日志
+
+管理后台 → 操作日志，数据在 `audit_log` 表，保留最近 20000 条。
+覆盖：注册、登录、登录失败、改密码、审核、封禁、解封、改积分、
+改无审查权限、改存储额度、重置密码、强制下线、生成/作废邀请码。
+只读，界面不提供删除。
