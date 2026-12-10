@@ -120,34 +120,37 @@ POSE_PEOPLE_LOCK = threading.Lock()
 PORTRAIT_META_FILE = APP_DIR / "data" / "portrait_zh.json"
 AUTODL_POSELIB_DIR = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
 LORA = "qwen2_1-femaledVaginus-nsfw-v1.3-fine.safetensors"
+# LoRA 显示名不与文件名挂钩：文件名要匹配远端磁盘（不能改），
+# 但对用户展示的名字可以中性化。用「功能 + 版本」描述，
+# 不写具体内容指向，也不写推广名。
 LORA_PRESETS = [
     {"file": LORA,
-     "label": "femaledVaginus v1.3（完整版）", "strength": 1.0, "cfg": 2.5,
+     "label": "人像 v1.3 · 标准", "strength": 1.0, "cfg": 2.5,
      "width": 1184, "height": 1776, "steps": 20},
     {"file": "qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors", "manual": False,
-     "label": "femaledVaginus v1.3b（L22-31）", "strength": 1.0, "cfg": 2.5,
+     "label": "人像 v1.3 · 轻量 L22-31", "strength": 1.0, "cfg": 2.5,
      "width": 1184, "height": 1776, "steps": 20},
     {"file": "thesealpacas-nsfw-v2.safetensors",
-     "label": "TheseAlpacas v2（网红脸/更露）", "strength": 0.8, "cfg": 4.0,
+     "label": "人像 v2 · 风格脸", "strength": 0.8, "cfg": 4.0,
      "width": 1152, "height": 1728, "steps": 20},
     {"file": "Qwen21-Cameltoe.safetensors", "manual": False,
-     "label": "Cameltoe 骆驼趾（触发词 cameltoe）", "strength": 0.8, "cfg": 2.5,
+     "label": "细节 v1 · 触发词 cameltoe", "strength": 0.8, "cfg": 2.5,
      "width": 1184, "height": 1776, "steps": 20},
     {"file": "qwen21-nsfw-image-edit.safetensors", "manual": False,
-     "label": "Image Edit（改图用）", "strength": 0.8, "cfg": 2.5,
+     "label": "图像编辑 v1（改图用）", "strength": 0.8, "cfg": 2.5,
      "width": 1184, "height": 1776, "steps": 20},
     {"file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
-     "label": "ChatR Turbo 4步（仅 ChatR 底模）", "strength": 1.0, "cfg": 1.0,
+     "label": "加速 4 步（仅人像 B）", "strength": 1.0, "cfg": 1.0,
      "width": 1184, "height": 1776, "steps": 4, "sampler": "euler", "scheduler": "simple",
      "model": "chatr"},
     {"file": "chatrlabs-omni-turbo-8step-fp32.safetensors", "manual": False,
-     "label": "ChatR Turbo 8步（仅 ChatR 底模）", "strength": 1.0, "cfg": 1.0,
+     "label": "加速 8 步（仅人像 B）", "strength": 1.0, "cfg": 1.0,
      "width": 1184, "height": 1776, "steps": 8, "sampler": "euler", "scheduler": "simple",
      "model": "chatr"},
 ]
 QWEN_MODELS = {
-    "noct": ("Noct Q Uncensored（默认）", "NoctQ_V4_int8_convrot.safetensors"),
-    "chatr": ("ChatR Omni Uncensored", "qwen-image-2.1-step90000-INT8-ConvRot-comfy.safetensors"),
+    "noct": ("人像 A（默认）", "NoctQ_V4_int8_convrot.safetensors"),
+    "chatr": ("人像 B", "qwen-image-2.1-step90000-INT8-ConvRot-comfy.safetensors"),
 }
 MODEL_ALIASES = {"qwen": "noct"}
 DEFAULT_STEPS, DEFAULT_CFG = 20, 2.5
@@ -5109,8 +5112,8 @@ MODEL_FILES = [
     ("主模型 qwen_image_2.1", "diffusion_models/qwen_image_2.1_int8_convrot.safetensors", 7256783064),
     ("文本编码器 qwen3vl_8b", "text_encoders/qwen3vl_8b_int8_convrot.safetensors", 9350798360),
     ("VAE", "vae/qwen_image_2.1_vae_bf16.safetensors", 675509688),
-    ("NSFW LoRA", "loras/qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors", 637587392),
-    ("Edit LoRA", "loras/qwen21-nsfw-image-edit.safetensors", 83943552),
+    ("人像 LoRA", "loras/qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors", 637587392),
+    ("编辑 LoRA", "loras/qwen21-nsfw-image-edit.safetensors", 83943552),
     ("VNCCS 姿势 LoRA", "loras/VNCCS_QI2_PoseStudioV1.1.safetensors", 159436408),
 ]
 
