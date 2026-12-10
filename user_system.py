@@ -6,10 +6,14 @@ without starting the generation workers.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import secrets
 import sqlite3
 import threading
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -25,6 +29,12 @@ _ATTEMPTS: dict[str, list[float]] = {}
 def _rate_allowed(key: str, limit: int = 10, window: int = 60) -> bool:
     now = time.time()
     with _ATTEMPT_LOCK:
+        # 被持续扫时键会无限增长（每个 IP 一个键）；超过阈值就清一遍旧键
+        if len(_ATTEMPTS) > 5000:
+            stale = [k for k, hits in _ATTEMPTS.items()
+                     if not hits or now - hits[-1] > 3600]
+            for k in stale:
+                _ATTEMPTS.pop(k, None)
         hits = [t for t in _ATTEMPTS.get(key, []) if now - t < window]
         if len(hits) >= limit:
             _ATTEMPTS[key] = hits
@@ -37,6 +47,26 @@ def _rate_allowed(key: str, limit: int = 10, window: int = 60) -> bool:
 def _clear_rate(key: str) -> None:
     with _ATTEMPT_LOCK:
         _ATTEMPTS.pop(key, None)
+
+
+def client_ip() -> str:
+    """真实访客 IP（限流必须用它，否则限流形同虚设）。
+
+    站点在 Cloudflare 后面：nginx 直收连接时的 $remote_addr 是边缘节点地址。
+    直接拿它当限流键会造成两个后果：
+      1. 同一地区的所有用户共用一个桶，一个人狂刷就能把整片区域挤到 429；
+      2. 攻击者换线路会落到不同边缘节点，各拿一个新桶，分布式撞库反而绕得过。
+
+    nginx 已用 real_ip 把 $remote_addr 还原成访客地址，并回填到
+    CF-Connecting-IP，所以这里优先取它。
+    这两个头可以信任 —— gunicorn 只绑 127.0.0.1:18700，只有本机 nginx 能连进来，
+    外部无法直接伪造；连直连源站 IP 的请求也会被 real_ip 丢弃伪造值。
+    """
+    for header in ("CF-Connecting-IP", "X-Real-IP"):
+        value = (request.headers.get(header) or "").strip()
+        if value:
+            return value
+    return request.remote_addr or "unknown"
 
 # 用户对外 ID：6 位随机英文数字。
 # 刻意去掉 0/O/o、1/l/I：这串东西是给人念、给人抄的，形近字符只会制造事故。
@@ -51,6 +81,14 @@ def new_uid() -> str:
 CREDIT_COST_IMAGE = 1
 CREDIT_COST_VIDEO_SECOND = 5
 DEFAULT_STORAGE_QUOTA_MB = 2048  # 普通用户默认 2 GB；0 表示不限
+
+# 登录锁定：前 4 次失败只计数，第 5 次起递增锁定。
+# 按「邮箱」和「IP」各算一份 —— 只锁 IP 拦不住分布式撞库，只锁账号又能被
+# 拿去故意锁死别人，两个维度一起才兼顾。
+THROTTLE_FREE_FAILS = 4
+THROTTLE_BASE_LOCK = 60          # 秒
+THROTTLE_MAX_LOCK = 900          # 15 分钟封顶
+THROTTLE_DECAY = 6 * 3600        # 最后一次失败后 6 小时无动作，计数归零
 
 
 def utcnow() -> str:
@@ -90,6 +128,12 @@ CREATE TABLE IF NOT EXISTS invites (
   uses_left INTEGER NOT NULL DEFAULT 1,
   expires_at TEXT,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_throttle (
+  key TEXT PRIMARY KEY,
+  fails INTEGER NOT NULL DEFAULT 0,
+  locked_until REAL NOT NULL DEFAULT 0,
+  last_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS credit_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -378,6 +422,82 @@ class UserStore:
             else:
                 con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
 
+    # ---------- 登录锁定（按账号 / 按 IP 两维）----------
+    def throttle_remaining(self, key: str) -> int:
+        """还剩多少秒处于锁定；0 表示可以继续尝试。"""
+        now = time.time()
+        with self.connect() as con:
+            row = con.execute(
+                "SELECT locked_until, last_at FROM auth_throttle WHERE key=?", (key,)).fetchone()
+        if not row:
+            return 0
+        # 很久没动过就当作自然过期，不让人永远卡在锁定里
+        # （last_at 为 0 也算“很久”，不能因为它是 falsy 就跳过）
+        if now - float(row["last_at"] or 0) > THROTTLE_DECAY:
+            return 0
+        return max(0, int(round(float(row["locked_until"]) - now)))
+
+    def throttle_fail(self, key: str) -> int:
+        """记一次失败，返回本次触发的锁定时长（秒）。0 = 还在免费额度内。"""
+        now = time.time()
+        with self.lock, self.connect() as con:
+            row = con.execute(
+                "SELECT fails, last_at FROM auth_throttle WHERE key=?", (key,)).fetchone()
+            fails = int(row["fails"]) if row else 0
+            if row and now - float(row["last_at"] or 0) > THROTTLE_DECAY:
+                fails = 0
+            fails += 1
+            lock = 0
+            if fails > THROTTLE_FREE_FAILS:
+                steps = fails - THROTTLE_FREE_FAILS - 1
+                lock = min(THROTTLE_MAX_LOCK, THROTTLE_BASE_LOCK * (2 ** min(steps, 8)))
+            con.execute(
+                "INSERT INTO auth_throttle (key, fails, locked_until, last_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET fails=excluded.fails, "
+                "locked_until=excluded.locked_until, last_at=excluded.last_at",
+                (key, fails, now + lock, now),
+            )
+        return lock
+
+    def throttle_clear(self, key: str) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+
+    # ---------- 登录设备（会话）管理 ----------
+    def session_id_for_token(self, token: str) -> int | None:
+        if not token:
+            return None
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        with self.connect() as con:
+            row = con.execute("SELECT id FROM sessions WHERE token_hash=?", (token_hash,)).fetchone()
+        return int(row[0]) if row else None
+
+    def list_sessions(self, user_id: int) -> list[dict]:
+        """只列未过期的；token_hash 绝不下发。"""
+        with self.connect() as con:
+            rows = con.execute(
+                "SELECT id, ip, user_agent, created_at, expires_at FROM sessions "
+                "WHERE user_id=? AND expires_at>? ORDER BY created_at DESC",
+                (user_id, utcnow())).fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_session(self, user_id: int, session_id: int) -> bool:
+        """WHERE 里同时卡 user_id：不能靠改 session id 踢别人下线。"""
+        with self.lock, self.connect() as con:
+            cur = con.execute("DELETE FROM sessions WHERE id=? AND user_id=?",
+                              (int(session_id), user_id))
+            return cur.rowcount > 0
+
+    def revoke_other_sessions(self, user_id: int, keep_token: str) -> int:
+        with self.lock, self.connect() as con:
+            if keep_token:
+                keep_hash = hashlib.sha256(keep_token.encode()).hexdigest()
+                cur = con.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?",
+                                  (user_id, keep_hash))
+            else:
+                cur = con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            return cur.rowcount
+
     def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
         code = secrets.token_urlsafe(9)
         with self.lock, self.connect() as con:
@@ -412,6 +532,45 @@ class UserStore:
 
 def _cookie_user(store: UserStore) -> dict | None:
     return store.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
+
+
+# ---------- Cloudflare Turnstile（人机验证）----------
+# 只拦注册：登录已经有限流 + 账号锁定，再叠一层容易误伤正常用户。
+TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+TURNSTILE_TIMEOUT = 8
+
+
+def turnstile_keys() -> tuple[str, str]:
+    return (os.environ.get("TURNSTILE_SITE_KEY", "").strip(),
+            os.environ.get("TURNSTILE_SECRET_KEY", "").strip())
+
+
+def turnstile_enabled() -> bool:
+    site_key, secret = turnstile_keys()
+    return bool(site_key and secret)
+
+
+def turnstile_verify(token: str, ip: str = "") -> bool:
+    """通过返回 True。
+
+    没配密钥时直接放行（功能处于休眠状态，不影响现网）。
+    配了密钥就必须过；验证服务连不上则一律失败—— 宁可暂时不让人注册，
+    也不能在“可能正被刷”的时候静默放行。
+    """
+    _, secret = turnstile_keys()
+    if not secret:
+        return True
+    if not token:
+        return False
+    body = urllib.parse.urlencode({"secret": secret, "response": token,
+                                   "remoteip": ip}).encode()
+    try:
+        req = urllib.request.Request(TURNSTILE_VERIFY_URL, data=body)
+        with urllib.request.urlopen(req, timeout=TURNSTILE_TIMEOUT) as resp:
+            payload = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(payload.get("success"))
 
 
 def login_required(fn):
@@ -463,12 +622,20 @@ def _public_user(user: dict) -> dict:
 def create_auth_blueprint(store: UserStore) -> Blueprint:
     bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
+    @bp.get("/public-config")
+    def public_config():
+        """前端需要的东西（无敏感信息）。Turnstile 未配时返回空串，页面就不渲染控件。"""
+        site_key, secret = turnstile_keys()
+        return jsonify({"turnstile_site_key": site_key if secret else ""})
+
     @bp.post("/register")
     def register():
-        ip = request.remote_addr or "unknown"
+        ip = client_ip()
         if not _rate_allowed("register:" + ip, limit=5):
             return jsonify({"error": "注册过于频繁，请稍后再试"}), 429
         data = request.get_json(silent=True) or {}
+        if turnstile_enabled() and not turnstile_verify(str(data.get("turnstile_token") or ""), ip):
+            return jsonify({"error": "人机验证未通过，请重试"}), 400
         email = str(data.get("email") or "").strip().lower()
         password = str(data.get("password") or "")
         name = str(data.get("display_name") or "").strip()
@@ -486,16 +653,30 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
 
     @bp.post("/login")
     def login():
-        ip = request.remote_addr or "unknown"
+        ip = client_ip()
         if not _rate_allowed("login:" + ip):
             return jsonify({"error": "尝试过于频繁，请稍后再试"}), 429
         data = request.get_json(silent=True) or {}
-        user = store.authenticate(str(data.get("email") or ""), str(data.get("password") or ""))
+        email = str(data.get("email") or "").strip().lower()
+        password = str(data.get("password") or "")
+
+        # 账号维度锁定：攻击者换 IP 就换不到新桶，之前只按 IP 限流是拦不住的。
+        # 只锁邮箱不锁 IP，是为了避免共享出口（公司/学校/手机运营商 NAT）被连坐。
+        email_key = "login:email:" + email
+        wait = store.throttle_remaining(email_key) if email else 0
+        if wait:
+            return jsonify({"error": f"失败次数过多，请 {max(1, wait // 60)} 分钟后再试"}), 429
+
+        user = store.authenticate(email, password)
         if not user:
+            lock = store.throttle_fail(email_key) if email else 0
+            if lock:
+                return jsonify({"error": f"失败次数过多，请 {max(1, lock // 60)} 分钟后再试"}), 429
             return jsonify({"error": "邮箱或密码错误"}), 401
+        if email:
+            store.throttle_clear(email_key)
         _clear_rate("login:" + ip)
-        token, csrf = store.create_session(user["id"], request.remote_addr or "",
-                                           request.user_agent.string)
+        token, csrf = store.create_session(user["id"], ip, request.user_agent.string)
         resp = jsonify({"user": _public_user(user), "csrf": csrf, "adult_unlocked": False})
         secure = request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
         resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
@@ -523,7 +704,7 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
     @login_required
     @csrf_required
     def change_password():
-        ip = request.remote_addr or "unknown"
+        ip = client_ip()
         rate_key = f"chpwd:{g.user['id']}:{ip}"
         if not _rate_allowed(rate_key, limit=10):
             return jsonify({"error": "尝试过于频繁，请稍后再试"}), 429
@@ -541,6 +722,37 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         token = request.cookies.get(SESSION_COOKIE, "")
         store.delete_user_sessions(g.user["id"], keep_token=token)
         return jsonify({"ok": True})
+
+    @bp.get("/sessions")
+    @login_required
+    def sessions():
+        """当前账号的登录设备。不给 token_hash，只给可操作的 session id。"""
+        token = request.cookies.get(SESSION_COOKIE, "")
+        current = store.session_id_for_token(token)
+        rows = store.list_sessions(g.user["id"])
+        for row in rows:
+            row["current"] = row["id"] == current
+        return jsonify({"sessions": rows})
+
+    @bp.post("/sessions/revoke")
+    @login_required
+    @csrf_required
+    def revoke_session():
+        data = request.get_json(silent=True) or {}
+        try:
+            session_id = int(data.get("id"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "缺少会话 ID"}), 400
+        removed = store.revoke_session(g.user["id"], session_id)
+        return jsonify({"ok": True, "removed": removed})
+
+    @bp.post("/sessions/revoke-others")
+    @login_required
+    @csrf_required
+    def revoke_others():
+        token = request.cookies.get(SESSION_COOKIE, "")
+        removed = store.revoke_other_sessions(g.user["id"], token)
+        return jsonify({"ok": True, "removed": removed})
 
     return bp
 

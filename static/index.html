@@ -945,6 +945,13 @@ body:has(.workbench-drawer[open]){overflow:hidden}
 #change-password-dialog .auth-card{width:min(380px,calc(100vw - 24px))}
 .chpwd-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .chpwd-actions{display:flex;align-items:center;gap:8px;margin-top:4px}
+.session-list{display:flex;flex-direction:column;gap:8px;max-height:46dvh;overflow:auto;margin:8px 0}
+.session-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.session-row .grow{display:flex;flex-direction:column;gap:2px;min-width:0}
+.session-row b{font-size:13px}
+.session-row span{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.session-row .mini{flex:none;margin-left:auto}
+.session-row.is-current{outline:2px solid #c8b1ec}
 .chpwd-actions .mini{min-height:42px;padding:0 16px;border-radius:10px}
 .chpwd-actions .generate{margin:0;flex:1}
 .admin-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
@@ -1253,6 +1260,20 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <button type="submit" class="generate" id="chpwd-submit">确认修改</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="sessions-dialog" aria-labelledby="sd-title">
+    <div class="auth-card">
+      <div class="chpwd-head">
+        <h2 id="sd-title">登录设备</h2>
+        <button type="button" class="pd-close" id="sd-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
+      </div>
+      <p class="hint">这些设备现在都能免密码进入你的账号。发现不认识的，直接退出它。</p>
+      <div class="session-list" id="sd-list"></div>
+      <p class="auth-error" id="sd-error" role="alert"></p>
+      <div class="chpwd-actions">
+        <button type="button" class="mini" id="sd-revoke-others">退出其他所有设备</button>
+      </div>
+    </div>
   </dialog>
   <main>
     <!-- 创作工作台 -->
@@ -2045,6 +2066,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <section class="card">
           <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>账户安全</h2>
           <button type="button" class="settings-link" id="profile-change-password" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</span><em><span id="profile-password-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
+          <button type="button" class="settings-link" id="profile-sessions" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>登录设备</span><em><span id="profile-sessions-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link" id="profile-logout" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg>退出登录</span><em><span id="profile-logout-text">未登录</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
         </section>
         <section class="card">
@@ -9951,6 +9973,10 @@ function loadProfile() {
   if (chpwdText) chpwdText.textContent = loggedIn ? '点击修改' : '登录后可用';
   const logoutBtn = $('#profile-logout');
   if (logoutBtn) logoutBtn.disabled = !loggedIn;
+  const sessionsBtn = $('#profile-sessions');
+  if (sessionsBtn) sessionsBtn.disabled = !loggedIn;
+  const sessionsText = $('#profile-sessions-text');
+  if (sessionsText) sessionsText.textContent = loggedIn ? '查看与踢下线' : '登录后可用';
   const logoutText = $('#profile-logout-text');
   if (logoutText) logoutText.textContent = loggedIn ? currentUser.email : '未登录';
   const accountHint = $('#profile-account-hint');
@@ -10413,6 +10439,112 @@ $('#chpwd-form').addEventListener('submit', async event => {
     errEl.textContent = e.message;
   } finally {
     submitBtn.disabled = false;
+  }
+});
+
+/* ---------- 登录设备 ---------- */
+// 把 User-Agent 归成「系统 · 浏览器」；不用猜太细，认得出“这是不是我用的设备”就够。
+function deviceLabel(ua) {
+  const s = String(ua || '');
+  if (!s || s === 'None') return '未知设备';
+  const os = /Windows NT/i.test(s) ? 'Windows'
+    : /Android/i.test(s) ? 'Android'
+    : /iPhone|iPad|iPod/i.test(s) ? 'iOS'
+    : /Mac OS X/i.test(s) ? 'macOS'
+    : /CrOS/i.test(s) ? 'ChromeOS'
+    : /Linux/i.test(s) ? 'Linux' : '';
+  const br = /Edg\//i.test(s) ? 'Edge'
+    : /OPR\/|Opera/i.test(s) ? 'Opera'
+    : /Chrome\//i.test(s) ? 'Chrome'
+    : /Firefox\//i.test(s) ? 'Firefox'
+    : /Safari\//i.test(s) ? 'Safari' : '';
+  return [os, br].filter(Boolean).join(' · ') || '未知设备';
+}
+function fmtDeviceTime(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return String(iso || '—');
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
+async function loadSessions() {
+  const list = $('#sd-list');
+  const errEl = $('#sd-error');
+  errEl.textContent = '';
+  list.textContent = '加载中…';
+  let rows = [];
+  try {
+    rows = (await api('api/auth/sessions')).sessions || [];
+  } catch (e) {
+    list.textContent = '';
+    errEl.textContent = e.message;
+    return;
+  }
+  list.replaceChildren();
+  if (!rows.length) {
+    list.textContent = '没有有效登录。';
+    return;
+  }
+  for (const row of rows) {
+    const wrap = document.createElement('div');
+    wrap.className = 'session-row' + (row.current ? ' is-current' : '');
+    const grow = document.createElement('div');
+    grow.className = 'grow';
+    const title = document.createElement('b');
+    title.textContent = deviceLabel(row.user_agent) + (row.current ? '（当前设备）' : '');
+    const ip = document.createElement('span');
+    ip.textContent = `${row.ip || '未知 IP'} · 登录于 ${fmtDeviceTime(row.created_at)}`;
+    const exp = document.createElement('span');
+    exp.textContent = `有效期至 ${fmtDeviceTime(row.expires_at)}`;
+    grow.append(title, ip, exp);
+    wrap.append(grow);
+    if (!row.current) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini';
+      btn.textContent = '退出';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await api('api/auth/sessions/revoke', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: row.id }),
+          });
+          await loadSessions();
+        } catch (e) {
+          errEl.textContent = e.message;
+          btn.disabled = false;
+        }
+      });
+      wrap.append(btn);
+    }
+    list.append(wrap);
+  }
+}
+function openSessionsDialog() {
+  if (!currentUser) return;
+  const dlg = $('#sessions-dialog');
+  if (!dlg) return;
+  $('#sd-error').textContent = '';
+  dlg.showModal();
+  loadSessions();
+}
+$('#profile-sessions').addEventListener('click', openSessionsDialog);
+$('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
+$('#sessions-dialog').addEventListener('click', event => {
+  if (event.target === $('#sessions-dialog')) $('#sessions-dialog').close();
+});
+$('#sd-revoke-others').addEventListener('click', async () => {
+  const btn = $('#sd-revoke-others');
+  if (!confirm('确定退出其他所有设备？它们需要重新登录。')) return;
+  btn.disabled = true;
+  try {
+    const r = await api('api/auth/sessions/revoke-others', { method: 'POST' });
+    toast(r.removed ? `已退出 ${r.removed} 个设备` : '没有其他设备在登录');
+    await loadSessions();
+  } catch (e) {
+    $('#sd-error').textContent = e.message;
+  } finally {
+    btn.disabled = false;
   }
 });
 

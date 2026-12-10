@@ -319,6 +319,10 @@
           <input id="auth-invite" type="text" autocomplete="off" placeholder="选填，没有可留空">
         </div>
 
+        <div class="field" id="turnstile-field" hidden>
+          <div id="turnstile-widget"></div>
+        </div>
+
         <div class="notice" id="auth-notice" role="alert" hidden></div>
 
         <button type="submit" class="submit-btn" id="submit-btn">登录工作台</button>
@@ -334,6 +338,47 @@
   <script>
     const $ = (s) => document.querySelector(s);
     let registerMode = false;
+
+    /* ---- Cloudflare Turnstile（只在注册时出现；未配置密钥时整个不渲染）---- */
+    let turnstileToken = '';
+    let turnstileWidgetId = null;
+    let turnstileReady = false;   // 只有真的配了密钥并渲染出控件才为 true
+    function resetTurnstile() {
+      turnstileToken = '';
+      if (turnstileWidgetId !== null && window.turnstile) {
+        try { window.turnstile.reset(turnstileWidgetId); } catch (e) { /* ignored */ }
+      }
+    }
+    (async () => {
+      let siteKey = '';
+      try {
+        const r = await fetch('api/auth/public-config', { cache: 'no-store' });
+        if (r.ok) siteKey = (await r.json()).turnstile_site_key || '';
+      } catch (e) { return; }
+      if (!siteKey) return;              // 未启用：保持原样
+      const field = $('#turnstile-field');
+      turnstileReady = true;
+      field.hidden = !registerMode;
+      const boot = () => {
+        if (!window.turnstile) { setTimeout(boot, 120); return; }
+        turnstileWidgetId = window.turnstile.render('#turnstile-widget', {
+          sitekey: siteKey,
+          callback: (token) => { turnstileToken = token; },
+          'expired-callback': () => { turnstileToken = ''; },
+          'error-callback': () => { turnstileToken = ''; },
+        });
+      };
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      script.onload = boot;
+      script.onerror = () => {
+        // 脚本拉不到（国内网络常见）：至少告诉用户一声，别静默卡在“注册失败”
+        showNotice('error', '人机验证组件加载失败，请检查网络后刷新重试。');
+      };
+      document.head.appendChild(script);
+    })();
 
     function showNotice(kind, text) {
       const box = $('#auth-notice');
@@ -357,6 +402,7 @@
         : '登录你的账号以进入创作工作台';
       $('#name-field').hidden = !isReg;
       $('#invite-field').hidden = !isReg;
+      $('#turnstile-field').hidden = !(isReg && turnstileReady);
       $('#auth-password').autocomplete = isReg ? 'new-password' : 'current-password';
       $('#pw-hint').hidden = !isReg;
       $('#submit-btn').textContent = isReg ? '注册账号' : '登录工作台';
@@ -411,6 +457,10 @@
           return;
         }
 
+        if (registerMode && turnstileReady && !turnstileToken) {
+          showNotice('error', '请先完成人机验证');
+          return;
+        }
         const r = await fetch('api/auth/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -419,10 +469,11 @@
             password,
             display_name: displayName,
             invite_code: inviteCode,
+            turnstile_token: turnstileToken,
           }),
         });
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data.error || '注册失败');
+        if (!r.ok) { resetTurnstile(); throw new Error(data.error || '注册失败'); }
 
         if (data.user && data.user.status === 'active') {
           showNotice('ok', '注册并激活成功，正在自动登录…');
