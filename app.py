@@ -478,7 +478,7 @@ def _adult_access() -> bool:
 @app.post("/api/adult/unlock")
 def api_adult_unlock():
     if not g.user.get("adult_allowed"):
-        return jsonify({"error": "需要管理员开通高级权限（18+）"}), 403
+        return jsonify({"error": "需要管理员开通「无审查」权限"}), 403
     USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), True)
     return jsonify({"ok": True, "adult_unlocked": True})
 
@@ -2592,7 +2592,7 @@ def api_ref_pose_people():
     if not path.is_file():
         return jsonify({"error": "姿势不存在"}), 404
     if not _adult_access():
-        return jsonify({"error": "需要开通高级权限（18+）"}), 403
+        return jsonify({"error": "需要开通「无审查」权限"}), 403
     if not _ref_item_editable(_pose_meta().get(path.stem, {})):
         return jsonify({"error": "无权修改该姿势"}), 403
     family, code = _pose_ref_group(path.stem, _pose_meta().get(path.stem, {}))
@@ -2942,7 +2942,7 @@ def _prompt_entry_editable(m: dict) -> bool:
 def _adult_ok_for(meta: dict, title: str = "", category: str = "") -> bool:
     """当前用户能否看这条成人程度的内容。
 
-    管理员必须能看到全部：他们要逐条标“是否成人”，如果被 18+ 门禁挡住，
+    管理员必须能看到全部：他们要逐条标“是否成人”，如果被无审查门禁挡住，
     就根本看不到待标记的条目。
     """
     if g.user.get("role") == "admin":
@@ -3037,7 +3037,7 @@ def api_prompt_save():
         if preset is not None:
             entry["generation_preset"] = preset
         # 成人标记只能管理员设：允许作者自己设的话，可以把露骨内容标成“非成人”
-        # 绕过 18+ 门禁，而审核员未必逐条看提示词。
+        # 绕过无审查门禁，而审核员未必逐条看提示词。
         if "nsfw" in data and g.user.get("role") == "admin":
             raw = data.get("nsfw")
             if raw is None or raw == "":

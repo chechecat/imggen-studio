@@ -2038,7 +2038,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <label class="pref-item"><span>默认生成数量</span><select id="pref-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
           <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="true"><i></i><em id="pref-nsfw-state">开</em></button></div>
-          <div class="pref-item"><span>成人内容（18+）</span><button type="button" class="switch" id="pref-adult" role="switch" aria-checked="false"><i></i><em id="pref-adult-state">关</em></button></div>
+          <div class="pref-item"><span>无审查内容</span><button type="button" class="switch" id="pref-adult" role="switch" aria-checked="false"><i></i><em id="pref-adult-state">关</em></button></div>
         </div>
       </section>
       <div class="settings-bottom">
@@ -2482,13 +2482,13 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <label for="pd-edit-negative">负向提示词（可选）</label>
         <textarea id="pd-edit-negative" rows="3"></textarea>
         <div id="pd-nsfw-field" hidden>
-          <label for="pd-edit-nsfw">成人内容</label>
+          <label for="pd-edit-nsfw">内容分级</label>
           <select id="pd-edit-nsfw">
             <option value="">未标记（按标题/分类猜测）</option>
-            <option value="1">是 · 需 18+ 才能看</option>
-            <option value="0">否 · 所有人可见</option>
+            <option value="1">无审查 · 需开通权限才能查看</option>
+            <option value="0">常规 · 所有人可见</option>
           </select>
-          <p class="hint" id="pd-nsfw-hint" style="margin:4px 0 0">仅管理员可设。未标记时系统靠关键词猜，容易误判（安全类词才判为非成人）。</p>
+          <p class="hint" id="pd-nsfw-hint" style="margin:4px 0 0">仅管理员可设。未标记时系统靠关键词猜，容易误判（只有少数安全词才判为常规）。</p>
         </div>
       </fieldset>
     </form>
@@ -3276,10 +3276,10 @@ async function refreshAdultCatalogs() {
 async function unlockAdult() {
   if (adultUnlocked) return true;
   if (!currentUser || !currentUser.adult_allowed) {
-    toast('需要管理员开通高级权限（18+）', 'warn');
+    toast('需要管理员开通「无审查」权限', 'warn');
     return false;
   }
-  if (!confirm('本平台包含成人内容，请确认你已满 18 岁并继续。')) return false;
+  if (!confirm('本平台包含无审查内容，请确认你可以继续。')) return false;
   try {
     await api('api/adult/unlock', { method: 'POST' });
   } catch (e) {
@@ -6962,8 +6962,8 @@ function createPromptCard(p, onOpen) {
     : '<svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg>';
   const nsfwBadge = (() => {
     if (currentUser?.role !== 'admin') return '';
-    if (p.nsfw === true) return '<span class="pd-card-badge" style="background:#fde4e4;color:#a32626">18+</span>';
-    if (p.nsfw === false) return '<span class="pd-card-badge" style="background:#dcf3e4;color:#1f6b3c">全年龄</span>';
+    if (p.nsfw === true) return '<span class="pd-card-badge" style="background:#fde4e4;color:#a32626">无审查</span>';
+    if (p.nsfw === false) return '<span class="pd-card-badge" style="background:#dcf3e4;color:#1f6b3c">常规</span>';
     return '<span class="pd-card-badge">未标记</span>';
   })();
   card.innerHTML = '<span class="pd-card-media">' + thumbnail + '</span>' +
@@ -7308,7 +7308,7 @@ function openDrawerPromptEditor(p = null, text = '', negative = '') {
     const hint = $('#pd-nsfw-hint');
     hint.textContent = p?.nsfw_source === 'guess'
       ? '当前未标记，按关键词猜：容易误判。建议逐条确认。'
-      : '仅管理员可设。未标记时系统靠关键词猜，容易误判（安全类词才判为非成人）。';
+      : '仅管理员可设。未标记时系统靠关键词猜，容易误判（只有少数安全词才判为常规）。';
   }
   const categories = [...new Set([...state.promptCategories, category])];
   const categorySelect = $('#pd-edit-category');
@@ -10044,7 +10044,7 @@ $('#pref-nsfw').addEventListener('click', () => {
 });
 $('#pref-adult').addEventListener('click', () => {
   if (!currentUser || !currentUser.adult_allowed) {
-    toast('需要管理员开通高级权限（18+）', 'warn');
+    toast('需要管理员开通「无审查」权限', 'warn');
     return;
   }
   if (adultUnlocked) {
@@ -10052,7 +10052,7 @@ $('#pref-adult').addEventListener('click', () => {
     applyAdultGate();
     loadPrefs();
     api('api/adult/lock', { method: 'POST' }).then(() => refreshAdultCatalogs()).catch(() => {});
-    toast('已关闭成人内容');
+    toast('已关闭无审查内容');
     return;
   }
   unlockAdult();
@@ -10383,7 +10383,7 @@ function adminRow(user) {
   const usedTxt = formatStorageMb(user.storage_used_bytes);
   const quotaMb = Number(user.storage_quota_mb || 0);
   const quotaTxt = quotaMb > 0 ? (quotaMb >= 1024 && quotaMb % 1024 === 0 ? (quotaMb / 1024) + ' GB' : quotaMb + ' MB') : '不限';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 18+ ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 无审查 ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {
@@ -10394,7 +10394,7 @@ function adminRow(user) {
   if (user.status !== 'active') add('通过', () => adminAction(user.id, 'approve'));
   if (user.status !== 'blocked') add('封禁', () => adminAction(user.id, 'block'));
   if (user.status === 'blocked') add('解封', () => adminAction(user.id, 'unblock'));
-  add(user.adult_allowed ? '禁止18+' : '允许18+', () => adminAction(user.id, 'adult', { allowed: !user.adult_allowed }));
+  add(user.adult_allowed ? '禁止无审查' : '允许无审查', () => adminAction(user.id, 'adult', { allowed: !user.adult_allowed }));
   add('加积分', () => {
     const value = prompt('增加多少积分？', '10');
     if (value !== null) adminAction(user.id, 'credits', { delta: Number(value) || 0 });
