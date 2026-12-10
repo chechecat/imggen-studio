@@ -5,20 +5,25 @@
 # 只能用容器内 /usr/bin/shutdown（它 kill supervisord，平台随之回收实例）。
 #
 # 重要：关机后无法远程开机，必须人工去 AutoDL 控制台点开机。
-# 想临时禁用：touch /root/imggen/data/no_auto_shutdown
+# 想临时禁用：touch /srv/imggen/data/no_auto_shutdown
+#
+# 路径教训：本脚本原先把 /root/imggen 写死。应用迁到 /srv/imggen 后，
+# 它读到的是那份不再更新的旧 jobs.json —— 永远“看起来空闲”，
+# 于是会在用户排队途中把 GPU 关掉。所有路径必须指向 /srv/imggen。
 #
 # 用法：imggen-idle-shutdown.sh [--dry-run] [--force]
 #   --dry-run  只打印判断结果，不关机
 #   --force    跳过空闲判断，直接（安全）关机
 set -u
 
-DATA=/root/imggen/data
+DATA=/srv/imggen/data
 JOBS=$DATA/jobs.json
 FLAG_DISABLE=$DATA/no_auto_shutdown
 LOG=/var/log/imggen-idle-shutdown.log
 STATE=$DATA/.idle_since
 IDLE_MINUTES=${IDLE_MINUTES:-30}
 KEY=/root/.ssh/autodl_ed25519
+PY=/srv/venv/bin/python
 AD_HOST=connect.westc.seetacloud.com
 AD_PORT=39085
 SSH="ssh -i $KEY -p $AD_PORT -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20"
@@ -36,8 +41,15 @@ if [ -f "$FLAG_DISABLE" ]; then
   exit 0
 fi
 
+# 文件不存在时不能当成“空闲 0 分钟”也不要当成“空闲很久”：
+# 读不到就退出，宁可多花电费，也不能误关。
+if [ ! -f "$JOBS" ]; then
+  log "找不到 $JOBS，为安全起见不关机"
+  exit 0
+fi
+
 # ---- 1) 有没有正在跑/排队的任务 ----
-ACTIVE=$(/root/venv/bin/python - "$JOBS" <<'PY' 2>/dev/null || echo "ERR"
+ACTIVE=$($PY - "$JOBS" <<'PY' 2>/dev/null || echo "ERR"
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -60,7 +72,7 @@ fi
 
 # ---- 2) 最后一次活动到现在多久 ----
 IDLE=$(
-/root/venv/bin/python - "$JOBS" <<'PY' 2>/dev/null || echo "ERR"
+$PY - "$JOBS" <<'PY' 2>/dev/null || echo "ERR"
 import json, sys
 from datetime import datetime
 try:
