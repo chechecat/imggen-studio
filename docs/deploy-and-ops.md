@@ -166,3 +166,26 @@ Cloudflare 对 `.css` / `.js` / `.jpg` 会按扩展名自动边缘缓存（实�
 
 ⚠️ Cloudflare 会剥掉源站的 `ETag`，只保留 `Last-Modified`。
 所以验证 304 要用 `If-Modified-Since`，用 `If-None-Match` 会看到假的 200。
+
+## 事故记录：给页面配 no-cache 导致「登录页消失」（2026-12-10）
+
+**症状**：用户访问 artcat.uk 看不到登录页，看到的是工作台（或空白）。
+
+**原因**：`/` 这个 URL 的内容取决于登录态 —— 已登录返回 index.html（工作台），
+未登录返回 login.html（登录页）。给它配 `no-cache` 后，浏览器会带
+`If-Modified-Since` 回来做条件请求。未登录时服务端准备发 login.html（mtime 12:25），
+而浏览器缓存的是 index.html（mtime 15:05）；Werkzeug 判断
+「login.html 没比 15:05 更新」→ **回 304** → 浏览器继续显示缓存里的工作台。
+Cloudflare 又会剥掉源站的 ETag，浏览器只能退回 If-Modified-Since，正好撞上这条路径。
+
+**复现**（修复前）：
+
+    curl -H "If-Modified-Since: <index.html 的时间>" https://artcat.uk/
+    -> 304, 0 bytes        # 应该是 200 + login.html
+
+**修复**：`/` 与 `/login` 用 `send_from_directory(..., conditional=False)`，
+彻底不参与条件请求；Cache-Control 回到 `no-store, must-revalidate`，
+并加 `Vary: Cookie`。回归测试见 `tests/test_cache_policy.py`。
+
+**规律**：内容随会话变化的 URL 一律不能做条件缓存（不能靠 304）。
+提速必须靠不随会话变的东西 —— 也就是 `app.css` / `app.js` / 图片。

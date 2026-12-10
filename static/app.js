@@ -7191,6 +7191,7 @@ const advPresets = {
   },
   enhanced: {
     model: 'noct',
+    steps: 18,
     file: 'qwen2_1-femaledVaginus-nsfw-v1.3-fine.safetensors',
     description: '适合方向确定后出成图，或想进一步打磨细节时。生成通常更慢。',
   },

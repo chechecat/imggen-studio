@@ -5821,18 +5821,28 @@ def out_file(job_id: str, name: str):
     return response
 
 
+# 这两个 URL 的内容取决于登录态：同一个 `/` 既可能是工作台也可能是登录页。
+# 所以必须 conditional=False —— 不允许条件请求。
+#
+# 踩过的坑（2026-12-10）：给页面配了 no-cache 之后，浏览器会带
+# If-Modified-Since 回来。未登录时服务端要发 login.html（mtime 12:25），
+# 而浏览器缓存的是 index.html（mtime 15:05）；Werkzeug 判断
+# 「login.html 没比 15:05 更新」→ 回 304 → 浏览器继续显示缓存里的工作台。
+# 用户看到的就是「登录页消失了」。Cloudflare 又会剥掉 ETag，
+# 浏览器只能退回 If-Modified-Since，正好撞上这条路径。
+# 结论：内容随会话变的 URL 一律不参与条件请求。
 @app.get("/")
 def index():
     user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
     target = "index.html" if user else "login.html"
-    return send_from_directory(APP_DIR / "static", target)
+    return send_from_directory(APP_DIR / "static", target, conditional=False)
 
 
 @app.get("/login")
 def login_page():
     user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
     target = "index.html" if user else "login.html"
-    return send_from_directory(APP_DIR / "static", target)
+    return send_from_directory(APP_DIR / "static", target, conditional=False)
 
 
 @app.get("/advanced")
@@ -5850,8 +5860,8 @@ def _cache_policy(resp):
     也就是说 no-store 让「打开网站」在国内变成了「等一分半」。
 
     分档原则：
-      · 页面（HTML）：no-cache —— 仍然每次向服务器确认（登录态不同，必须问），
-        但内容没变时服务器回 304（几十字节），不再重传 246KB；
+      · 页面（HTML）：no-store —— 内容随登录态变，不能缓存，
+        连条件请求都禁（见 index() 上方的注释，允许 304 会导致登录页被工作台顶掉）；
       · 静态资源（图片/字体/svg）：内容不变，给 7 天长缓存；
       · 服装图集：本来就是这个策略，保持不变。
     部署新版后用户下次打开即可拿到：文件 mtime 变 → ETag 变 → 服务器回 200 新内容。
@@ -5859,8 +5869,12 @@ def _cache_policy(resp):
     path = request.path
     if path.startswith("/static/costume_sheets/"):
         resp.headers["Cache-Control"] = "public, max-age=604800"
-    elif path in ("/", "/login", "/index.html") or path.endswith(".html"):
-        resp.headers["Cache-Control"] = "no-cache"
+    elif path in ("/", "/login") or path.endswith(".html"):
+        # 页面内容随登录态变化（/ 可能是工作台也可能是登录页），
+        # 所以不能缓存、也不能让浏览器拿缓存去比对 —— 否则会串页。
+        # 真正的提速靠 app.css / app.js 的长缓存，HTML 只有 11.7KB(gzip)。
+        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+        resp.headers["Vary"] = "Cookie"
     elif path.startswith("/static"):
         resp.headers["Cache-Control"] = "public, max-age=604800"
     return resp

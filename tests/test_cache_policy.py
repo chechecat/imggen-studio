@@ -1,15 +1,17 @@
-"""缓存策略分档：页面允许 304，静态资源长缓存。
+"""页面缓存策略：内容随登录态变，绝不能靠 304 复用旧页面。
 
-背景（2026-12-10 实测）：原来 /、/login 和整个 /static 都是
-`no-store, must-revalidate`，连条件请求都禁掉。前端是单文件 732KB 的 HTML
-（gzip 后 246KB），国内直连只有 2.5KB/s —— 每次打开要 86–99 秒，
-美国 VPS 只要 0.17 秒。no-store 把「打不开」变成了常态。
+背景（2026-12-10 真实事故）：
+  给 `/` 配了 `no-cache` 之后，浏览器会带 If-Modified-Since 回来。
+  `/` 既可能返回 index.html（工作台）也可能返回 login.html（登录页）：
+    未登录：登录页 mtime 12:25 → 服务端判断「没比缓存的 15:05 更新」→ 304
+  浏览器于是继续显示缓存里的工作台，用户看到「登录页消失了」。
+  Cloudflare 还会剥掉 ETag，浏览器只能退回 If-Modified-Since，正好撞上。
 
 要守住：
-1. HTML 页面给 no-cache（每次验证，但能命中 304，不再重传整页）；
-2. 静态资源（图片/字体/svg）给长缓存，别让浏览器反复问；
-3. 服装图集保持原有 7 天策略；
-4. 部署新版后必须能拿到新内容 —— ETag 随文件变化。
+1. `/` 与 `/login` 不做条件请求 —— 无论带什么 If-Modified-Since 都回 200 + 正确内容；
+2. 这两个 URL 用 no-store（不可缓存）并带 Vary: Cookie；
+3. app.css / app.js / 图片仍然长缓存，提速靠它们而不是 HTML；
+4. 服装图集保持 7 天。
 """
 import pytest
 
@@ -25,49 +27,61 @@ def cc(resp):
     return resp.headers.get("Cache-Control", "")
 
 
-def test_index_page_allows_revalidation(client):
-    """首页是 HTML 且随登录态变化：必须每次确认，但不能禁掉 304。"""
-    r = client.get("/")
+# ---------- 事故回归：条件请求不能串页 ----------
+
+def test_anonymous_root_ignores_stale_validator(client):
+    """未登录 + 带「未来」的 If-Modified-Since，必须回 200 登录页而不是 304。
+
+    这是本次事故的最小复现：浏览器缓存了工作台，用户登出后访问 /，
+    如果服务端回 304，用户就永远看不到登录页。
+    """
+    future = "Thu, 10 Dec 2030 00:00:00 GMT"
+    r = client.get("/", headers={"If-Modified-Since": future})
+    assert r.status_code == 200, "回 304 就等于把登录页藏起来了"
+    body = r.get_data(as_text=True)
+    assert "<title>登录" in body, "未登录时必须返回登录页"
+
+
+def test_login_path_ignores_stale_validator(client):
+    future = "Thu, 10 Dec 2030 00:00:00 GMT"
+    r = client.get("/login", headers={"If-Modified-Since": future})
     assert r.status_code == 200
-    assert "no-cache" in cc(r)
-    assert "no-store" not in cc(r), "no-store 会让国内用户每次重传 246KB"
+    assert "<title>登录" in r.get_data(as_text=True)
 
 
-def test_login_page_allows_revalidation(client):
-    r = client.get("/login")
+def test_root_never_returns_304_even_with_matching_etag(client):
+    """ETag 对上也不能 304：这条 URL 的内容不由文件时间决定，而由登录态决定。"""
+    first = client.get("/")
+    etag = first.headers.get("ETag")
+    headers = {"If-None-Match": etag} if etag else {}
+    r = client.get("/", headers=headers)
     assert r.status_code == 200
-    assert "no-cache" in cc(r)
-    assert "no-store" not in cc(r)
+    assert "<title>登录" in r.get_data(as_text=True)
 
 
-def test_static_html_is_revalidated_not_long_cached(client):
-    """/static/index.html 也是页面，不能被 7 天长缓存钉死。"""
-    r = client.get("/static/index.html")
-    assert r.status_code == 200
-    assert "no-cache" in cc(r)
-    assert "max-age=604800" not in cc(r)
+# ---------- 头部分档 ----------
 
-
-def test_static_assets_are_long_cached(client):
-    """svg/图片这类内容不变，给长缓存（缺文件时看 404 也带同样的头）。"""
-    for path in ("/static/missing-icon.svg", "/static/missing.webp"):
+def test_pages_are_not_cacheable(client):
+    for path in ("/", "/login", "/static/index.html"):
         r = client.get(path)
+        assert r.status_code == 200, path
+        assert "no-store" in cc(r), (path, cc(r))
+        assert "max-age=604800" not in cc(r), path
+
+
+def test_pages_vary_on_cookie(client):
+    """同一 URL 有两种内容，必须声明 Vary: Cookie，避免中间层混用。"""
+    r = client.get("/")
+    assert "cookie" in r.headers.get("Vary", "").lower()
+
+
+def test_static_assets_stay_long_cached(client):
+    for path in ("/static/app.css", "/static/app.js", "/static/img/costume-placeholder.jpg"):
+        r = client.get(path)
+        assert r.status_code == 200, path
         assert "public" in cc(r) and "max-age=604800" in cc(r), (path, cc(r))
 
 
-def test_costume_sheets_keep_their_own_policy(client):
+def test_costume_sheets_keep_policy(client):
     r = client.get("/static/costume_sheets/missing.webp")
     assert "max-age=604800" in cc(r)
-
-
-def test_page_supports_conditional_request():
-    """ETag 必须跟着文件内容/时间走：部署新版后用户才能拿到新页面。"""
-    import app as studio
-    studio.app.config["TESTING"] = True
-    c = studio.app.test_client()
-    first = c.get("/login")
-    etag = first.headers.get("ETag")
-    assert etag, "没有 ETag 就没法回 304，整页会被重传"
-    second = c.get("/login", headers={"If-None-Match": etag})
-    assert second.status_code == 304, second.status_code
-    assert second.get_data() == b"", "304 不该带正文"
