@@ -62,6 +62,12 @@ body.adult-locked #compose-outfits button[data-adult]{display:none!important}
   .sidebar-heading-icon .studio-icon{width:14px;height:14px}
   .sidebar-label{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
 }
+.studio-sidebar button{position:relative}
+.nav-badge{position:absolute;top:1px;right:1px;min-width:15px;height:15px;padding:0 3px;border-radius:8px;background:#e5484d;color:#fff;font-size:9px;font-weight:700;line-height:15px;text-align:center;font-style:normal;pointer-events:none}
+.count-pill{display:inline-block;min-width:18px;margin-left:6px;padding:0 6px;border-radius:9px;background:#e5484d;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;vertical-align:2px}
+.mini.danger{color:#c22f34;border-color:#f0c2c4}
+.mini.danger:hover{background:#fdeff0;border-color:#e0a3a6}
+.settings-link.danger .settings-link-main{color:#c22f34}
 .work{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr) minmax(0,1fr);gap:clamp(12px,1.4vw,24px);align-items:stretch}
 .work > .card{min-width:0;padding:clamp(14px,1.4vw,24px);border-radius:20px;background:#fffefee8;box-shadow:0 5px 20px #4c397408}
 .work-title{display:flex;align-items:center;gap:9px;margin:0 0 18px;font-size:clamp(18px,1.4vw,23px);line-height:1.25}
@@ -1213,7 +1219,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       <button type="button" data-view="history" title="生成记录"><svg class="studio-icon" aria-hidden="true"><use href="#studio-clock"></use></svg><span class="sidebar-label">生成记录</span></button>
       <button type="button" data-view="favorites" title="我的收藏"><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg><span class="sidebar-label">我的收藏</span></button>
       <button type="button" data-view="settings" title="个人设置"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg><span class="sidebar-label">个人设置</span></button>
-      <button type="button" data-view="admin" id="admin-nav" title="管理后台" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span class="sidebar-label">管理后台</span></button>
+      <button type="button" data-view="admin" id="admin-nav" title="管理后台" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span class="sidebar-label">管理后台</span><i class="nav-badge" id="admin-nav-badge" hidden></i></button>
     </div>
     <div class="account-box" id="account-box" hidden>
       <div class="account-card" id="account-card">
@@ -1293,12 +1299,28 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <h2 id="invite-redeem-title">输入邀请码</h2>
         <button type="button" class="pd-close" id="invite-redeem-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint">邀请码会立即激活账号（如果还在待审核），并附带邀请码自带的积分。每个码只能用有限次数。</p>
+      <p class="hint">邀请码会立即激活账号（如果还在待审核），并附带邀请码自带的积分。每个码只能用一次；多个码可以叠加积分。</p>
       <label>邀请码<input id="invite-redeem-code" type="text" autocomplete="off" placeholder="粘贴管理员给你的邀请码" maxlength="64"></label>
       <p class="auth-error" id="invite-redeem-error" role="alert"></p>
       <div class="chpwd-actions">
         <button type="button" class="mini" id="invite-redeem-cancel">取消</button>
         <button type="button" class="generate" id="invite-redeem-confirm">激活</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="delete-account-dialog" aria-labelledby="del-account-title">
+    <div class="auth-card">
+      <div class="chpwd-head">
+        <h2 id="del-account-title">注销账号</h2>
+        <button type="button" class="pd-close" id="del-account-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
+      </div>
+      <p class="hint">注销后不可恢复：生成记录、图片视频、上传的素材和提示词都会一起删除，剩余积分不会退回。</p>
+      <label id="del-account-password-row">登录密码<input id="del-account-password" type="password" autocomplete="current-password"></label>
+      <label>请输入你的注册邮箱确认<input id="del-account-email" type="text" autocomplete="off" placeholder="name@example.com"></label>
+      <p class="auth-error" id="del-account-error" role="alert"></p>
+      <div class="chpwd-actions">
+        <button type="button" class="mini" id="del-account-cancel">取消</button>
+        <button type="button" class="generate" id="del-account-confirm">永久删除我的账号</button>
       </div>
     </div>
   </dialog>
@@ -2029,7 +2051,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <div id="admin-invites" class="admin-list"></div>
       </section>
       <section class="card" style="margin-top:16px">
-        <div class="admin-head"><h2>会员申请</h2><button type="button" class="mini" id="admin-member-req-refresh">刷新</button></div>
+        <div class="admin-head"><h2>会员申请<i class="count-pill" id="admin-member-req-count" hidden></i></h2><button type="button" class="mini" id="admin-member-req-refresh">刷新</button></div>
         <div id="admin-member-reqs" class="admin-list"></div>
       </section>
       <section class="card" style="margin-top:16px">
@@ -2126,6 +2148,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>账户安全</h2>
           <button type="button" class="settings-link" id="profile-change-password" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</span><em><span id="profile-password-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link" id="profile-sessions" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>登录设备</span><em><span id="profile-sessions-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
+          <button type="button" class="settings-link danger" id="profile-delete-account" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg>注销账号</span><em><span id="profile-delete-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link" id="profile-logout" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg>退出登录</span><em><span id="profile-logout-text">未登录</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
         </section>
         <section class="card">
@@ -10106,6 +10129,10 @@ function loadProfile() {
   if (sessionsText) sessionsText.textContent = loggedIn ? '查看与踢下线' : '登录后可用';
   const logoutText = $('#profile-logout-text');
   if (logoutText) logoutText.textContent = loggedIn ? currentUser.email : '未登录';
+  const delBtn = $('#profile-delete-account');
+  if (delBtn) delBtn.disabled = !loggedIn;
+  const delText = $('#profile-delete-text');
+  if (delText) delText.textContent = loggedIn ? '不可恢复' : '登录后可用';
   const accountHint = $('#profile-account-hint');
   if (accountHint) {
     accountHint.textContent = loggedIn
@@ -10488,6 +10515,7 @@ function renderAccount() {
   const admin = currentUser.role === 'admin';
   const adminNav = $('#admin-nav');
   if (adminNav) adminNav.hidden = !admin;
+  if (admin) { refreshAdminBadge(); startAdminBadgePolling(); }
 }
 
 async function refreshAuth() {
@@ -10576,6 +10604,62 @@ async function logoutAccount() {
 }
 $('#account-logout').addEventListener('click', logoutAccount);
 $('#profile-logout').addEventListener('click', logoutAccount);
+
+/* ---------- 注销账号 ---------- */
+// 两步确认：密码 + 把自己的邮箱打一遍。删除不可恢复，误点代价太大。
+function openDeleteAccountDialog() {
+  if (!currentUser) return;
+  const dlg = $('#delete-account-dialog');
+  if (!dlg) return;
+  $('#del-account-error').textContent = '';
+  $('#del-account-password').value = '';
+  $('#del-account-email').value = '';
+  // 只用社交登录的账号没有密码：那一行直接藏起来，别让人对着空框发愁。
+  const pwdRow = $('#del-account-password-row');
+  const needPwd = currentUser.has_password !== false;
+  if (pwdRow) pwdRow.hidden = !needPwd;
+  $('#del-account-email').placeholder = currentUser.email || '';
+  dlg.showModal();
+  (needPwd ? $('#del-account-password') : $('#del-account-email')).focus();
+}
+function closeDeleteAccountDialog() {
+  const dlg = $('#delete-account-dialog');
+  if (dlg?.open) dlg.close();
+  if ($('#del-account-password')) $('#del-account-password').value = '';
+  if ($('#del-account-email')) $('#del-account-email').value = '';
+  if ($('#del-account-error')) $('#del-account-error').textContent = '';
+}
+$('#profile-delete-account').addEventListener('click', openDeleteAccountDialog);
+$('#del-account-close').addEventListener('click', closeDeleteAccountDialog);
+$('#del-account-cancel').addEventListener('click', closeDeleteAccountDialog);
+$('#delete-account-dialog').addEventListener('click', event => {
+  if (event.target === $('#delete-account-dialog')) closeDeleteAccountDialog();
+});
+$('#del-account-confirm').addEventListener('click', async () => {
+  const btn = $('#del-account-confirm');
+  const errEl = $('#del-account-error');
+  const typed = $('#del-account-email').value.trim();
+  errEl.textContent = '';
+  if (typed.toLowerCase() !== String(currentUser?.email || '').toLowerCase()) {
+    errEl.textContent = '邮箱不一致，请原样输入你的注册邮箱';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await api('api/auth/delete-account', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('#del-account-password').value, confirm_email: typed }),
+    });
+    closeDeleteAccountDialog();
+    toast('账号已注销');
+    setTimeout(() => window.location.reload(), 800);
+  } catch (e) {
+    errEl.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $('#account-profile-btn').addEventListener('click', () => {
   showView('settings');
   window.scrollTo(0, 0);
@@ -10999,6 +11083,7 @@ function adminRow(user) {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'mini'; b.textContent = label;
     b.onclick = fn; actions.appendChild(b);
+    return b;
   };
   if (user.status !== 'active') add('通过', () => adminAction(user.id, 'approve'));
   if (user.status !== 'blocked') add('封禁', () => adminAction(user.id, 'block'));
@@ -11020,6 +11105,20 @@ function adminRow(user) {
     if (weak) { toast(weak, 'warn'); return; }
     adminAction(user.id, 'reset-password', { password: value });
   });
+  // 删账号：内容一起删，所以必须让对方把邮箱原样打一遍再执行。
+  add('删除', async () => {
+    const typed = prompt(`删除 ${user.email}？\n\nTA 的全部生成记录、图片视频、素材与提示词都会一起删除，不可恢复。\n\n确认请原样输入邮箱：`, '');
+    if (typed === null) return;
+    try {
+      const r = await api(`api/admin/users/${user.id}/delete`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm_email: typed.trim() }),
+      });
+      const p = r.purged || {};
+      toast(`已删除 ${r.deleted?.email || user.email}：${p.jobs || 0} 个任务 / ${p.files || 0} 个文件`, 'ok');
+      await loadAdmin();
+    } catch (e) { toast(e.message, 'warn'); }
+  }).classList.add('danger');
   row.appendChild(actions);
   return row;
 }
@@ -11097,6 +11196,28 @@ async function loadAdmin() {
   loadAudit();
 }
 
+// 待处理会员申请的红点：侧栏「管理后台」+ 区块标题上的数字。
+// 后台不是常开页面，所以进站查一次、之后每 60 秒查一次；查不到就静默，
+// 不能因为一个装饰性数字弹错误提示。
+let adminBadgeTimer = null;
+async function refreshAdminBadge() {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  try {
+    const data = await api('api/admin/member-requests?status=pending');
+    const n = (data.requests || []).length;
+    const badge = $('#admin-nav-badge');
+    const pill = $('#admin-member-req-count');
+    if (badge) { badge.textContent = n > 9 ? '9+' : String(n); badge.hidden = !n; }
+    if (pill) { pill.textContent = String(n); pill.hidden = !n; }
+    const nav = $('#admin-nav');
+    if (nav) nav.title = n ? `管理后台 · ${n} 条会员申请待处理` : '管理后台';
+  } catch (e) { /* 静默 */ }
+}
+function startAdminBadgePolling() {
+  if (adminBadgeTimer) return;
+  adminBadgeTimer = setInterval(refreshAdminBadge, 60000);
+}
+
 // 会员申请待审列表：同意就直接开通，拒绝只改状态
 async function loadMemberRequests() {
   if (!currentUser || currentUser.role !== 'admin') return;
@@ -11105,6 +11226,8 @@ async function loadMemberRequests() {
   try {
     const data = await api('api/admin/member-requests?status=pending');
     const reqs = data.requests || [];
+    const pill = $('#admin-member-req-count');
+    if (pill) { pill.textContent = String(reqs.length); pill.hidden = !reqs.length; }
     if (!reqs.length) { box.innerHTML = '<p class="hint">暂无待处理的会员申请</p>'; return; }
     box.replaceChildren(...reqs.map(item => {
       const row = document.createElement('div');

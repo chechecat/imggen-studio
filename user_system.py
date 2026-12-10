@@ -570,6 +570,32 @@ class UserStore:
             if status == "blocked":
                 con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
 
+    def count_admins(self) -> int:
+        with self.connect() as con:
+            row = con.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()
+        return int(row[0]) if row else 0
+
+    def delete_user(self, user_id: int) -> dict | None:
+        """彻底删除账号，返回被删的那一行；不存在返回 None。
+
+        只动 users 和它的登录附属数据。名下的任务、文件、素材、提示词
+        在 app 层（这里拿不到路径），由调用方先清干净再调这里；
+        审计日志和积分流水**故意保留** —— 删掉就等于这个人从没存在过，
+        出了事无从追查。用户主键是 AUTOINCREMENT，不会被新账号复用，
+        所以流水里的 user_id 不会指到别人身上。
+        """
+        uid = int(user_id)
+        with self.lock, self.connect() as con:
+            row = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not row:
+                return None
+            user = dict(row)
+            con.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM oauth_identities WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM member_requests WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM users WHERE id=?", (uid,))
+        return user
+
     # ---------- 会员申请（用户发请求，管理员审批）----------
 
     def request_membership(self, user_id: int, note: str = "") -> dict:
@@ -1642,6 +1668,48 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         store.audit(g.user, "auth.change_password", str(g.user.get("uid") or ""), "", ip)
         return jsonify({"ok": True})
 
+    @bp.post("/delete-account")
+    @login_required
+    @csrf_required
+    def delete_account():
+        """用户注销自己的账号：密码 + 把邮箱抄一遍，两样都要对。
+
+        为什么这么严：删账号不可恢复，名下图片视频会一起删掉。
+        一个误点的下拉菜单不该造成这种后果，所以要求“打一遍自己的邮箱”。
+
+        最后一个管理员不许走这条路 —— 后台会再没人能进，
+        想删只能先给别开一个管理员账号。
+        """
+        if g.user.get("role") == "admin" and store.count_admins() <= 1:
+            return jsonify({"error": "你是唯一的管理员，先指定另一个管理员再注销"}), 400
+        data = request.get_json(silent=True) or {}
+        if str(data.get("confirm_email") or "").strip().lower() != str(g.user.get("email") or "").lower():
+            return jsonify({"error": "邮箱不一致，请原样输入你的注册邮箱"}), 400
+        # 社交登录建的账号没有密码：只能靠“抄邮箱”这一步确认，不能要求它输不存在的密码。
+        if has_usable_password(g.user.get("password_hash")):
+            password = str(data.get("password") or "")
+            if not password or not check_password_hash(g.user["password_hash"], password):
+                return jsonify({"error": "密码错误"}), 400
+        uid = int(g.user["id"])
+        label = "%s (%s)" % (g.user.get("uid") or uid, g.user.get("email") or "")
+        # 先删内容再删账号：反过来的话账号没了、文件还在，就再也对不上是谁的了。
+        purge = current_app.extensions.get("purge_user_content")
+        try:
+            stats = purge(uid) if callable(purge) else {}
+        except RuntimeError as exc:
+            # 内容还没删干净就不动账号：留着账号还能重试，删了就再也对不上人。
+            return jsonify({"error": str(exc)}), 409
+        store.delete_user(uid)
+        store.audit(g.user, "user.self_delete", label,
+                    "jobs=%s files=%s bytes=%s materials=%s prompts=%s" % (
+                        stats.get("jobs", 0), stats.get("files", 0), stats.get("bytes", 0),
+                        stats.get("materials", 0), stats.get("prompts", 0)), client_ip())
+        token = request.cookies.get(SESSION_COOKIE, "")
+        store.delete_session(token)
+        resp = jsonify({"ok": True, "purged": stats})
+        resp.delete_cookie(SESSION_COOKIE)
+        return resp
+
     @bp.get("/sessions")
     @login_required
     def sessions():
@@ -1922,6 +1990,50 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         store.delete_user_sessions(internal_id)
         _audit("user.reset_password", internal_id)
         return jsonify({"ok": True})
+
+    @bp.post("/users/<user_id>/delete")
+    @admin_required
+    @csrf_required
+    def delete_account(user_id):
+        """彻底删除一个账号，连带他名下的任务记录、图片视频、素材和提示词。
+
+        二次确认靠“把该账号的邮箱原样抄一遍”——删除不可恢复，
+        后台用户列表里全是并排的小按钮，一次误点不该毁掉一个人的作品。
+
+        两条硬约束：
+        - 不能删自己：删完当场被踢出登录，还得找别人救你；
+        - 不能删最后一个管理员：后台会再没人能进。
+        """
+        internal_id = _internal_id(user_id)
+        target = store.get_user(internal_id)
+        if not target:
+            abort(404, description="用户不存在")
+        if internal_id == int(g.user["id"]):
+            return jsonify({"error": "不能删除当前登录的账号"}), 400
+        if target.get("role") == "admin" and store.count_admins() <= 1:
+            return jsonify({"error": "这是最后一个管理员，删掉后没人能进后台"}), 400
+        data = request.get_json(silent=True) or {}
+        typed = str(data.get("confirm_email") or "").strip().lower()
+        if typed != str(target.get("email") or "").strip().lower():
+            return jsonify({"error": "确认邮箱不匹配", "email": target.get("email") or ""}), 400
+
+        label = "%s (%s)" % (target.get("uid") or internal_id, target.get("email") or "")
+        # 先删内容再删账号：账号先没了、文件却还在，就再也对不上是谁的了。
+        purge = current_app.extensions.get("purge_user_content")
+        try:
+            stats = purge(internal_id) if callable(purge) else {}
+        except RuntimeError as exc:
+            # 内容还没删干净就不动账号：留着账号还能重试，删了就再也对不上人。
+            return jsonify({"error": str(exc)}), 409
+        store.delete_user(internal_id)
+        # 这里不能走 _audit：它会按 id 去查 users，人已经删了，查不到。
+        store.audit(g.user, "user.delete", label,
+                    "jobs=%s files=%s bytes=%s materials=%s prompts=%s" % (
+                        stats.get("jobs", 0), stats.get("files", 0), stats.get("bytes", 0),
+                        stats.get("materials", 0), stats.get("prompts", 0)), client_ip())
+        return jsonify({"ok": True, "deleted": {"uid": target.get("uid"),
+                                                "email": target.get("email")},
+                        "purged": stats})
 
     @bp.get("/audit")
     @admin_required

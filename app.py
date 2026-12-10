@@ -4967,6 +4967,164 @@ def api_history_delete():
     return jsonify({"ok": True})
 
 
+def _purge_meta_file(path: Path, owned) -> int:
+    """把一个 JSON 元数据文件里属于某人的条目删掉，返回删了几条。
+
+    两种格式都存在：头像/姿势是 list，服装/提示词是 dict（键是文件名）。
+    先写临时文件再 replace —— 中途崩了也不会留下半个 JSON 把素材库打挂。
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return 0
+    if isinstance(raw, list):
+        kept = [it for it in raw if not (isinstance(it, dict) and owned(it))]
+        removed = len(raw) - len(kept)
+        out = kept
+    elif isinstance(raw, dict):
+        out = {k: v for k, v in raw.items() if not (isinstance(v, dict) and owned(v))}
+        removed = len(raw) - len(out)
+    else:
+        return 0
+    if not removed:
+        return 0
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return 0
+    return removed
+
+
+def purge_user_content(owner_id: int) -> dict:
+    """删除某人名下的全部内容：任务记录、输出文件、素材、提示词。
+
+    只在「删账号」时调用，调用方必须先拿到明确确认（打一遍邮箱）。
+    匹配条件永远是 owner_id 完全相等 —— owner_id 为空的是内置素材，
+    别人的东西一张都不碰。
+
+    有任务在排队或生成时抛 RuntimeError 拒绝：worker 还在往那个目录写文件，
+    现在删只会留下一半残骸，而且 JOBS 里马上又会冒出新记录。
+    """
+    uid = int(owner_id)
+    stats = {"jobs": 0, "files": 0, "bytes": 0, "materials": 0, "prompts": 0}
+
+    with JOBS_LOCK:
+        mine = [job for job in JOBS.values() if job.get("owner_id") == uid]
+        busy = [job for job in mine if job.get("status") in ("queued", "running")]
+        if busy:
+            raise RuntimeError("该账号还有 %d 个任务在排队或生成，等它结束再删" % len(busy))
+        for job in mine:
+            for it in job.get("items") or []:
+                rel = str(it.get("file") or "")
+                if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.(png|webp|jpg|jpeg|webm|mp4)", rel):
+                    continue
+                path = OUT_DIR / rel
+                try:
+                    if path.is_file():
+                        stats["bytes"] += path.stat().st_size
+                        path.unlink()
+                        stats["files"] += 1
+                except OSError:
+                    pass
+            job_id = str(job.get("id") or "")
+            if job_id:
+                JOBS.pop(job_id, None)
+                stats["jobs"] += 1
+                try:
+                    job_dir = OUT_DIR / job_id
+                    if job_dir.is_dir() and not any(job_dir.iterdir()):
+                        job_dir.rmdir()
+                except OSError:
+                    pass
+        if stats["jobs"]:
+            _save_jobs()
+
+    # 素材：头像 / 姿势 / 服装。先按元数据找出他名下的条目，再删文件、删条目。
+    portrait_stems = [s for s, m in (_portrait_meta() or {}).items()
+                      if isinstance(m, dict) and m.get("owner_id") == uid]
+    for stem in portrait_stems:
+        for ext in (".webp", ".png", ".jpg", ".jpeg"):
+            f = REF_PORTRAIT_DIR / (stem + ext)
+            try:
+                if f.is_file():
+                    stats["bytes"] += f.stat().st_size
+                    f.unlink()
+            except OSError:
+                pass
+        stats["materials"] += 1
+    if portrait_stems:
+        _purge_meta_file(PORTRAIT_META_FILE, lambda it: it.get("owner_id") == uid)
+        _PORTRAIT_META_CACHE["mtime"] = 0.0
+
+    pose_stems = [s for s, m in (_pose_meta() or {}).items()
+                  if isinstance(m, dict) and m.get("owner_id") == uid]
+    for stem in pose_stems:
+        for ext in (".png", ".webp", ".jpg", ".jpeg"):
+            f = REF_POSE_DIR / (stem + ext)
+            try:
+                if f.is_file():
+                    stats["bytes"] += f.stat().st_size
+                    f.unlink()
+            except OSError:
+                pass
+        stats["materials"] += 1
+    if pose_stems:
+        _purge_meta_file(POSE_META_FILE, lambda it: it.get("owner_id") == uid)
+        _POSE_META_CACHE["mtime"] = 0.0
+
+    try:
+        with COSTUME_META_LOCK:
+            owned = [k for k, v in _read_costume_metadata().items()
+                     if isinstance(v, dict) and v.get("owner_id") == uid]
+            for key in owned:
+                f = REF_COSTUME_DIR / (key + ".webp")
+                try:
+                    if f.is_file():
+                        stats["bytes"] += f.stat().st_size
+                        f.unlink()
+                except OSError:
+                    pass
+                stats["materials"] += 1
+            if owned:
+                _purge_meta_file(COSTUME_META_FILE, lambda it: it.get("owner_id") == uid)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 提示词库：正文是 .txt，示例图是 examples/<stem>.webp
+    try:
+        with PROMPT_META_LOCK:
+            names = [n for n, m in _read_prompt_meta().items()
+                     if isinstance(m, dict) and m.get("owner_id") == uid]
+            for name in names:
+                if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+                    continue
+                f = PROMPT_DIR / name
+                try:
+                    if f.is_file():
+                        stats["bytes"] += f.stat().st_size
+                        f.unlink()
+                except OSError:
+                    pass
+                try:
+                    (PROMPT_EXAMPLE_DIR / (Path(name).stem + ".webp")).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                stats["prompts"] += 1
+            if names:
+                _purge_meta_file(PROMPT_META_FILE, lambda it: it.get("owner_id") == uid)
+    except Exception:  # noqa: BLE001
+        pass
+
+    _invalidate_storage_cache(uid)
+    return stats
+
+
+app.extensions["purge_user_content"] = purge_user_content
+
+
 def _timing_stats(vals: list[float]) -> dict:
     vals = sorted(vals)
     if not vals:
