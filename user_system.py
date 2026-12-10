@@ -140,6 +140,11 @@ THROTTLE_BASE_LOCK = 60          # 秒
 THROTTLE_MAX_LOCK = 900          # 15 分钟封顶
 THROTTLE_DECAY = 6 * 3600        # 最后一次失败后 6 小时无动作，计数归零
 
+# 单用户最多保留几个有效会话（超出踢最旧的）。
+# 取 10：一个人常有手机+平板+公司电脑+家里电脑，再留几个备用；超过 10 基本是
+# 反复登录或用工具刷，没有保留价值，反而是 cookie 泄露后的风险面。
+MAX_SESSIONS_PER_USER = 10
+
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -423,11 +428,20 @@ class UserStore:
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(timespec="seconds")
         with self.lock, self.connect() as con:
+            # 先清过期记录：sessions 只增不减会无限长大。
+            con.execute("DELETE FROM sessions WHERE expires_at<=?", (utcnow(),))
             con.execute(
                 "INSERT INTO sessions (user_id, token_hash, csrf_token, expires_at, ip, user_agent, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (user_id, token_hash, csrf, expires, ip, user_agent, utcnow()),
             )
+            # 单用户会话上限：超出就踢最旧的。
+            # 不设上限的后果：cookie 泄了之后旧会话永远有效（实测管理员积到 52 个）。
+            stale = con.execute(
+                "SELECT id FROM sessions WHERE user_id=? ORDER BY created_at DESC, id DESC "
+                "LIMIT -1 OFFSET ?", (user_id, MAX_SESSIONS_PER_USER)).fetchall()
+            if stale:
+                con.executemany("DELETE FROM sessions WHERE id=?", [(r[0],) for r in stale])
         return token, csrf
 
     def _session_row(self, token: str):
@@ -549,6 +563,12 @@ class UserStore:
                                   (user_id, keep_hash))
             else:
                 cur = con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            return cur.rowcount
+
+    def revoke_all_sessions(self, user_id: int) -> int:
+        """管理员强制下线：删掉该用户全部会话，包括他当前的。"""
+        with self.lock, self.connect() as con:
+            cur = con.execute("DELETE FROM sessions WHERE user_id=?", (int(user_id),))
             return cur.rowcount
 
     def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
@@ -939,6 +959,31 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             uses = 1
         code = store.create_invite(g.user["id"], uses)
         return jsonify({"code": code, "uses_left": uses}), 201
+
+    @bp.get("/users/<user_id>/sessions")
+    @admin_required
+    def user_sessions(user_id):
+        """管理员看某人的登录设备（不包含 token_hash）。"""
+        internal_id = _internal_id(user_id)
+        token = request.cookies.get(SESSION_COOKIE, "")
+        current = store.session_id_for_token(token)
+        rows = store.list_sessions(internal_id)
+        for row in rows:
+            row["current"] = row["id"] == current
+        return jsonify({"sessions": rows})
+
+    @bp.post("/users/<user_id>/force-logout")
+    @admin_required
+    @csrf_required
+    def force_logout(user_id):
+        """强制下线：踢掉该用户全部会话，不封禁账号。
+
+        用于“密码可能泄露、但还没确认违规”——封禁会连带禁止登录，
+        而这里只想让旧会话立刻失效、让他重新登录。
+        """
+        internal_id = _internal_id(user_id)
+        removed = store.revoke_all_sessions(internal_id)
+        return jsonify({"ok": True, "removed": removed})
 
     @bp.post("/invites/<code>/revoke")
     @admin_required

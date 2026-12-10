@@ -5271,6 +5271,39 @@ def _no_cache(resp):
     return resp
 
 
+# 安全响应头。
+# CSP 逐步收紧：站点用了大量内联 <script> 和 innerHTML，直接上 script-src 'self'
+# 会把界面打挂。所以先只开“不影响脚本执行”的指令：
+#   frame-ancestors 'none' —— 禁止被任何页面 iframe 嵌套（防点击劫持）
+#   base-uri 'self'        —— 防 <base> 标签把相对路径改到外部
+#   form-action 'self'     —— 表单只能提交回本站
+#   object-src 'none'      —— 禁 Flash/插件这类老式嵌入
+# script-src 先不写（=不限制），避免误伤内联脚本。
+CSP_POLICY = (
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "object-src 'none'"
+)
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    # 站上可能有图片/视频直链，限制敏感能力但保留摄像头/麦克风以外的常用项。
+    resp.headers.setdefault("Permissions-Policy",
+                            "camera=(), microphone=(), geolocation=(), payment=()")
+    # HSTS 只对 HTTPS 响应有意义；回源是 http，靠 X-Forwarded-Proto 判断。
+    proto = (request.headers.get("X-Forwarded-Proto") or request.scheme or "").lower()
+    if proto == "https":
+        resp.headers.setdefault("Strict-Transport-Security",
+                                "max-age=31536000; includeSubDomains")
+    return resp
+
+
 _start_recovery()   # 模块末尾调用：此时所有依赖函数都已定义
 
 
