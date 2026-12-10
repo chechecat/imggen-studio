@@ -8003,7 +8003,10 @@ function renderQueueList(target, running, waiting, limit, showMetadata = false) 
   const visibleRunning = running.slice(0, limit);
   const visibleWaiting = waiting.slice(0, limit - visibleRunning.length);
   target.replaceChildren();
-  for (const [title, entries] of [['正在生成', visibleRunning], [`等待队列（${waiting.length}）`, visibleWaiting]]) {
+  for (const [title, entries] of [
+    ['正在生成', visibleRunning],
+    [waiting.length ? `等待队列（${waiting.length}）` : '等待队列', visibleWaiting],
+  ]) {
     if (!entries.length) continue;
     const heading = document.createElement('div');
     heading.className = 'queue-heading';
@@ -8882,7 +8885,34 @@ function refreshWorkbenchActivity() {
     return;
   }
   resetProgress();
-  renderWorkbenchStatus(waiting.length ? { text: '排队中' } : null);
+  // 队列透明度：排队时要告诉用户“为什么在等”，否则看起来像卡死
+  const ahead = waiting.map(id => state.workbenchJobs.get(id)?.job?.queue_ahead).find(Boolean);
+  renderWorkbenchStatus({ text: waiting.length ? (queueAheadText(ahead) || '排队中') : '' });
+}
+
+// "前面还有 1 人的 20 张 · 约 9 分钟"。只拿到计数，不涉及别人生成什么
+function queueAheadText(ahead) {
+  if (!ahead) return '';
+  const parts = [];
+  if (ahead.ahead_jobs > 0) parts.push(`${ahead.ahead_jobs} 个任务`);
+  if (ahead.ahead_items > 0) parts.push(`${ahead.ahead_items} 张`);
+  if (!parts.length) return '排队中';
+  let text = '前面还有 ' + parts.join(' · ');
+  if (ahead.estimated && Number.isFinite(ahead.eta_seconds) && ahead.eta_seconds > 0) {
+    text += ' · 约 ' + humanWait(ahead.eta_seconds);
+  } else if (ahead.eta_seconds === null || ahead.estimated === false) {
+    text += ' · 时间待估';
+  }
+  return text;
+}
+
+function humanWait(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  return `${h} 小时 ${m % 60} 分`;
 }
 $('#dl').addEventListener('click', async () => {
   const file = state.lastFile;

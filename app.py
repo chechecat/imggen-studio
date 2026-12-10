@@ -260,6 +260,11 @@ def compose_prompt(has_identity: bool, has_pose: bool, user: str,
     parts.append("[Output Requirements]\nMaintain natural anatomy, realistic proportions, and visual consistency.")
     return "\n\n".join(parts)
 MAX_ITEMS = 50
+# 单次提交上限。一个 job 内部是串行跑的，中途不让位；实测单张 26–30 秒，
+# 50 张会独占后端近半小时，别的人在这期间看不到任何“前面有人在跑”的提示。
+MAX_ITEMS_PER_JOB = int(os.environ.get("MAX_ITEMS_PER_JOB", "10"))
+# 每人同时“排队中”的任务数上限，防止一个人把队列占满。
+MAX_QUEUED_PER_USER = int(os.environ.get("MAX_QUEUED_PER_USER", "2"))
 
 # 传输配置：直连本机→远端只有 5–12KB/s，超过阈值的文件直接走 HF 桶
 HF_CLI = "/root/venv/bin/hf"
@@ -540,6 +545,76 @@ def _dispatch_generations(key: tuple[str, str]) -> None:
 
 def _generation_position(job: dict) -> dict:
     return {"id": job["id"], "queue_order": job.get("queue_order"), "queue_revision": job.get("queue_revision", 0)}
+
+
+def _job_eta_seconds(job: dict) -> float | None:
+    """估算一个 job 还要跑多久（含它自己的每一项）。
+
+    用 timings.log 里同 (路线,步数) 的历中位数；样本不足就用全体已成功
+    任务的中位数。估不出来就返回 None，宁可不说也不要乱说。
+    """
+    total_items = len(job.get("items") or [])
+    done = sum(1 for it in (job.get("items") or []) if it.get("status") == "done")
+    remain = max(0, total_items - done)
+    if remain == 0:
+        return 0.0
+    buckets = _eta_buckets()
+    key = _eta_key(job.get("route"), (job.get("params") or {}).get("steps"))
+    vals = _recent_samples(buckets.get(key, []))
+    if len(vals) < ETA_MIN_SAMPLES:
+        pooled: list[float] = []
+        for v in buckets.values():
+            pooled.extend(_recent_samples(v))
+        vals = _recent_samples(pooled)
+    if not vals:
+        return None
+    vals = sorted(vals)
+    median = vals[len(vals) // 2]
+    return float(median) * remain
+
+
+def _queue_ahead_for(job: dict) -> dict | None:
+    """这个 job 前面还有多少人在等 / 多少张图 / 大约多久。
+
+    只返回计数，不泄露别人的任务内容：
+    前端需要知道“为什么我在等”，但不需要知道别人在生成什么。
+    只统计同一后端（platform+instance）的队列，因为不同实例互不阻塞。
+    """
+    if job.get("status") != "queued":
+        return None
+    key = _generation_key(job)
+    my_order = job.get("queue_order") or 0
+    ahead_jobs = 0
+    ahead_items = 0
+    eta_seconds = 0.0
+    eta_known = True
+    for other in _queued_generations(key):
+        if (other.get("queue_order") or 0) >= my_order or other["id"] == job["id"]:
+            continue
+        ahead_jobs += 1
+        ahead_items += len(other.get("items") or [])
+        est = _job_eta_seconds(other)
+        if est is None:
+            eta_known = False
+        else:
+            eta_seconds += est
+    # 正在跑的那个不占 queue_order，也要算进去
+    for other in JOBS.values():
+        if other["id"] == job["id"] or other.get("status") != "running":
+            continue
+        if _generation_key(other) != key:
+            continue
+        est = _job_eta_seconds(other)
+        if est is None:
+            eta_known = False
+        else:
+            eta_seconds += est
+    return {
+        "ahead_jobs": ahead_jobs,
+        "ahead_items": ahead_items,
+        "eta_seconds": round(eta_seconds) if eta_known else None,
+        "estimated": eta_known,
+    }
 JOBS_FILE = APP_DIR / "data" / "jobs.json"
 JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
 
@@ -2200,8 +2275,11 @@ def _public(job: dict) -> dict:
     return {
         **_generation_position(job),
         "status": job["status"],
+        # 队列透明度：前面还有几个人/多少张/大约多久。只给计数，不泄露内容
+        "queue_ahead": _queue_ahead_for(job),
+        "items_total": len(job.get("items") or []),
         "cancel_requested": bool(job.get("cancel")) and job["status"] == "running",
-        "error": job["error"],
+        "error": job.get("error"),
         "total": job["total"],
         "done": job["done"],
         "failed": job["failed"],
@@ -4196,6 +4274,15 @@ def api_create():
     quota_err = _check_storage_quota(g.user)
     if quota_err:
         return quota_err
+    # 排队配额前置检查：已满额就直接拒，不必等走到后面才报错，也不该白做后续工作
+    with JOBS_LOCK:
+        my_queued = sum(1 for j in JOBS.values()
+                        if j.get("owner_id") == g.user.get("id") and j["status"] == "queued")
+    if my_queued >= MAX_QUEUED_PER_USER:
+        return jsonify({
+            "error": f"你已有 {my_queued} 个任务在排队（上限 {MAX_QUEUED_PER_USER}）。"
+                     f"等前面的跑完再提交吧。"
+        }), 429
     instance_id = request.form.get("instance_id", "").strip()
     route = request.form.get("route", "t2i")
     prompt_text = request.form.get("prompt_text", "")
@@ -4284,6 +4371,13 @@ def api_create():
             it["post_content"] = content
     if len(items) > MAX_ITEMS:
         return jsonify({"error": f"单次最多 {MAX_ITEMS} 张"}), 400
+
+    # 公平性限制：一个 job 内是串行的，批量太大就相当于把后端包了
+    if len(items) > MAX_ITEMS_PER_JOB:
+        return jsonify({
+            "error": f"单次最多 {MAX_ITEMS_PER_JOB} 张（本次 {len(items)} 张）。"
+                     f"需要更多请分几次提交，避免长时间占用后端。"
+        }), 400
 
     job = {
         "id": job_id,
