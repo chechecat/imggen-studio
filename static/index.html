@@ -590,8 +590,10 @@ body.nsfw-on .nsfw-media:not(.revealed){filter:blur(18px);transform:scale(1.01)}
    含义靠 title + aria-label 表达，不再往按钮里塞汉字——
    汉字宽度固定不住，会撑破圆角框，也让这一排看着不齐。
    开启态只靠 aria-pressed 上色，图标本身不变。*/
-.lb-header-actions #lb-compare[aria-pressed="true"]{background:rgba(124,103,242,.34);border-color:#9f8ae9b3;color:#cbb8f2}
-.lb-header-actions #lb-compare[aria-pressed="true"]:hover{background:rgba(124,103,242,.46)}
+/* 选中态：两个可切换按钮共用一套紫色高亮（对比开启 / 水印已隐藏）。
+   之前只有对比按钮有这条规则，水印按钮点了外观毫无变化。*/
+.lb-header-actions :is(#lb-compare, #lb-watermark)[aria-pressed="true"]{background:rgba(124,103,242,.34);border-color:#9f8ae9b3;color:#cbb8f2}
+.lb-header-actions :is(#lb-compare, #lb-watermark)[aria-pressed="true"]:hover{background:rgba(124,103,242,.46)}
 #lb-watermark[hidden]{display:none}
 .lb-header-actions .studio-icon{width:18px;height:18px;stroke-width:1.8}
 .lb-header-actions button:hover{background:#ffffff1c}
@@ -2108,7 +2110,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
     <div class="lb-header-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><span>作品详情</span><span class="lb-badge" id="lb-mode-badge" hidden></span></div>
     <div class="lb-header-actions">
       <button type="button" id="lb-compare" hidden aria-pressed="false" aria-label="对比原图" title="对比原图"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></button>
-      <button type="button" id="lb-watermark" hidden aria-label="隐藏水印" title="隐藏水印"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg></button>
+      <button type="button" id="lb-watermark" hidden aria-pressed="false" aria-label="隐藏水印" title="隐藏水印"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg></button>
       <button type="button" id="lb-download" title="下载"><svg class="studio-icon" aria-hidden="true"><use href="#studio-download"></use></svg></button>
       <button type="button" id="lb-close" title="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
     </div>
@@ -2773,6 +2775,19 @@ function lbOriginalSrc(src) {
   u.searchParams.set('preview', 'original');
   return u.href;
 }
+// 水印按钮的唯一状态入口：文案、可读名称、按下态三样必须同时更新。
+// 分散在三处各写一遍，已经漏过一次（aria-pressed 从没被设过，
+// 所以按钮点了外观毫无变化）。
+// 语义：aria-pressed=true 表示“水印已隐藏”（即正在看原件），
+// 与按钮名“隐藏水印”一致，读屏会念成“隐藏水印，已按下”。
+function applyWatermarkButton(hidden) {
+  const btn = $('#lb-watermark');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(Boolean(hidden)));
+  const label = hidden ? '显示水印' : '隐藏水印';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
 
 // 默认关闭。之前默认开启，把大图切成上下两半（上=原图，下=结果）：
 // 同一个场景出现两次，再加上两边各自的水印格，很容易被误认为
@@ -2974,8 +2989,7 @@ function openLightbox(url, cap, ctx, expand, nav) {
     /\.(png|webp|jpe?g)$/i.test(media.pathname) ? media.href : '';
   const watermarkButton = $('#lb-watermark');
   watermarkButton.hidden = !lbWatermarkedSrc;
-  watermarkButton.title = '隐藏水印';
-  watermarkButton.setAttribute('aria-label', '隐藏水印');
+  applyWatermarkButton(false);
   if (nav && Array.isArray(nav.list)) {
     lbNavList = nav.list;
     lbNavIndex = nav.index;
@@ -3010,9 +3024,7 @@ function openLightbox(url, cap, ctx, expand, nav) {
     const wmHidden = Boolean(lbWatermarkedSrc) && lbWatermarkHidden();
     const plainSrc = lbWatermarkedSrc || url;
     img.src = wmHidden ? lbOriginalSrc(plainSrc) : plainSrc;
-    const wmLabelNow = wmHidden ? '显示水印' : '隐藏水印';
-    watermarkButton.title = wmLabelNow;
-    watermarkButton.setAttribute('aria-label', wmLabelNow);
+    applyWatermarkButton(wmHidden);
   }
   $('#lb-cap').textContent = cap || '';
   const db = $('#lb-detail-body');
@@ -3166,10 +3178,7 @@ $('#lb-watermark').addEventListener('click', () => {
   const showingWm = image.src === lbWatermarkedSrc;
   image.src = showingWm ? lbOriginalSrc(lbWatermarkedSrc) : lbWatermarkedSrc;
   saveLbWatermarkHidden(showingWm);
-  const wmLabel = showingWm ? '显示水印' : '隐藏水印';
-  const wmBtn = $('#lb-watermark');
-  wmBtn.title = wmLabel;
-  wmBtn.setAttribute('aria-label', wmLabel);
+  applyWatermarkButton(showingWm);
 });
 $('#lb-download').addEventListener('click', () => {
   const image = $('#lb-img'), video = $('#lb-video');
