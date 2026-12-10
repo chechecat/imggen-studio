@@ -215,3 +215,44 @@ Cloudflare 又会剥掉源站的 ETag，浏览器只能退回 If-Modified-Since�
 
 改了 `login.html` 或 OAuth 环境变量后无需额外步骤：文件按 mtime 缓存，
 provider 列表每次渲染时现查。
+
+## 登录页「整页先偏下、然后往上弹」（2026-12-10，第二轮）
+
+**症状**：上一轮 CLS 已经报 0，但 Windows Chrome 里打开登录页，卡片先在页面下方，
+不到一秒又跳上去。
+
+**CLS 为什么看不出来**：这次不是「元素相对视口位移」那类事故，而是两个机制叠在一起：
+
+1. **居中容器是 body 本身**。原样式 `body { min-height:100dvh; display:grid; place-items:center }`，
+   body 高度是 auto，文档一变高居中就重算。实测：往 body 末尾插一个 120px 的块，
+   `.auth-shell` 的 top **177 → 68（-109px）**。也就是说 Cloudflare 检测脚本、
+   浏览器扩展只要往 body 里塞任何有高度的节点，整张卡片就上移一百多像素。
+2. **HTML 是分批到达的**。慢网下浏览器边收边排版，卡片先只有半截（矮 → 居中位置靠下），
+   后面的字节到了再长高。
+
+限速实测（本地快照 + CDP `Network.emulateNetworkConditions`，1536×864，量「卡片可见期间 top/sh 变化次数」）：
+
+| 限速 | 修复前 | 修复后 |
+|---|---|---|
+| 24 KB/s | **2 次**：top 369→193→177，高度 126→477→510 | **0 次**，首个可见帧就是 top 177 / h 510 |
+| 6 KB/s | **2 次**：同上 | **0 次** |
+| 不限速（390×844） | 0 次（top 78 / h 688） | 0 次，几何完全一致 |
+
+**修法**（`static/login.html`）：
+
+- 卡片包进 `.auth-frame`：`position:fixed` + `height:100dvh` + `overflow:auto`，
+  `.auth-shell { margin:auto }` 居中。位置只由视口决定，文档长高或 body 被插节点都不影响；
+  这个层带背景（`background:inherit`），顺带把别人塞进 body 的东西挡在后面。
+  body 只剩字体/文字颜色/画布背景，不再承担居中。
+- `.auth-boot .auth-shell { visibility:hidden }`，head 里加类、`</main>` 之后立刻去掉：
+  卡片等自己的 HTML 到齐再一次性显示在最终位置。head 里留 4 秒兜底定时器，
+  防止末尾脚本没执行时一直白屏。
+- 1536×864、390×844 两个视口逐一比过截图，修复前后**逐像素完全一致**（0 像素差），
+  也就是说外观没动，只是不再「边长高边跳」。
+
+**守住它的测试**：`tests/test_login_layout_stability.py`（9 条）—— 居中容器必须是固定层、
+body 不许退回 grid 居中、卡片必须在 `</main>` 之后才可见、兜底定时器必须在、
+按钮/输入框不能被结构改动弄丢。
+
+**注意**：`visibility:hidden` 期间卡片仍然占据布局，所以「不可见时长高」不算用户看到的跳 ——
+判断这类问题必须区分「可见期变化」和「不可见期变化」，只看 CLS 或只看首帧高度都不行。

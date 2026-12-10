@@ -4,6 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 · 艺术工坊</title>
+<script>
+  /* 卡片先藏起来，等它自己的 HTML 全部到齐再一次性显示。
+     原因：慢网下 HTML 是分批到达的，浏览器边收边排版 ——
+     卡片先只有半截（矮 = 居中位置靠下），后面的字节到了再长高，
+     视觉上就是"整页先偏下、然后往上弹一下"。
+     4 秒兜底：万一末尾脚本没跑到（代理截断等），也不会一直白屏。*/
+  document.documentElement.classList.add('auth-boot');
+  setTimeout(function () {
+    document.documentElement.classList.remove('auth-boot');
+  }, 4000);
+</script>
+<style>.auth-boot .auth-shell { visibility: hidden; }</style>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGE2Y2ZmIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiNiMDZhYjMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjhmYzgiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHJ4PSIxMiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yMCA5LjVjLTYuNiAwLTExLjUgNC4zLTExLjUgOS44IDAgNC45IDMuNSA3LjcgNy4yIDcuNyAxLjUgMCAyLjQtLjggMi40LTIgMC0uNy0uMy0xLjItLjMtMS45IDAtMSAuOC0xLjggMi0xLjhoMi41YzQuNSAwIDguMi0yLjkgOC4yLTYuNyAwLTMuMS0zLjktNS4xLTEwLjUtNS4xeiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PGNpcmNsZSBjeD0iMTQuOCIgY3k9IjE0LjkiIHI9IjEuMiIgZmlsbD0iI2ZmZiIvPjxjaXJjbGUgY3g9IjE5LjkiIGN5PSIxMy4yIiByPSIxLjIiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIyNC42IiBjeT0iMTUuNSIgcj0iMS4yIiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTI5LjQgMjMuOGwuOSAyLjEgMi4xLjktMi4xLjktLjkgMi4xLS45LTIuMS0yLjEtLjkgMi4xLS45eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==">
 <style>
   :root {
@@ -21,12 +33,9 @@
     --ok-bg: #edf9f3;
   }
   * { box-sizing: border-box; }
+  html { height: 100%; }
   body {
     margin: 0;
-    min-height: 100dvh;
-    display: grid;
-    place-items: center;
-    padding: 20px;
     color: var(--ink);
     font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
     background:
@@ -34,7 +43,25 @@
       radial-gradient(760px 480px at 88% 92%, #f9e6f6 0%, transparent 58%),
       var(--bg);
   }
+  /* 卡片居中放在一个"钉在视口上"的层里，而不是用 body 的 grid 居中。
+     为什么：body 的 height:auto + min-height:100dvh 意味着文档一旦长高，
+     居中重新计算，卡片就会往上跑 —— 以前插一个 120px 的节点就能把它顶上去 109px。
+     现在卡片位置只由视口决定：文档长高、body 里被 CSS 扩展/检测脚本插入节点，都不影响。
+     这个层带背景，顺带把别人往 body 里塞的东西挡在后面。*/
+  .auth-frame {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    padding: 20px;
+    overflow: auto;
+    background: inherit;
+  }
   .auth-shell {
+    margin: auto;
     width: min(920px, 100%);
     display: grid;
     grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
@@ -277,6 +304,7 @@
 </style>
 </head>
 <body>
+  <div class="auth-frame">
   <main class="auth-shell">
     <section class="brand-pane" aria-label="产品介绍">
       <div>
@@ -368,6 +396,12 @@
 
     </section>
   </main>
+  </div>
+
+  <script>
+    /* 走到这里说明卡片的 HTML 已经完整，可以显示在最终位置了 */
+    document.documentElement.classList.remove('auth-boot');
+  </script>
 
   <script>
     const $ = (s) => document.querySelector(s);
