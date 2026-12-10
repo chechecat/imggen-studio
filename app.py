@@ -263,8 +263,13 @@ MAX_ITEMS = 50
 # 单次提交上限。一个 job 内部是串行跑的，中途不让位；实测单张 26–30 秒，
 # 50 张会独占后端近半小时，别的人在这期间看不到任何“前面有人在跑”的提示。
 MAX_ITEMS_PER_JOB = int(os.environ.get("MAX_ITEMS_PER_JOB", "10"))
-# 每人同时“排队中”的任务数上限，防止一个人把队列占满。
-MAX_QUEUED_PER_USER = int(os.environ.get("MAX_QUEUED_PER_USER", "2"))
+# 每人同时排队任务数上限（次要限制，防止堆很多 1 张的任务）。
+# 真正的公平约束是下面的“排队总张数”。
+MAX_QUEUED_PER_USER = int(os.environ.get("MAX_QUEUED_PER_USER", "10"))
+# 每人同时排队的【总张数】上限。
+# 一个 job 内 items 串行、中途不让位，所以按张数卡才真正限制了独占时长：
+# 10 张 ≈ 5 分钟。只卡任务个数是不够的（10 个任务×10 张 = 100 张 ≈ 47 分钟）。
+MAX_QUEUED_ITEMS_PER_USER = int(os.environ.get("MAX_QUEUED_ITEMS_PER_USER", "10"))
 
 # 传输配置：直连本机→远端只有 5–12KB/s，超过阈值的文件直接走 HF 桶
 HF_CLI = "/root/venv/bin/hf"
@@ -4276,8 +4281,11 @@ def api_create():
         return quota_err
     # 排队配额前置检查：已满额就直接拒，不必等走到后面才报错，也不该白做后续工作
     with JOBS_LOCK:
-        my_queued = sum(1 for j in JOBS.values()
-                        if j.get("owner_id") == g.user.get("id") and j["status"] == "queued")
+        mine = [(j.get("queue_order") or 0, len(j.get("items") or [])) for j in JOBS.values()
+                if j.get("owner_id") == g.user.get("id") and j["status"] == "queued"]
+    my_queued = len(mine)
+    my_queued_items = sum(n for _, n in mine)
+    last_order = max((o for o, _ in mine), default=0)
     if my_queued >= MAX_QUEUED_PER_USER:
         return jsonify({
             "error": f"你已有 {my_queued} 个任务在排队（上限 {MAX_QUEUED_PER_USER}）。"
@@ -4371,6 +4379,15 @@ def api_create():
             it["post_content"] = content
     if len(items) > MAX_ITEMS:
         return jsonify({"error": f"单次最多 {MAX_ITEMS} 张"}), 400
+
+    # 真正的公平约束：排队总张数。单卡张数不够 —— 10 个任务×10 张 = 100 张。
+    # 放在单次上限之前：这个原因更贴近“为什么现在不能交”，优先告知。
+    if my_queued_items + len(items) > MAX_QUEUED_ITEMS_PER_USER:
+        return jsonify({
+            "error": f"排队中的图一共最多 {MAX_QUEUED_ITEMS_PER_USER} 张。"
+                     f"你现在已排 {my_queued_items} 张，本次 {len(items)} 张会超上限，"
+                     f"等前面的跑完再提交吧。"
+        }), 429
 
     # 公平性限制：一个 job 内是串行的，批量太大就相当于把后端包了
     if len(items) > MAX_ITEMS_PER_JOB:

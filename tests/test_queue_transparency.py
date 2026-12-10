@@ -154,3 +154,74 @@ def test_other_users_queue_does_not_count_against_me(jobs, monkeypatch):
                    if j.get("owner_id") == studio.g.user.get("id")
                    and j["status"] == "queued")
     assert mine == 0
+
+
+# ---------- 排队总张数上限（真正的公平约束）----------
+
+def _stub_backend(monkeypatch):
+    """桩掉后端连通性检查（真实场景下它先于配额检查，属正确顺序）。"""
+    monkeypatch.setattr(studio, "_ssh", lambda *a, **k: (0, "ok", ""))
+    monkeypatch.setattr(studio, "autodl_save", lambda *a, **k: None)
+    monkeypatch.setattr(studio, "autodl_config", lambda: {"host": "h", "port": 1})
+
+
+def _save_png(folder, name="a.png"):
+    from PIL import Image as _I
+    p = folder / name
+    _I.new("RGB", (8, 8)).save(p)
+    return p
+
+
+def test_total_queued_items_cap(jobs, monkeypatch, tmp_path):
+    """只卡任务个数不够：10 个任务×10 张 = 100 张。要按总张数卡。"""
+    monkeypatch.setattr(studio, "MAX_ITEMS_PER_JOB", 10)
+    monkeypatch.setattr(studio, "MAX_QUEUED_PER_USER", 10)
+    monkeypatch.setattr(studio, "MAX_QUEUED_ITEMS_PER_USER", 10)
+    login(monkeypatch, ALICE)
+    jobs["q1"] = job("q1", 2, 6, 1)
+    png = _save_png(tmp_path)
+
+    with studio.app.test_request_context("/api/jobs", method="POST",
+                                        data={"route": "edit", "platform": "autodl"}):
+        monkeypatch.setattr(studio, "plan_items",
+                            lambda *a, **k: [{"image": str(png)}] * 5)
+        _stub_backend(monkeypatch)
+        result = studio.api_create()
+    _p, code = (result if isinstance(result, tuple) else (result, 200))
+    assert code == 429
+    assert "排队中的图" in _p.get_json()["error"]
+
+
+def test_total_queued_items_allows_exactly_at_cap(jobs, monkeypatch):
+    """已排 6 + 本次 4 = 10，正好到上限，应允许。"""
+    monkeypatch.setattr(studio, "MAX_QUEUED_ITEMS_PER_USER", 10)
+    monkeypatch.setattr(studio, "MAX_QUEUED_PER_USER", 10)
+    login(monkeypatch, ALICE)
+    jobs["q1"] = job("q1", 2, 6, 1)
+
+    with studio.app.test_request_context("/api/jobs", method="POST"):
+        monkeypatch.setattr(studio, "plan_items", lambda *a, **k: [{}] * 4)
+        monkeypatch.setattr(studio, "autodl_config", lambda: {"host": "h", "port": 1})
+        result = studio.api_create()
+    _p, code = (result if isinstance(result, tuple) else (result, 200))
+    assert code != 429
+
+
+def test_running_job_does_not_consume_queued_quota(jobs, monkeypatch):
+    """正在跑的已不在排队中，不占排队配额。"""
+    monkeypatch.setattr(studio, "MAX_QUEUED_ITEMS_PER_USER", 10)
+    login(monkeypatch, ALICE)
+    jobs["r"] = job("r", 2, 8, 0, status="running")
+
+    with studio.app.test_request_context("/api/jobs", method="POST"):
+        monkeypatch.setattr(studio, "plan_items", lambda *a, **k: [{}] * 10)
+        monkeypatch.setattr(studio, "autodl_config", lambda: {"host": "h", "port": 1})
+        result = studio.api_create()
+    _p, code = (result if isinstance(result, tuple) else (result, 200))
+    assert code != 429
+
+
+def test_default_caps_match_intent():
+    """默认值：单人排队总量 10 张。"""
+    assert studio.MAX_QUEUED_ITEMS_PER_USER == 10
+    assert studio.MAX_ITEMS_PER_JOB <= studio.MAX_QUEUED_ITEMS_PER_USER
