@@ -641,7 +641,7 @@ JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
 JOBS_FLUSH_INTERVAL = 2.0
 _JOBS_WRITE_LOCK = threading.Lock()
 _JOBS_PENDING_LOCK = threading.Lock()
-_JOBS_PENDING: dict = {"dirty": False, "timer": None}
+_JOBS_PENDING: dict = {"dirty": False, "timer": None}
 
 # jobs.json 拆分：把"还会变"和"已经冻住"的任务分开写。
 #
