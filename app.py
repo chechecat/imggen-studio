@@ -54,9 +54,12 @@ SSH_KEY = os.environ.get("SSH_KEY", str(Path.home() / ".ssh" / "id_ed25519"))
 
 # SSH 连接复用：把 prepare/upload/fetch 里的多次握手合并成一次。
 # 实测跨境 RackNerd→AutoDL 单次握手 3.7–4.6 秒，一个任务要建 3 次以上连接。
-SSH_MUX_DIR = Path(os.environ.get("SSH_MUX_DIR", "/root/.ssh/imggen-mux"))
+# 默认放在应用目录下：服务以 imggen 用户跑，/root/.ssh 它写不进去。
+# 踩过一次：目录是 root 0700，_ssh_mux_opts 建不了 socket 就静默返回空参数，
+# 多路复用整个失效，每次 SSH 都重握手 3 秒 —— 一个任务十几次调用，白烧十几秒。
+SSH_MUX_DIR = Path(os.environ.get("SSH_MUX_DIR") or (APP_DIR / ".ssh-mux"))
 SSH_MUX = os.environ.get("SSH_MUX", "1") != "0"
-SSH_MUX_PERSIST = os.environ.get("SSH_MUX_PERSIST", "300")
+SSH_MUX_PERSIST = os.environ.get("SSH_MUX_PERSIST", "3600")
 
 
 def _ssh_mux_opts(suffix: str = "") -> list[str]:
@@ -66,11 +69,21 @@ def _ssh_mux_opts(suffix: str = "") -> list[str]:
     """
     if not SSH_MUX:
         return []
+    global SSH_MUX_DIR
     try:
         SSH_MUX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(SSH_MUX_DIR, 0o700)
     except OSError:
-        return []
+        # 配错目录不该让复用静默失效（那正是慢的原因），退回自己可写的临时目录。
+        # os.getuid 在 Windows 上没有（本机开发会跑测试），取不到就用 0。
+        who = getattr(os, "getuid", lambda: 0)()
+        fallback = Path(tempfile.gettempdir()) / f"imggen-mux-{who}"
+        try:
+            fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(fallback, 0o700)
+            SSH_MUX_DIR = fallback
+        except OSError:
+            return []
     name = "%C" if not suffix else f"%C-{suffix}"
     return [
         "-o", "ControlMaster=auto",
@@ -1973,7 +1986,7 @@ def _remote_to_webp(host: str, port: int, remote_png: str, py: str = REMOTE_PY,
 
 GEN_DONE_MARK = ".done"
 GEN_LOG = "gen.log"
-GEN_POLL = float(os.environ.get("GEN_POLL", "3"))
+GEN_POLL = float(os.environ.get("GEN_POLL", "1"))
 
 
 def _ssh_mux_path() -> str | None:
@@ -2061,6 +2074,7 @@ def _run_detached(host: str, port: int, command: str, marker_dir: str,
     """
     tag = f"imggen-gen-{Path(marker_dir).name}"
     launch = _detach_launch_line(marker_dir, command, tag)
+    t_launch = time.time()
     try:
         rc, out, err = _ssh(host, port, launch, timeout=45)
     except subprocess.TimeoutExpired:
@@ -2079,19 +2093,27 @@ def _run_detached(host: str, port: int, command: str, marker_dir: str,
                 raise RuntimeError("启动生成任务超时：链路不稳定，请稍后重试") from None
     if rc != 0:
         raise RuntimeError("无法在生成后端启动任务：" + (err or out).strip()[:200])
+    mark_timing(job, "launch", time.time() - t_launch)
 
     q = shlex.quote
     done = f"{marker_dir}/{GEN_DONE_MARK}"
     logfile = f"{marker_dir}/{GEN_LOG}"
     interval = GEN_POLL if poll is None else poll
     deadline = time.time() + timeout
+    polls = 0
     while time.time() < deadline:
         time.sleep(interval)
         if job is not None and job.get("cancel"):
             return 130, ""
+        polls += 1
         try:
+            # 远端自己先等最多 3 秒再回报：一次 SSH 覆盖多个轮询周期，
+            # 既省往返，又让「.done 刚写出」到「我们知道」只差 0.25 秒。
+            # 原来只 cat 一次、外层每 3 秒问一次，平均白等 1.5 秒、最坏 3 秒。
             probe_rc, status_out, _ = _ssh(
-                host, port, f"cat {q(done)} 2>/dev/null || echo RUNNING", timeout=25)
+                host, port,
+                f"for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do [ -s {q(done)} ] && break; sleep 0.25; done; "
+                f"cat {q(done)} 2>/dev/null || echo RUNNING", timeout=25)
         except (OSError, subprocess.TimeoutExpired):
             _ssh_reset_master(host, port)   # 抖动：换一条新连接，下一轮接着问
             continue
@@ -2106,10 +2128,15 @@ def _run_detached(host: str, port: int, command: str, marker_dir: str,
             status = int(code)
         except ValueError:
             continue
-        try:
-            _, log, _ = _ssh(host, port, f"tail -c 4000 {q(logfile)} 2>/dev/null", timeout=25)
-        except (OSError, subprocess.TimeoutExpired):
-            log = ""
+        mark_timing(job, "wait", time.time() - t_launch)
+        mark_timing(job, "polls", polls)
+        # 成功时不拉日志：那段 tail 只是给失败信息用的，每次白花一个往返。
+        log = ""
+        if status != 0:
+            try:
+                _, log, _ = _ssh(host, port, f"tail -c 4000 {q(logfile)} 2>/dev/null", timeout=25)
+            except (OSError, subprocess.TimeoutExpired):
+                log = ""
         return status, (log or "")
     raise RuntimeError(f"生成超时（{timeout} 秒）：远端仍在执行，结果可能稍后出现在 out/")
 
@@ -2154,11 +2181,15 @@ def _fetch_outputs(job: dict, idx: int, host: str, port: int,
         if platform == "autodl":
             # AutoDL 上行只有约 17KB/s，先转 WebP 再回传（体积约降 94%）
             if ext == ".png":
+                t_conv = time.time()
                 remote_webp = _remote_to_webp(host, port, remote_out, py)
+                mark_timing(job, "convert", time.time() - t_conv)
                 if remote_webp:
                     webp_local = OUT_DIR / job_id / f"{idx:02d}.webp"
                     try:
+                        t_scp = time.time()
                         _fetch_sharded(host, port, remote_webp, str(webp_local), timeout=300)
+                        mark_timing(job, "scp", time.time() - t_scp)
                         if webp_local.is_file() and webp_local.stat().st_size > 1000:
                             return webp_local
                         webp_local.unlink(missing_ok=True)
@@ -5120,6 +5151,20 @@ def purge_user_content(owner_id: int) -> dict:
 
 
 app.extensions["purge_user_content"] = purge_user_content
+
+
+def mark_timing(job: dict | None, name: str, seconds: float) -> None:
+    """把一次操作的耗时记进 job["timings"]["marks"]。
+
+    为什么记：38 秒的任务里真正算图只有 7 秒，剩下全是 SSH 往返、轮询粒度、
+    转码和 scp。没有分段数字就只能凭感觉优化，容易改错地方。
+    """
+    if job is None:
+        return
+    try:
+        job.setdefault("timings", {}).setdefault("marks", {})[name] = round(float(seconds), 2)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _timing_stats(vals: list[float]) -> dict:

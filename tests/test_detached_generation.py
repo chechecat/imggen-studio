@@ -48,7 +48,9 @@ def test_detached_launches_with_setsid_and_polls_for_exit_code(monkeypatch, tmp_
                                    "/root/jobs/abc", timeout=60, poll=0)
 
     assert rc == 0
-    assert log == "ok"
+    # 成功不拉日志：那段 tail 只给失败信息用，每次白花一个 SSH 往返。
+    assert log == ""
+    assert not any("tail -c" in c for c in fake.commands)
     launch = fake.commands[0]
     assert "setsid nohup bash -c" in launch
     assert "echo $? >" in launch          # 退出码必须落到标记文件
@@ -59,6 +61,19 @@ def test_detached_launches_with_setsid_and_polls_for_exit_code(monkeypatch, tmp_
     assert "&& setsid" not in launch
     # 轮询次数 = 2 次 RUNNING + 1 次拿到退出码
     assert fake.polls == 3
+
+
+def test_failure_still_fetches_remote_log(monkeypatch, tmp_path):
+    """失败时必须把远端日志捞回来 —— 那是唯一能看出为什么失败的线索。"""
+    fake = FakeSSH(codes=[7], log="Traceback: CUDA out of memory")
+    monkeypatch.setattr(studio, "_ssh", fake)
+
+    rc, log = studio._run_detached("gpu.example", 22, "python gen.py",
+                                   "/root/jobs/abc", timeout=60, poll=0)
+
+    assert rc == 7
+    assert "CUDA out of memory" in log
+    assert any("tail -c" in c for c in fake.commands)
 
 
 def test_transient_ssh_failure_does_not_fail_the_job(monkeypatch, tmp_path):

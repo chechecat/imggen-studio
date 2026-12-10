@@ -90,3 +90,22 @@ runuser -u imggen -- /srv/venv/bin/python /srv/imggen/scripts/create_admin.py \
 覆盖：注册、登录、登录失败、改密码、审核、封禁、解封、改积分、
 改无审查权限、改存储额度、重置密码、强制下线、生成/作废邀请码。
 只读，界面不提供删除。
+
+## 生成后端（AutoDL）缓存模式
+
+`/root/start_comfy.sh` 里 ComfyUI 必须用 `--cache-classic`，**不要再用 `--cache-none`**。
+
+原因（实测 2026-12-10）：`--cache-none` 会让每张图都重新把三个模型读进显存
+（QwenImage21TEModel_ 8.9GB + QwenImage21 6.9GB + WanVAE 0.6GB），
+日志里 8 次 prompt 出现 23 行 `loaded completely`，单张白花约 6.5 秒。
+换成 `--cache-classic` 后模型常驻显存（占用约 19–21GB / 24GB），
+ComfyUI 自报执行时间从 17 秒降到 8 秒，4 步快速模式端到端 38 秒 → 13 秒。
+
+实例重建后要重新确认这一行：
+
+    grep cache /root/start_comfy.sh
+
+若视频（i2v）需要更多显存，ComfyUI 会自动驱逐已缓存的模型，属于正常行为。
+已知与缓存模式无关的问题：TurboWan 工作流的 T5 文本编码器指向
+`/root/autodl-fs/bench-i2v-20261205/models/models_t5_umt5-xxl-enc-bf16.pth`，
+该文件在本实例上不存在，i2v 会以 FileNotFoundError 失败。

@@ -54,19 +54,30 @@ def test_mux_can_be_disabled_by_env_flag(monkeypatch, tmp_path):
     assert "ControlMaster=auto" not in " ".join(calls[0])
 
 
-def test_mux_degrades_silently_when_dir_is_not_writable(monkeypatch, tmp_path):
-    """控制目录不可写时必须退回普通连接，而不是让任务失败。"""
+def test_mux_falls_back_to_writable_dir(monkeypatch, tmp_path):
+    """控制目录不可写时换个能写的地方，而不是静默关掉复用。
+
+    这条规则是踩着坑定的：服务以 imggen 用户跑，而默认目录曾经是
+    /root/.ssh/imggen-mux（root 0700）。建不了 socket 就返回空参数，
+    复用整个失效、每次 SSH 重握手 3 秒，一个任务白烧十几秒，
+    而日志里一个字都不会提。所以现在只允许「换目录」，不允许「关掉」。
+    """
     monkeypatch.setattr(studio, "SSH_MUX", True)
     blocked = tmp_path / "blocked"
     blocked.write_text("not a directory")  # mkdir 会抛 NotADirectoryError(OSError)
     monkeypatch.setattr(studio, "SSH_MUX_DIR", blocked)
 
-    assert studio._ssh_mux_opts() == []
+    opts = studio._ssh_mux_opts()
+    assert opts, "不能因为目录不可写就关掉复用"
+    joined = " ".join(opts)
+    assert "ControlMaster=auto" in joined
+    assert str(blocked) not in joined, "应当换到一个可写的备用目录"
+    assert studio.SSH_MUX_DIR.is_dir()
 
     calls = _record_run(monkeypatch)
     rc, out, _ = studio._ssh("gpu.example", 22, "echo ok")
     assert rc == 0
-    assert "ControlMaster=auto" not in " ".join(calls[0])
+    assert "ControlMaster=auto" in " ".join(calls[0])
 
 
 def test_rsync_also_reuses_the_connection(monkeypatch, tmp_path):
