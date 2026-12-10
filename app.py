@@ -2273,12 +2273,43 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
     root = f"/root/jobs/{job_id}"
     platform = job.get("platform", "vast")
 
+    upload_dir = TMP_DIR / job_id / "upload"
+
+    def _shrink_for_upload(src: str) -> str:
+        """AutoDL 上行只有 26–31KB/s，先把大图转 JPEG q92 再传。
+
+        实测（同一张 704×1504 原图）：PNG 696KB 要传 22–27 秒，
+        转 JPEG 后 136KB 只用 7 秒。而生成本身只要 6–10 秒 ——
+        也就是说原图上传比算图还慢，用户看到的「38 秒」里 26 秒是在传文件。
+
+        只转照片类格式、且只在超过 256KB 时转：小图省不下什么，
+        转一次还要 0.1–0.3 秒的编码时间。带透明通道的图会被拍平到白底，
+        这与走 HF 桶的那条路径行为一致（那边早就在这么做了）。
+        """
+        p = Path(src)
+        try:
+            if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                return src
+            if p.stat().st_size <= IMG_COMPRESS_MIN:
+                return src
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            dst = upload_dir / (p.stem + ".jpg")
+            if dst.is_file() and dst.stat().st_mtime >= p.stat().st_mtime:
+                return str(dst)          # 同一次任务里重复用到同一张，不重复转
+            if not _compress_for_transfer(p, dst):
+                return src
+            if dst.stat().st_size >= p.stat().st_size:
+                dst.unlink(missing_ok=True)
+                return src               # 转完反而更大（少见），用原图
+            return str(dst)
+        except OSError:
+            return src
+
     def _put(src: str) -> str:
         name = Path(src).name
         if platform == "autodl":
-            # 该后端没有 HF 桶客户端，直接 scp；先确保远端目录存在
-            _ssh(host, port, f"mkdir -p {root}/in {root}/out", timeout=60)
-            _scp_up(host, port, src, f"{root}/in/", timeout=120)
+            # 该后端没有 HF 桶客户端，直接 scp；目录由调用方一次性建好
+            _scp_up(host, port, src, f"{root}/in/", timeout=180)
         elif Path(src).stat().st_size > DIRECT_MAX:
             # 直连只有 5–12KB/s，大文件直接走桶
             _push_via_bucket(host, port, src, job_id)
@@ -2290,14 +2321,13 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
         return f"{root}/in/{name}"
 
     if not job.get("inputs_staged"):
-        if item.get("image"):
-            item["image"] = _put(item["image"])
-        if item.get("pose_ref"):
-            item["pose_ref"] = _put(item["pose_ref"])
-        if item.get("outfit_ref"):
-            item["outfit_ref"] = _put(item["outfit_ref"])
-        if item.get("end_image"):
-            item["end_image"] = _put(item["end_image"])
+        if platform == "autodl":
+            _ssh(host, port, f"mkdir -p {root}/in {root}/out", timeout=60)
+        t_upload = time.time()
+        for key in ("image", "pose_ref", "outfit_ref", "end_image"):
+            if item.get(key):
+                item[key] = _put(_shrink_for_upload(item[key]))
+        mark_timing(job, "upload", time.time() - t_upload)
 
     interruptible = job.get("route") in SCRIPTED_CANCEL_ROUTES
     if interruptible:
