@@ -6661,6 +6661,11 @@ async function loadRecent(force = false) {
     const groups = new Map();
     const images = new Map();
     for (const job of jobs) {
+      // 「最近生成」只放自己的作品。
+      // 管理员在 api/jobs 里会拿到所有人的任务，但那个"能看别人"的差别只属于
+      // 生成队列和生成记录（那边有「他人 · 邮箱」标记）；最近生成属于工作台里的
+      // 个人面板，混进来别人的图只会多出一串与自己无关的缩略图。
+      if (job && job.is_mine === false) continue;
       const mode = workbenchModeOf(job);
       if (mode && !groups.has(mode)) groups.set(mode, new Map());
       const files = groups.get(mode);
@@ -6706,12 +6711,8 @@ function renderRecentItem(file, firstFrame) {
     (duration ? '<span class="recent-duration">' + duration + '</span>' : '') + '</div>';
   const action = firstFrame ? '<button type="button" class="mini recent-action recent-first-frame">用作首帧</button>' :
     video ? '<button type="button" class="mini recent-action recent-add-chain">加入拼接</button>' : '';
-  // 管理员在「最近生成」里也会看到别人的图，不标就分不清。
-  const ctxJob = state.recentMap?.[file]?.job;
-  const ownerTag = (ctxJob && ctxJob.is_mine === false)
-    ? '<span class="owner-tag">他人 · ' + esc(ctxJob.owner || '未知') + '</span>'
-    : '';
-  return '<div class="recent-item" data-file="' + esc(file) + '">' + preview + ownerTag + action + '</div>';
+  // 不在这里挂「他人 · 邮箱」：loadRecent 已经只收自己的任务（见上）。
+  return '<div class="recent-item" data-file="' + esc(file) + '">' + preview + action + '</div>';
 }
 
 let recentFrameRequest = 0;
