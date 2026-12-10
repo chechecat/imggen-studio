@@ -357,7 +357,6 @@
       } catch (e) { return; }
       if (!siteKey) return;              // 未启用：保持原样
       const field = $('#turnstile-field');
-      turnstileReady = true;
       field.hidden = !registerMode;
       const boot = () => {
         if (!window.turnstile) { setTimeout(boot, 120); return; }
@@ -367,6 +366,9 @@
           'expired-callback': () => { turnstileToken = ''; },
           'error-callback': () => { turnstileToken = ''; },
         });
+        // 只有真的渲染成功才认为可用：否则脚本失败时会留下一个空白框
+        turnstileReady = true;
+        field.hidden = !registerMode;
       };
       const script = document.createElement('script');
       script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
