@@ -11045,7 +11045,8 @@ async function loadAdmin() {
     invBox.replaceChildren(...invites.invites.map(item => {
       const row = document.createElement('div');
       row.className = 'admin-row';
-      row.innerHTML = `<div class="grow"><b>${esc(item.code)}</b><span>剩余 ${item.uses_left} 次 · 赠送 ${item.credits_bonus || 0} 积分</span></div>`;
+      const used = Number(item.uses_left) <= 0;
+      row.innerHTML = `<div class="grow"><b>${esc(item.code)}</b><span>${used ? '已用掉 / 已停用' : '未使用'} · 一次性 · 赠送 ${item.credits_bonus || 0} 积分</span></div>`;
       const acts = document.createElement('div');
       acts.className = 'actions';
       const mk = (label, fn) => {
@@ -11065,16 +11066,16 @@ async function loadAdmin() {
           toast('额度已更新', 'ok');
         } catch (e) { toast(e.message, 'warn'); }
       });
-      mk('改次数', async () => {
-        const v = prompt('这个邀请码还能用几次？（当前 ' + item.uses_left + '，0 = 停用）', String(item.uses_left));
-        if (v === null) return;
+      // 一码一用，所以没有“用几次”。只剩「停用 / 启用」两态。
+      const active = Number(item.uses_left) > 0;
+      mk(active ? '停用' : '启用', async () => {
         try {
           await api(`api/admin/invites/${encodeURIComponent(item.code)}/update`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ uses_left: Number(v) || 0 }),
+            body: JSON.stringify({ uses_left: active ? 0 : 1 }),
           });
           await loadAdmin();
-          toast('次数已更新', 'ok');
+          toast(active ? '已停用' : '已启用', 'ok');
         } catch (e) { toast(e.message, 'warn'); }
       });
       mk('作废', async () => {
@@ -11196,20 +11197,20 @@ $('#admin-users-refresh').addEventListener('click', loadAdmin);
 $('#admin-audit-refresh').addEventListener('click', loadAudit);
 $('#admin-member-req-refresh').addEventListener('click', loadMemberRequests);
 $('#admin-invite-create').addEventListener('click', async () => {
-  const usesRaw = prompt('这个邀请码能用几次？（1-100）', '1');
-  if (usesRaw === null) return;
-  const bonusRaw = prompt('每个使用者送多少积分？（0 = 只激活不给积分）', '500');
+  // 一个码只能用一次。要给多个人就多生成几个，各自独立叠加。
+  const bonusRaw = prompt(
+    '这个邀请码送多少积分？（0 = 只激活不给积分）\n\n一个码只能用一次；要给多个人，请分别生成。',
+    '500');
   if (bonusRaw === null) return;
   try {
     const res = await api('api/admin/invites', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        uses_left: Math.max(1, Math.min(100, Number(usesRaw) || 1)),
         credits_bonus: Math.max(0, Math.min(1000000, Number(bonusRaw) || 0)),
       }),
     });
     await loadAdmin();
-    toast(`邀请码已生成：${res.code}（${res.uses_left} 次 · ${res.credits_bonus} 积分/次）`, 'ok');
+    toast(`邀请码已生成：${res.code}（一次性 · ${res.credits_bonus} 积分）`, 'ok');
   } catch (e) { toast(e.message, 'warn'); }
 });
 

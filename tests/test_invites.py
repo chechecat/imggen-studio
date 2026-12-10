@@ -46,11 +46,12 @@ def login(client, store, email, password=GOOD):
 # ---------- 表结构与基本行为 ----------
 
 def test_invite_carries_credit_bonus(store):
+    # 一码一用：传 uses_left=2 也会被压成 1
     code = store.create_invite(created_by=1, uses_left=2, credits_bonus=500)
     rows = store.list_invites()
     row = next(r for r in rows if r["code"] == code)
     assert row["credits_bonus"] == 500
-    assert row["uses_left"] == 2
+    assert row["uses_left"] == 1, "一码一用，落地恒为 1"
 
 
 def test_different_invites_can_have_different_bonus(store):
@@ -233,7 +234,8 @@ def test_admin_creates_invite_with_bonus(client, store):
     assert body["credits_bonus"] == 750
     row = next(x for x in store.list_invites() if x["code"] == body["code"])
     assert row["credits_bonus"] == 750
-    assert row["uses_left"] == 3
+    # 一码一用：即使请求里写 3 次，也只能是 1
+    assert row["uses_left"] == 1
 
 
 def test_admin_invite_bonus_is_clamped(client, store):
@@ -270,7 +272,8 @@ def test_update_endpoint_accepts_bonus_and_uses(client, store):
     assert r.status_code == 200
     row = store.get_invite(code)
     assert row["credits_bonus"] == 800
-    assert row["uses_left"] == 5
+    # 次数只有 0/1 两态，5 被压成 1
+    assert row["uses_left"] == 1
 
 
 def test_update_endpoint_404_for_unknown_code(client, store):

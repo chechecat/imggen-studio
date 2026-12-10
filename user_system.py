@@ -1033,13 +1033,20 @@ class UserStore:
 
     def create_invite(self, created_by, uses_left=1, expires_at=None,
                       credits_bonus=0) -> str:
+        """生成邀请码。
+
+        每个码**只能用一次**（用户明确要求：一次一用）。
+        uses_left 参数保留只为兼容旧调用，实际恒为 1 ——
+        一个码能被多人用等于它可以被无限转发，积分归属也说不清。
+        想给多人用就生成多个码，各码独立叠加。
+        """
         code = secrets.token_urlsafe(9)
         bonus = max(0, int(credits_bonus or 0))
         with self.lock, self.connect() as con:
             con.execute(
                 "INSERT INTO invites (code, created_by, uses_left, expires_at, created_at, credits_bonus) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (code, created_by, int(uses_left), expires_at, utcnow(), bonus),
+                "VALUES (?, ?, 1, ?, ?, ?)",
+                (code, created_by, expires_at, utcnow(), bonus),
             )
         return code
 
@@ -1076,14 +1083,21 @@ class UserStore:
         if not got:
             return None
         bonus = int(got.get("credits_bonus") or 0)
-        with self.lock, self.connect() as con:
-            # 只在 pending 时转 active：已 active 的用户不该被重新记激活时间
-            con.execute(
-                "UPDATE users SET status='active', approved_at=COALESCE(approved_at, ?) "
-                "WHERE id=? AND status='pending'",
-                (utcnow(), int(user_id)))
-            if bonus > 0:
-                self._ledger(con, int(user_id), bonus, "invite_redeem")
+        try:
+            with self.lock, self.connect() as con:
+                # 只在 pending 时转 active：已 active 的用户不该被重新记激活时间
+                con.execute(
+                    "UPDATE users SET status='active', approved_at=COALESCE(approved_at, ?) "
+                    "WHERE id=? AND status='pending'",
+                    (utcnow(), int(user_id)))
+                if bonus > 0:
+                    self._ledger(con, int(user_id), bonus, "invite_redeem")
+        except Exception:
+            # 码已经扣了，但激活或加积分失败。
+            # 一码一用之后，这次失败等于用户永久损失一个码，必须退回。
+            # 不吞异常：抛出去让调用方知道失败了。
+            self.release_invite(got["code"])
+            raise
         return {"code": got["code"], "credits_bonus": bonus}
 
     def list_invites(self) -> list[dict]:
@@ -1109,9 +1123,11 @@ class UserStore:
                         (max(0, int(bonus)), str(code)))
 
     def set_invite_uses(self, code: str, uses_left: int) -> None:
+        """只能设 0（停用）或 1（可用）。一码一用，没有“用几次”这回事。"""
+        value = 1 if int(uses_left) > 0 else 0
         with self.lock, self.connect() as con:
             con.execute("UPDATE invites SET uses_left=? WHERE code=?",
-                        (max(0, int(uses_left)), str(code)))
+                        (value, str(code)))
 
     def release_invite(self, code: str) -> None:
         """把已被消耗的一次退回去。
@@ -1948,18 +1964,18 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @admin_required
     @csrf_required
     def create_invite():
+        """生成邀请码。一码一用，所以不接受 uses_left。
+
+        想给多人用就生成多个码 —— 每个码独立计额度，叠加生效。
+        """
         data = request.get_json(silent=True) or {}
-        try:
-            uses = max(1, min(100, int(data.get("uses_left") or 1)))
-        except (TypeError, ValueError):
-            uses = 1
         try:
             bonus = max(0, min(1000000, int(data.get("credits_bonus") or 0)))
         except (TypeError, ValueError):
             bonus = 0
-        code = store.create_invite(g.user["id"], uses, credits_bonus=bonus)
-        _audit("invite.create", "", "uses=%d credits=%d" % (uses, bonus))
-        return jsonify({"code": code, "uses_left": uses, "credits_bonus": bonus}), 201
+        code = store.create_invite(g.user["id"], 1, credits_bonus=bonus)
+        _audit("invite.create", "", "credits=%d" % bonus)
+        return jsonify({"code": code, "uses_left": 1, "credits_bonus": bonus}), 201
 
     @bp.get("/users/<user_id>/sessions")
     @admin_required
