@@ -723,7 +723,14 @@ def _flush_jobs() -> None:
 
     关键改进：json.dumps 只对活跃集合做（实测 ~0.11MB 而非 2.9MB），
     持锁时间从 84ms 降到约 5ms，不再阻塞 /api/jobs 轮询。
+
+    IMGGEN_NO_JOB_PERSIST=1 时直接跳过：诊断/审计脚本一 import app.py，
+    退出就会走 atexit 把“它自己内存里的 JOBS”写回磁盘。如果那个脚本改过
+    JOBS（比如清空后塞一个假任务测试），真实数据就被覆盖了。
+    实际踩过一次：1094 条任务被写成 1 条。所有离线脚本必须带这个环境变量。
     """
+    if os.environ.get("IMGGEN_NO_JOB_PERSIST") == "1":
+        return
     with _JOBS_WRITE_LOCK:
         now = time.time()
         with JOBS_LOCK:
@@ -799,7 +806,34 @@ def _load_jobs() -> None:
         except Exception:  # noqa: BLE001
             continue
         if isinstance(data, dict):
-            JOBS.update(data)
+            # 不丢脏记录，只补默认值。
+            # 丢掉等于永远看不见那条历史，而补默认值只是显示得不完整。
+            # （实测过：直接排序/取值遇上缺字段会 500，所有人历史页都打不开）
+            repaired = 0
+            for jid, job in data.items():
+                if not isinstance(job, dict):
+                    continue
+                if job.get("id") != jid:
+                    job["id"] = jid
+                if not isinstance(job.get("status"), str) or not job.get("status"):
+                    job["status"] = "done"
+                    repaired += 1
+                if not isinstance(job.get("items"), list):
+                    job["items"] = []
+                    repaired += 1
+                for key in ("total", "done", "failed"):
+                    if not isinstance(job.get(key), int):
+                        job[key] = len(job["items"]) if key == "total" else sum(
+                            1 for it in job["items"] if isinstance(it, dict)
+                            and it.get("status") == ("done" if key == "done" else "failed"))
+                        repaired += 1
+                if not isinstance(job.get("created"), str) or not job.get("created"):
+                    job["created"] = ""
+                    repaired += 1
+                JOBS[jid] = job
+            if repaired:
+                app.logger.warning("repaired %d missing field(s) while loading %s",
+                                   repaired, path.name)
     if _JOBS_ARCHIVE_STATE["ids"] is None:
         # 记下当前归档集合，避免启动后第一次 flush 就白写一遍冷文件
         try:
@@ -2431,17 +2465,19 @@ def _run_job(job_id: str) -> None:
 
 
 def _public(job: dict) -> dict:
+    # 全部用 .get：存量脏数据缺字段时，宁可显示空白也不能 500。
+    # （实测过：一条缺 created 的任务会让所有人的历史页打不开）
     return {
         **_generation_position(job),
-        "status": job["status"],
+        "status": job.get("status", ""),
         # 队列透明度：前面还有几个人/多少张/大约多久。只给计数，不泄露内容
         "queue_ahead": _queue_ahead_for(job),
         "items_total": len(job.get("items") or []),
         "cancel_requested": bool(job.get("cancel")) and job["status"] == "running",
         "error": job.get("error"),
-        "total": job["total"],
-        "done": job["done"],
-        "failed": job["failed"],
+        "total": job.get("total") or 0,
+        "done": job.get("done") or 0,
+        "failed": job.get("failed") or 0,
         "stopped": job.get("stopped"),
         "platform": job.get("platform", "vast"),
         "instance": job.get("instance", ""),
@@ -2449,18 +2485,18 @@ def _public(job: dict) -> dict:
         "route": job.get("route", ""),
         "params": job.get("params") or {},
         "meta": job.get("meta") or {},
-        "created": job["created"],
+        "created": job.get("created") or "",
         "timings": job.get("timings"),
         "eta": _eta_estimate(job),
         "inputs_error": job.get("inputs_error"),
         "fetch_error": job.get("fetch_error"),
         "items": [
-            {"idx": i, "status": it["status"], "file": it.get("file"), "error": it.get("error"),
+            {"idx": i, "status": it.get("status", ""), "file": it.get("file"), "error": it.get("error"),
              "started_at": it.get("started_at"), "finished_at": it.get("finished_at"),
              "gen_seconds": it.get("gen_seconds"), "seed": it.get("seed_used"),
              "prompt_user": it.get("prompt"), "prompt_final": it.get("prompt_final"),
              "negative": it.get("negative") if job.get("route") in ("compose_none", "compose_identity", "compose_both", "compose_reference") else None}
-            for i, it in enumerate(job["items"])
+            for i, it in enumerate(job.get("items") or [])
         ],
     }
 
@@ -4783,7 +4819,9 @@ def api_jobs():
         jobs = [job for job in JOBS.values() if can_access_job(g.user, job)]
         if request.args.get("active") == "1":
             jobs = [job for job in jobs if job["status"] in ("queued", "running")]
-        ordered = sorted(jobs, key=lambda x: x["created"], reverse=True)
+        # 用 .get：一条缺 created 的存量任务不能把整个列表打成 500。
+        # （实测过：脏数据导致所有人的历史记录都打不开）
+        ordered = sorted(jobs, key=lambda x: x.get("created") or "", reverse=True)
         if limit > 0:
             ordered = ordered[:limit]
         return jsonify([_public(j) for j in ordered])
