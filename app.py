@@ -2779,9 +2779,20 @@ _SAFE_PROMPT_RE = re.compile(r"动漫转真人|高清化|高清修复|超分|画
 
 
 def _prompt_is_adult(m: dict, title: str = "", category: str = "") -> bool:
+    """是否成人内容。
+
+    优先用管理员手动标记（meta.nsfw 为 bool）。只有“没标过”时才回退到关键词
+    猜测 —— 关键词法只能识别少数安全类型，一旦新条目不属于那几个词就会被
+    归为成人，导致普通用户几乎看不到内容（实测 20 条里 18 条被这种误判挡掉）。
+    """
     if isinstance(m.get("nsfw"), bool):
         return m["nsfw"]
     return not _SAFE_PROMPT_RE.search(f"{title} {category}")
+
+
+def _prompt_nsfw_source(m: dict) -> str:
+    """标记来源：manual=管理员认为设过；guess=靠关键词猜。"""
+    return "manual" if isinstance(m.get("nsfw"), bool) else "guess"
 
 
 def _prompt_status(m: dict) -> str:
@@ -2833,12 +2844,27 @@ def _prompt_review_fields(m: dict) -> dict:
         "can_submit": bool(mine and status in PROMPT_REVIEWABLE),
         "review_note": m.get("review_note") or "",
         "submitted_at": m.get("submitted_at") or "",
+        # 成人标记：null 表示管理员尚未设定（前端显示为“未标记”）
+        "nsfw": m.get("nsfw") if isinstance(m.get("nsfw"), bool) else None,
+        "nsfw_source": _prompt_nsfw_source(m),
+        "can_set_nsfw": bool(is_admin),
     }
 
 
 def _prompt_entry_editable(m: dict) -> bool:
     return bool(g.user.get("role") == "admin" or (
         m.get("owner_id") is not None and m.get("owner_id") == g.user.get("id")))
+
+
+def _adult_ok_for(meta: dict, title: str = "", category: str = "") -> bool:
+    """当前用户能否看这条成人程度的内容。
+
+    管理员必须能看到全部：他们要逐条标“是否成人”，如果被 18+ 门禁挡住，
+    就根本看不到待标记的条目。
+    """
+    if g.user.get("role") == "admin":
+        return True
+    return _adult_access() or not _prompt_is_adult(meta, title, category)
 
 
 @app.get("/api/prompts")
@@ -2861,7 +2887,7 @@ def api_prompts():
                 ex = PROMPT_EXAMPLE_DIR / f"{p.stem}.webp"
                 title = m.get("title") or p.stem.replace("_", " ")
                 category = m.get("category") or "其他"
-                if _prompt_is_adult(m, title, category) and not _adult_access():
+                if not _adult_ok_for(m, title, category):
                     continue
                 rows.append({
                     "name": p.name,
@@ -2927,6 +2953,16 @@ def api_prompt_save():
         entry["negative"] = negative
         if preset is not None:
             entry["generation_preset"] = preset
+        # 成人标记只能管理员设：允许作者自己设的话，可以把露骨内容标成“非成人”
+        # 绕过 18+ 门禁，而审核员未必逐条看提示词。
+        if "nsfw" in data and g.user.get("role") == "admin":
+            raw = data.get("nsfw")
+            if raw is None or raw == "":
+                entry.pop("nsfw", None)          # 清回“未标记”
+            else:
+                entry["nsfw"] = bool(raw)
+            entry["nsfw_marked_by"] = g.user.get("id")
+            entry["nsfw_marked_at"] = datetime.now().isoformat(timespec="seconds")
         p.write_text(text, encoding="utf-8")
         meta[name] = entry
         _write_prompt_meta(meta)
@@ -2947,7 +2983,7 @@ def api_prompt(name: str):
         meta = _read_prompt_meta().get(name, {})
         if not _prompt_entry_visible(meta):
             return jsonify({"error": "提示词不存在"}), 404
-        if _prompt_is_adult(meta, meta.get("title", ""), meta.get("category", "")) and not _adult_access():
+        if not _adult_ok_for(meta, meta.get("title", ""), meta.get("category", "")):
             return jsonify({"error": "提示词不存在"}), 404
         text = p.read_text(encoding="utf-8")
     if "negative" in meta:
@@ -3095,7 +3131,7 @@ def api_prompt_example(name: str):
         meta = _read_prompt_meta().get(stem + ".txt", {})
     if not _prompt_entry_visible(meta):
         abort(404)
-    if _prompt_is_adult(meta, meta.get("title", ""), meta.get("category", "")) and not _adult_access():
+    if not _adult_ok_for(meta, meta.get("title", ""), meta.get("category", "")):
         abort(404)
     return send_from_directory(PROMPT_EXAMPLE_DIR, name, mimetype="image/webp")
 

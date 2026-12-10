@@ -2481,6 +2481,15 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <textarea id="pd-edit-text" rows="7"></textarea>
         <label for="pd-edit-negative">负向提示词（可选）</label>
         <textarea id="pd-edit-negative" rows="3"></textarea>
+        <div id="pd-nsfw-field" hidden>
+          <label for="pd-edit-nsfw">成人内容</label>
+          <select id="pd-edit-nsfw">
+            <option value="">未标记（按标题/分类猜测）</option>
+            <option value="1">是 · 需 18+ 才能看</option>
+            <option value="0">否 · 所有人可见</option>
+          </select>
+          <p class="hint" id="pd-nsfw-hint" style="margin:4px 0 0">仅管理员可设。未标记时系统靠关键词猜，容易误判（安全类词才判为非成人）。</p>
+        </div>
       </fieldset>
     </form>
     <footer class="pd-footer">
@@ -6951,8 +6960,14 @@ function createPromptCard(p, onOpen) {
   const thumbnail = p.example
     ? '<img class="nsfw-media" loading="lazy" src="' + esc(p.example) + '" alt="">'
     : '<svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg>';
+  const nsfwBadge = (() => {
+    if (currentUser?.role !== 'admin') return '';
+    if (p.nsfw === true) return '<span class="pd-card-badge" style="background:#fde4e4;color:#a32626">18+</span>';
+    if (p.nsfw === false) return '<span class="pd-card-badge" style="background:#dcf3e4;color:#1f6b3c">全年龄</span>';
+    return '<span class="pd-card-badge">未标记</span>';
+  })();
   card.innerHTML = '<span class="pd-card-media">' + thumbnail + '</span>' +
-    '<span class="pd-card-body"><span class="pd-card-title">' + esc(p.title) + '</span>' +
+    '<span class="pd-card-body"><span class="pd-card-title">' + esc(p.title) + nsfwBadge + '</span>' +
     '<span class="pd-card-category">' + esc(p.category) + '</span><svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></span>';
   card.addEventListener('click', () => onOpen(card));
   return card;
@@ -7283,6 +7298,18 @@ function openDrawerPromptEditor(p = null, text = '', negative = '') {
   $('#pd-edit-generation-preset').value = promptPresetValue(p || { category });
   $('#pd-edit-text').value = text;
   $('#pd-edit-negative').value = negative;
+  // 成人标记：只有管理员能改（后端也校验）
+  const nsfwField = $('#pd-nsfw-field');
+  const canSetNsfw = currentUser?.role === 'admin';
+  nsfwField.hidden = !canSetNsfw;
+  if (canSetNsfw) {
+    const val = p?.nsfw;
+    $('#pd-edit-nsfw').value = val === true ? '1' : val === false ? '0' : '';
+    const hint = $('#pd-nsfw-hint');
+    hint.textContent = p?.nsfw_source === 'guess'
+      ? '当前未标记，按关键词猜：容易误判。建议逐条确认。'
+      : '仅管理员可设。未标记时系统靠关键词猜，容易误判（安全类词才判为非成人）。';
+  }
   const categories = [...new Set([...state.promptCategories, category])];
   const categorySelect = $('#pd-edit-category');
   categorySelect.replaceChildren(...categories.map(name => new Option(name, name)), new Option('＋ 新建分类…', ''));
@@ -7480,7 +7507,13 @@ promptDrawerEditor.addEventListener('submit', async e => {
   setDrawerEditorBusy(true);
   setDrawerEditStatus('正在保存…');
   try {
-    await savePromptDetails(p, { title, category, description, text, negative, generation_preset: $('#pd-edit-generation-preset').value });
+    const payload = { title, category, description, text, negative,
+                      generation_preset: $('#pd-edit-generation-preset').value };
+    if (currentUser?.role === 'admin') {
+      const raw = $('#pd-edit-nsfw').value;
+      payload.nsfw = raw === '1' ? true : raw === '0' ? false : null;
+    }
+    await savePromptDetails(p, payload);
     if (creating) {
       let exampleError = '';
       if (promptDrawerNewExample) {
