@@ -1446,7 +1446,7 @@ def _log_timing(job: dict) -> None:
         params = job.get("params") or {}
         rec = {
             "job_id": job["id"],
-            "platform": job.get("platform", "vast"),
+            "owner_id": job.get("owner_id"),
             "route": job.get("route"),
             "mode": job.get("mode"),
             "steps": params.get("steps"),
@@ -4997,6 +4997,16 @@ def api_video_concat():
 
 @app.get("/api/timings/stats")
 def api_timing_stats():
+    # 统计只给本人看：普通用户不该知道全站一共生成了多少张（只有管理员看全量）
+    scope_all = g.user.get("role") == "admin"
+    me = g.user.get("id")
+    with JOBS_LOCK:
+        job_owner = {jid: job.get("owner_id") for jid, job in JOBS.items()}
+        snapshot = list(JOBS.values())
+
+    def _mine(owner_id) -> bool:
+        return scope_all or (owner_id is not None and owner_id == me)
+
     rows: list[tuple[float, dict]] = []
     try:
         lines = TIMINGS_FILE.read_text(encoding="utf-8").splitlines()
@@ -5007,12 +5017,17 @@ def api_timing_stats():
             rec = json.loads(line)
         except Exception:  # noqa: BLE001
             continue
+        # 老记录没有 owner_id：靠 JOBS 反查；查不到归属的一律不算给普通用户
+        if not _mine(rec.get("owner_id", job_owner.get(rec.get("job_id")))):
+            continue
         vals = rec.get("items_done") if isinstance(rec.get("items_done"), dict) else (rec.get("items") or {})
         for v in vals.values():
             if isinstance(v, (int, float)) and v > 0:
                 rows.append((float(v), rec))
     logged = {rec.get("job_id") for _, rec in rows}
-    for job in JOBS.values():
+    for job in snapshot:
+        if not _mine(job.get("owner_id")):
+            continue
         if job["id"] in logged or job.get("route") in ("merge", "interp"):
             continue
         for it in job.get("items") or []:
@@ -5028,6 +5043,7 @@ def api_timing_stats():
                "platform": rec.get("platform"), "steps": rec.get("steps"),
                "seconds": round(v, 1)} for v, rec in rows[-30:][::-1]]
     return jsonify({
+        "scope": "all" if scope_all else "self",
         "overall": _timing_stats([v for v, _ in rows]),
         "by_route": [{"route": r, **_timing_stats(vals)} for r, vals in sorted(by_route.items())],
         "recent": recent,

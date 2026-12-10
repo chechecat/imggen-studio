@@ -9320,7 +9320,8 @@ async function loadHistoryStats() {
                     vnccs: 'VNCCS', i2v: '图生视频', merge: '视频拼接', interp: '视频补帧',
                     unknown: '历史记录' };
     const parts = (s.by_route || []).filter(r => r.count).map(r => `${names[r.route] || r.route} ${r.avg}s`);
-    el.textContent = `已统计 ${o.count} 张 · 平均 ${o.avg}s · 中位 ${o.median}s · P90 ${o.p90}s` +
+    const prefix = s.scope === 'all' ? '全站记录：' : '你的记录：';
+    el.textContent = `${prefix}已统计 ${o.count} 张 · 平均 ${o.avg}s · 中位 ${o.median}s · P90 ${o.p90}s` +
       (parts.length ? `　|　${parts.join(' · ')}` : '');
   } catch (e) { /* 忽略 */ }
 }
