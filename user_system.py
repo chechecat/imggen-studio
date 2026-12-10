@@ -218,7 +218,8 @@ CREATE TABLE IF NOT EXISTS invites (
   created_by INTEGER NOT NULL,
   uses_left INTEGER NOT NULL DEFAULT 1,
   expires_at TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  credits_bonus INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS auth_throttle (
   key TEXT PRIMARY KEY,
@@ -331,6 +332,11 @@ class UserStore:
             scols = {row[1] for row in con.execute("PRAGMA table_info(sessions)").fetchall()}
             if "adult_unlocked" not in scols:
                 con.execute("ALTER TABLE sessions ADD COLUMN adult_unlocked INTEGER NOT NULL DEFAULT 0")
+            # 邀请码从“只能免审”扩成“免审 + 送积分”。
+            # 用 ALTER 而不是重建表：已有邀请码作废成本很高。
+            icols = {row[1] for row in con.execute("PRAGMA table_info(invites)").fetchall()}
+            if "credits_bonus" not in icols:
+                con.execute("ALTER TABLE invites ADD COLUMN credits_bonus INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _row(row) -> dict | None:
@@ -829,27 +835,60 @@ class UserStore:
                     "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
-    def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
+    def create_invite(self, created_by, uses_left=1, expires_at=None,
+                      credits_bonus=0) -> str:
         code = secrets.token_urlsafe(9)
+        bonus = max(0, int(credits_bonus or 0))
         with self.lock, self.connect() as con:
             con.execute(
-                "INSERT INTO invites (code, created_by, uses_left, expires_at, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (code, created_by, int(uses_left), expires_at, utcnow()),
+                "INSERT INTO invites (code, created_by, uses_left, expires_at, created_at, credits_bonus) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (code, created_by, int(uses_left), expires_at, utcnow(), bonus),
             )
         return code
 
-    def consume_invite(self, code: str) -> bool:
+    def consume_invite(self, code: str) -> dict | None:
+        """用掉一次，返回该邀请码（含 credits_bonus）。无效则 None。
+
+        返回 dict 而不是 bool：调用方需要知道送多少积分。
+        用 `if invited:` 判断真假的老代码不受影响。
+        """
+        code = str(code or "").strip()
         if not code:
-            return False
+            return None
         with self.lock, self.connect() as con:
             row = con.execute("SELECT * FROM invites WHERE code=?", (code,)).fetchone()
             if not row or int(row["uses_left"]) <= 0:
-                return False
+                return None
             if row["expires_at"] and row["expires_at"] < utcnow():
-                return False
+                return None
             con.execute("UPDATE invites SET uses_left=uses_left-1 WHERE code=?", (code,))
-            return True
+            out = dict(row)
+            out["uses_left"] = int(row["uses_left"]) - 1
+            return out
+
+    def redeem_invite(self, user_id: int, code: str) -> dict | None:
+        """登录后自助激活：扣邀请码 + 转 active + 送积分。
+
+        顺序很重要：先确认用户存在，再扣码。
+        反过来的话，用户不存在时码已经被扣掉、积分又加不上，
+        用户就白烧一个码（这个顺序错误被测试抓到过）。
+        """
+        if not self.get_user(int(user_id)):
+            return None
+        got = self.consume_invite(code)
+        if not got:
+            return None
+        bonus = int(got.get("credits_bonus") or 0)
+        with self.lock, self.connect() as con:
+            # 只在 pending 时转 active：已 active 的用户不该被重新记激活时间
+            con.execute(
+                "UPDATE users SET status='active', approved_at=COALESCE(approved_at, ?) "
+                "WHERE id=? AND status='pending'",
+                (utcnow(), int(user_id)))
+            if bonus > 0:
+                self._ledger(con, int(user_id), bonus, "invite_redeem")
+        return {"code": got["code"], "credits_bonus": bonus}
 
     def list_invites(self) -> list[dict]:
         with self.connect() as con:
@@ -1154,6 +1193,14 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             return jsonify({"error": str(exc)}), 400
         store.audit(user, "auth.register", str(user.get("uid") or ""),
                     "status=%s" % user.get("status"), ip)
+        # 邀请码带的额度走账本，不直接写 credits 字段 ——
+        # 否则后台的积分明细里看不到这笔钱从哪来。
+        bonus = int((invited or {}).get("credits_bonus") or 0)
+        if bonus > 0:
+            store.add_credits(user["id"], bonus, "invite_register")
+            user = store.get_user(user["id"])
+            store.audit(user, "invite.redeem", str(user.get("uid") or ""),
+                        "register +%d 积分" % bonus, ip)
         return jsonify({"user": _public_user(user)}), 201
 
     @bp.post("/login")
@@ -1192,6 +1239,34 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
                         secure=secure, max_age=30 * 86400)
         return resp
+
+    @bp.post("/redeem-invite")
+    @login_required
+    @csrf_required
+    def redeem_invite():
+        """登录后自助用邀请码：激活账号 + 领取邀请码额度。
+
+        GitHub 登录建出来的号是 pending，以前只能等管理员在后台点「通过」。
+        现在用户自己拿一个邀请码就能激活，不用等。
+        """
+        ip = client_ip()
+        # 邀请码是 12 字符随机串，暴力猜不现实；限流只是防止有人拿脚本刷。
+        if not _rate_allowed("redeem:" + str(g.user["id"]), limit=10, window=600):
+            return jsonify({"error": "尝试过于频繁，请稍后再试"}), 429
+        data = request.get_json(silent=True) or {}
+        code = str(data.get("code") or "").strip()
+        if not code:
+            return jsonify({"error": "请输入邀请码"}), 400
+        got = store.redeem_invite(g.user["id"], code)
+        if not got:
+            store.audit(g.user, "invite.redeem_fail", str(g.user.get("uid") or ""),
+                        "code=%s" % code[:20], ip)
+            return jsonify({"error": "邀请码无效、已用完或已过期"}), 400
+        fresh = store.get_user(g.user["id"]) or g.user
+        store.audit(fresh, "invite.redeem", str(fresh.get("uid") or ""),
+                    "code=%s +%d 积分" % (got["code"][:20], got["credits_bonus"]), ip)
+        return jsonify({"ok": True, "user": _public_user(fresh),
+                        "credits_added": got["credits_bonus"]})
 
     @bp.post("/logout")
     def logout():
@@ -1373,8 +1448,13 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     def _audit(action: str, internal_id=None, detail: str = "") -> None:
         """审计一条。目标写邮箱而不写内部数字 ID：日志要给人看。"""
         target = ""
-        if internal_id is not None:
-            row = store.get_user(int(internal_id)) or {}
+        # 空字符串不能当 id：int("") 会抱 ValueError，直接把接口打成 500。
+        # 实测过：「生成邀请码」就是因为传了 "" 一直报错。
+        if internal_id is not None and str(internal_id).strip() != "":
+            try:
+                row = store.get_user(int(internal_id)) or {}
+            except (TypeError, ValueError):
+                row = {}
             target = row.get("uid") or str(internal_id)
             if row.get("email"):
                 target = "%s (%s)" % (target, row["email"])
@@ -1540,9 +1620,13 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             uses = max(1, min(100, int(data.get("uses_left") or 1)))
         except (TypeError, ValueError):
             uses = 1
-        code = store.create_invite(g.user["id"], uses)
-        _audit("invite.create", "", "uses=%d" % uses)
-        return jsonify({"code": code, "uses_left": uses}), 201
+        try:
+            bonus = max(0, min(1000000, int(data.get("credits_bonus") or 0)))
+        except (TypeError, ValueError):
+            bonus = 0
+        code = store.create_invite(g.user["id"], uses, credits_bonus=bonus)
+        _audit("invite.create", "", "uses=%d credits=%d" % (uses, bonus))
+        return jsonify({"code": code, "uses_left": uses, "credits_bonus": bonus}), 201
 
     @bp.get("/users/<user_id>/sessions")
     @admin_required

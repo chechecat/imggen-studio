@@ -1285,6 +1285,21 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       </div>
     </div>
   </dialog>
+  <dialog id="invite-redeem-dialog" aria-labelledby="invite-redeem-title">
+    <div class="auth-card">
+      <div class="chpwd-head">
+        <h2 id="invite-redeem-title">输入邀请码</h2>
+        <button type="button" class="pd-close" id="invite-redeem-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
+      </div>
+      <p class="hint">邀请码会立即激活账号（如果还在待审核），并附带邀请码自带的积分。每个码只能用有限次数。</p>
+      <label>邀请码<input id="invite-redeem-code" type="text" autocomplete="off" placeholder="粘贴管理员给你的邀请码" maxlength="64"></label>
+      <p class="auth-error" id="invite-redeem-error" role="alert"></p>
+      <div class="chpwd-actions">
+        <button type="button" class="mini" id="invite-redeem-cancel">取消</button>
+        <button type="button" class="generate" id="invite-redeem-confirm">激活</button>
+      </div>
+    </div>
+  </dialog>
   <main>
     <!-- 创作工作台 -->
     <section class="view" id="view-workbench">
@@ -2087,6 +2102,14 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <em><span id="profile-adult-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
         </button>
         <div class="hint" style="margin-top:10px" id="profile-member-hint">这两项属于会员权益，需要管理员开通。</div>
+      </section>
+      <section class="card pref-card">
+        <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>邀请码</h2>
+        <button type="button" class="settings-link" id="profile-invite" disabled>
+          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-check"></use></svg>输入邀请码</span>
+          <em><span id="profile-invite-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
+        </button>
+        <div class="hint" style="margin-top:10px" id="profile-invite-hint">邀请码可免审核激活账号，并附带积分。</div>
       </section>
       <div class="settings-bottom">
         <section class="card">
@@ -10094,6 +10117,27 @@ function renderMemberRows() {
       : !currentUser.adult_allowed ? '去水印已可用；无审查还需管理员单独授权。'
       : '去水印与无审查均已开通。无审查内容请勿向未成年人展示。';
   }
+  renderInviteRow();
+}
+// 邀请码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
+function renderInviteRow() {
+  const btn = $('#profile-invite');
+  if (!btn) return;
+  const loggedIn = Boolean(currentUser);
+  btn.disabled = !loggedIn;
+  const text = $('#profile-invite-text');
+  const hint = $('#profile-invite-hint');
+  const pending = loggedIn && currentUser.status === 'pending';
+  if (text) {
+    text.textContent = !loggedIn ? '登录后可用'
+      : pending ? '待审核·点击激活'
+      : '点击输入';
+  }
+  if (hint) {
+    hint.textContent = !loggedIn ? '登录后可输入邀请码。'
+      : pending ? '你的账号还在等管理员审核。输入邀请码可立即激活，不用等。'
+      : '邀请码可免审核激活账号，并附带积分。一个码只能使用有限次数。';
+  }
 }
 function loadPrefs() {
   const ratio = localStorage.getItem('studio.draft.ratio') || 'original';
@@ -10731,6 +10775,51 @@ $('#adult-ack-dialog').addEventListener('click', event => {
   if (event.target === $('#adult-ack-dialog')) $('#adult-ack-dialog').close();
 });
 $('#adult-ack-confirm').addEventListener('click', submitAdultAck);
+
+/* ---------- 邀请码：登录后自助激活 ---------- */
+async function submitInviteRedeem() {
+  const btn = $('#invite-redeem-confirm');
+  const err = $('#invite-redeem-error');
+  const code = $('#invite-redeem-code').value.trim();
+  err.textContent = '';
+  if (!code) { err.textContent = '请输入邀请码'; return; }
+  btn.disabled = true;
+  try {
+    const res = await api('api/auth/redeem-invite', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    $('#invite-redeem-dialog').close();
+    $('#invite-redeem-code').value = '';
+    if (res.user) currentUser = res.user;
+    renderAccount();
+    loadProfile();
+    const added = Number(res.credits_added || 0);
+    toast(added > 0
+      ? `邀请码已生效：账号已激活，到账 ${added} 积分`
+      : '邀请码已生效：账号已激活', 'ok');
+  } catch (e) {
+    err.textContent = e.message || '激活失败，请稍后重试';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('#profile-invite').addEventListener('click', () => {
+  if (!currentUser) { toast('请先登录账号。', 'warn'); return; }
+  $('#invite-redeem-error').textContent = '';
+  $('#invite-redeem-dialog').showModal();
+  setTimeout(() => $('#invite-redeem-code').focus(), 30);
+});
+$('#invite-redeem-close').addEventListener('click', () => $('#invite-redeem-dialog').close());
+$('#invite-redeem-cancel').addEventListener('click', () => $('#invite-redeem-dialog').close());
+$('#invite-redeem-dialog').addEventListener('click', event => {
+  if (event.target === $('#invite-redeem-dialog')) $('#invite-redeem-dialog').close();
+});
+$('#invite-redeem-confirm').addEventListener('click', submitInviteRedeem);
+$('#invite-redeem-code').addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); submitInviteRedeem(); }
+});
 $('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
 $('#sessions-dialog').addEventListener('click', event => {
   if (event.target === $('#sessions-dialog')) $('#sessions-dialog').close();
@@ -10813,7 +10902,7 @@ async function loadAdmin() {
     invBox.replaceChildren(...invites.invites.map(item => {
       const row = document.createElement('div');
       row.className = 'admin-row';
-      row.innerHTML = `<div class="grow"><b>${esc(item.code)}</b><span>剩余 ${item.uses_left} 次</span></div>`;
+      row.innerHTML = `<div class="grow"><b>${esc(item.code)}</b><span>剩余 ${item.uses_left} 次 · 赠送 ${item.credits_bonus || 0} 积分</span></div>`;
       return row;
     }));
     if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无邀请码</p>';
@@ -10837,6 +10926,14 @@ const AUDIT_LABELS = {
   'user.force_logout': '强制下线',
   'invite.create': '生成邀请码',
   'invite.revoke': '作废邀请码',
+  'invite.redeem': '用邀请码激活',
+  'invite.redeem_fail': '邀请码无效',
+  'user.member': '会员开通/取消',
+  'auth.oauth_login': 'GitHub/Google 登录',
+  'auth.oauth_register': '社交登录注册',
+  'auth.oauth_bind': '社交账号绑定',
+  'adult.ack': '确认 18+',
+  'auth.oauth': '社交登录',
 };
 async function loadAudit() {
   if (!currentUser || currentUser.role !== 'admin') return;
@@ -10867,12 +10964,20 @@ async function loadAudit() {
 $('#admin-users-refresh').addEventListener('click', loadAdmin);
 $('#admin-audit-refresh').addEventListener('click', loadAudit);
 $('#admin-invite-create').addEventListener('click', async () => {
+  const usesRaw = prompt('这个邀请码能用几次？（1-100）', '1');
+  if (usesRaw === null) return;
+  const bonusRaw = prompt('每个使用者送多少积分？（0 = 只激活不给积分）', '500');
+  if (bonusRaw === null) return;
   try {
-    await api('api/admin/invites', {
+    const res = await api('api/admin/invites', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uses_left: 1 }),
+      body: JSON.stringify({
+        uses_left: Math.max(1, Math.min(100, Number(usesRaw) || 1)),
+        credits_bonus: Math.max(0, Math.min(1000000, Number(bonusRaw) || 0)),
+      }),
     });
     await loadAdmin();
+    toast(`邀请码已生成：${res.code}（${res.uses_left} 次 · ${res.credits_bonus} 积分/次）`, 'ok');
   } catch (e) { toast(e.message, 'warn'); }
 });
 
