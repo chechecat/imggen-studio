@@ -586,14 +586,12 @@ body.nsfw-on .nsfw-media:not(.revealed){filter:blur(18px);transform:scale(1.01)}
 .lb-badge{margin-left:4px;padding:4px 10px;border-radius:999px;background:#3a2a55;color:#cbb8f2;font-size:11px;font-weight:500}
 .lb-header-actions{display:flex;gap:7px;pointer-events:auto}
 .lb-header-actions button{display:grid;place-items:center;width:38px;height:38px;border:1px solid #ffffff1a;border-radius:10px;background:rgba(15,14,20,.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#fff;cursor:pointer}
-.lb-header-actions #lb-watermark{width:auto;padding:0 10px;font-size:12px;white-space:nowrap}
-/* 对比原图：带文字的开关，不是图标按钮。
-   通用规则把按钮固定成 38×38 正方形，4 个汉字会溢出到圆角框外面。
-   宽度必须放开；选中态靠 aria-pressed 上色（原来虽然写了属性但没有任何样式用扃2
-   点了看不出对比已开启）。两个文案长度相同，切换不会弹动布局。*/
-.lb-header-actions #lb-compare{width:auto;min-width:38px;padding:0 12px;font-size:12px;font-weight:600;letter-spacing:.02em;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
-.lb-header-actions #lb-compare[aria-pressed="true"]{background:rgba(124,103,242,.28);border-color:#9f8ae9b3;color:#efe9ff}
-.lb-header-actions #lb-compare[aria-pressed="true"]:hover{background:rgba(124,103,242,.38)}
+/* 对比原图 / 隐藏水印：与下载、关闭同一套图标按钮（38x38 圆角方块）。
+   含义靠 title + aria-label 表达，不再往按钮里塞汉字——
+   汉字宽度固定不住，会撑破圆角框，也让这一排看着不齐。
+   开启态只靠 aria-pressed 上色，图标本身不变。*/
+.lb-header-actions #lb-compare[aria-pressed="true"]{background:rgba(124,103,242,.34);border-color:#9f8ae9b3;color:#cbb8f2}
+.lb-header-actions #lb-compare[aria-pressed="true"]:hover{background:rgba(124,103,242,.46)}
 #lb-watermark[hidden]{display:none}
 .lb-header-actions .studio-icon{width:18px;height:18px;stroke-width:1.8}
 .lb-header-actions button:hover{background:#ffffff1c}
@@ -2109,8 +2107,8 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
   <header class="lb-header">
     <div class="lb-header-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><span>作品详情</span><span class="lb-badge" id="lb-mode-badge" hidden></span></div>
     <div class="lb-header-actions">
-      <button type="button" id="lb-compare" hidden aria-pressed="false">对比原图</button>
-      <button type="button" id="lb-watermark" hidden>隐藏水印</button>
+      <button type="button" id="lb-compare" hidden aria-pressed="false" aria-label="对比原图" title="对比原图"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></button>
+      <button type="button" id="lb-watermark" hidden aria-label="隐藏水印" title="隐藏水印"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg></button>
       <button type="button" id="lb-download" title="下载"><svg class="studio-icon" aria-hidden="true"><use href="#studio-download"></use></svg></button>
       <button type="button" id="lb-close" title="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
     </div>
@@ -2788,7 +2786,11 @@ function setLightboxCompare(on) {
   $('#lightbox').classList.toggle('lb-comparing', want);
   box.hidden = !want;
   btn.setAttribute('aria-pressed', String(want));
-  btn.textContent = want ? '收起对比' : '对比原图';
+  // 按钮现在只有图标（heroicons 层叠图形），文案改由悬浮提示表达。
+  // 不能再用 textContent —— 那会把里面的 <svg> 一起冲掉。
+  const cmpLabel = want ? '收起对比' : '对比原图';
+  btn.title = cmpLabel;
+  btn.setAttribute('aria-label', cmpLabel);
   if (want) {
     cmpImg.src = 'api/jobs/' + encodeURIComponent(lbCtx.job.id) +
       '/input_file/' + lbCompare.role;
@@ -2955,7 +2957,8 @@ function openLightbox(url, cap, ctx, expand, nav) {
     /\.(png|webp|jpe?g)$/i.test(media.pathname) ? media.href : '';
   const watermarkButton = $('#lb-watermark');
   watermarkButton.hidden = !lbWatermarkedSrc;
-  watermarkButton.textContent = '隐藏水印';
+  watermarkButton.title = '隐藏水印';
+  watermarkButton.setAttribute('aria-label', '隐藏水印');
   if (nav && Array.isArray(nav.list)) {
     lbNavList = nav.list;
     lbNavIndex = nav.index;
@@ -3139,7 +3142,10 @@ $('#lb-watermark').addEventListener('click', () => {
   const preview = new URL(lbWatermarkedSrc);
   if (hideWatermark) preview.searchParams.set('preview', 'original');
   image.src = preview.href;
-  $('#lb-watermark').textContent = hideWatermark ? '显示水印' : '隐藏水印';
+  const wmLabel = hideWatermark ? '显示水印' : '隐藏水印';
+  const wmBtn = $('#lb-watermark');
+  wmBtn.title = wmLabel;
+  wmBtn.setAttribute('aria-label', wmLabel);
 });
 $('#lb-download').addEventListener('click', () => {
   const image = $('#lb-img'), video = $('#lb-video');
