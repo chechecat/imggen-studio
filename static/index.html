@@ -751,6 +751,7 @@ body.nsfw-on .nsfw-media:not(.revealed){filter:blur(18px);transform:scale(1.01)}
 .toast{position:fixed;left:50%;top:clamp(82px,11vh,132px);right:auto;bottom:auto;background:var(--ink);color:#fff;padding:12px 22px;border-radius:12px;opacity:0;transform:translate(-50%,-10px);transition:.22s;z-index:60;font-size:14px;font-weight:600;line-height:1.45;max-width:min(560px,calc(100vw - 32px));text-align:center;box-shadow:0 10px 34px #1e133580;pointer-events:none}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast.warn{background:#b2405c;font-size:15px;padding:14px 26px;box-shadow:0 12px 38px #b2405c73}
+.toast.ok{background:#2f7d5b;box-shadow:0 12px 34px #2f7d5b66}
 .warnbox{margin-top:10px;padding:8px 10px;border-radius:10px;background:#fff8e6;border:1px solid #f1e0b0;color:#8a6d1f;font-size:12px}
 @media(max-width:1080px){
   .header-inner{grid-template-columns:minmax(0,1fr) auto;gap:8px; padding-block:8px}
@@ -1264,6 +1265,23 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       <p class="auth-error" id="sd-error" role="alert"></p>
       <div class="chpwd-actions">
         <button type="button" class="mini" id="sd-revoke-others">退出其他所有设备</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="adult-ack-dialog" aria-labelledby="adult-ack-title" aria-describedby="adult-ack-body">
+    <div class="auth-card">
+      <div class="chpwd-head">
+        <h2 id="adult-ack-title">无审查内容声明</h2>
+        <button type="button" class="pd-close" id="adult-ack-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
+      </div>
+      <p class="hint" id="adult-ack-body">
+        本站包含成人向内容。开启后，界面将不再对你隐藏这类素材与提示词。<br>
+        请确认：你已满 18 周岁，且在你所在地区浏览此类内容合法；你自愿开启，并自行承担浏览后果。
+      </p>
+      <p class="auth-error" id="adult-ack-error" role="alert"></p>
+      <div class="chpwd-actions">
+        <button type="button" class="mini" id="adult-ack-cancel">取消</button>
+        <button type="button" class="generate" id="adult-ack-confirm">我已满 18 岁，开启</button>
       </div>
     </div>
   </dialog>
@@ -2057,6 +2075,18 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
           <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="false"><i></i><em id="pref-nsfw-state">关</em></button></div>
         </div>
+      </section>
+      <section class="card pref-card">
+        <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>会员权益</h2>
+        <button type="button" class="settings-link" id="profile-watermark" disabled>
+          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg>去除水印</span>
+          <em><span id="profile-watermark-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
+        </button>
+        <button type="button" class="settings-link" id="profile-adult" disabled>
+          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>无审查内容</span>
+          <em><span id="profile-adult-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
+        </button>
+        <div class="hint" style="margin-top:10px" id="profile-member-hint">这两项属于会员权益，需要管理员开通。</div>
       </section>
       <div class="settings-bottom">
         <section class="card">
@@ -3020,8 +3050,9 @@ function openLightbox(url, cap, ctx, expand, nav) {
   } else {
     vid.hidden = true; vid.pause(); vid.removeAttribute('src'); vid.load();
     img.hidden = false;
-    // 跟着用户的「隐藏水印」偏好走，且把按钮文案同步成真实状态
-    const wmHidden = Boolean(lbWatermarkedSrc) && lbWatermarkHidden();
+    // 跟着用户的「隐藏水印」偏好走，但前提是会员：非会员就算以前存过偏好，
+    // 也不能自动去拿无印图（服务端会 403，图片直接碎掉）。
+    const wmHidden = Boolean(lbWatermarkedSrc) && isMember() && lbWatermarkHidden();
     const plainSrc = lbWatermarkedSrc || url;
     img.src = wmHidden ? lbOriginalSrc(plainSrc) : plainSrc;
     applyWatermarkButton(wmHidden);
@@ -3173,6 +3204,13 @@ $('#lb-reuse').addEventListener('click', async () => {
 });
 $('#lb-watermark').addEventListener('click', () => {
   if (!lbWatermarkedSrc) return;
+  // 非会员：直接说清楚这是会员权益，不要静默无反应。
+  // 真正的门禁在服务端（out_file 对 preview=original 返 403），
+  // 这里只是把“为什么点不动”告诉用户。
+  if (!isMember()) {
+    toast('去除水印是会员权益，请联系管理员开通会员。', 'warn');
+    return;
+  }
   const image = $('#lb-img');
   // 当前屏幕上是否就是带水印那版
   const showingWm = image.src === lbWatermarkedSrc;
@@ -3294,10 +3332,15 @@ function applyNsfw() {
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
 }
 let adultUnlocked = false;
-// 单一事实源：后端 _adult_access() 的条件是「admin 或 adult_allowed」。
-// 前端必须用同一条件，否则管理员自己会被自己的界面挡在外面。
+// 会员：两项权益（去水印 / 无审查）的前置条件。
+// 管理员恒放行，别让他们被自己的界面挡住。
+function isMember() {
+  return Boolean(currentUser?.role === 'admin' || currentUser?.is_member);
+}
+// 无审查能不能看：由后端算好放在 adult_access 里（会员 + 管理员授权 + 18+ 确认）。
+// 前端不要再拼一遍条件 —— 拆开写过一次，结果和后端漂移了。
 function adultAccessAllowed() {
-  return Boolean(currentUser?.role === 'admin' || currentUser?.adult_allowed);
+  return Boolean(currentUser?.adult_access);
 }
 function applyAdultGate() {
   document.body.classList.toggle('adult-locked', !adultUnlocked);
@@ -10019,6 +10062,38 @@ function loadProfile() {
       ? '当前账号资料、积分与生成记录由服务端同步。'
       : '当前未登录，请先登录账号。';
   }
+  renderMemberRows();
+}
+// 会员权益两行：文案直接告诉用户“为什么不能用”，而不是给个灰色按钮让人猜
+function renderMemberRows() {
+  const loggedIn = Boolean(currentUser);
+  const member = isMember();
+  const wmBtn = $('#profile-watermark');
+  const adultBtn = $('#profile-adult');
+  const wmText = $('#profile-watermark-text');
+  const adultText = $('#profile-adult-text');
+  const hint = $('#profile-member-hint');
+  if (!wmBtn || !adultBtn) return;
+  wmBtn.disabled = !loggedIn;
+  adultBtn.disabled = !loggedIn;
+  if (wmText) {
+    wmText.textContent = !loggedIn ? '登录后可见'
+      : !member ? '会员权益'
+      : (lbWatermarkHidden() ? '已开启·看无印图' : '点击开启');
+  }
+  if (adultText) {
+    adultText.textContent = !loggedIn ? '登录后可见'
+      : !member ? '会员权益'
+      : !currentUser.adult_allowed ? '需管理员开通'
+      : !adultAccessAllowed() ? '点击确认 18+'
+      : (adultUnlocked ? '已开启' : '已关闭');
+  }
+  if (hint) {
+    hint.textContent = !loggedIn ? '这两个功能需要登录账号。'
+      : !member ? '这两项属于会员权益，请联系管理员开通会员。'
+      : !currentUser.adult_allowed ? '去水印已可用；无审查还需管理员单独授权。'
+      : '去水印与无审查均已开通。无审查内容请勿向未成年人展示。';
+  }
 }
 function loadPrefs() {
   const ratio = localStorage.getItem('studio.draft.ratio') || 'original';
@@ -10588,6 +10663,74 @@ function openSessionsDialog() {
   loadSessions();
 }
 $('#profile-sessions').addEventListener('click', openSessionsDialog);
+
+/* ---------- 会员权益：去水印 / 无审查 ---------- */
+// 这两个按钮对所有人都可见。不可用时不是变灰，而是点了就告诉原因：
+// 用户应该知道“我差什么”，而不是猜为什么没反应。
+function premiumBlockedReason(kind) {
+  if (!currentUser) return '请先登录账号。';
+  if (!isMember()) return '这是会员权益，请联系管理员开通会员。';
+  if (kind === 'adult' && !currentUser.adult_allowed) return '需要管理员单独开通无审查权限。';
+  return '';
+}
+
+$('#profile-watermark').addEventListener('click', () => {
+  const blocked = premiumBlockedReason('watermark');
+  if (blocked) { toast(blocked, 'warn'); return; }
+  saveLbWatermarkHidden(!lbWatermarkHidden());
+  // 大图开着的话立即跟着变，不用关掉重开
+  const img = $('#lb-img');
+  if (lbWatermarkedSrc && img && !img.hidden) {
+    img.src = lbWatermarkHidden() ? lbOriginalSrc(lbWatermarkedSrc) : lbWatermarkedSrc;
+    applyWatermarkButton(lbWatermarkHidden());
+  }
+  renderMemberRows();
+  toast(lbWatermarkHidden() ? '已开启：大图与下载都给无印版本' : '已关闭：恢复带水印显示', 'ok');
+});
+
+async function submitAdultAck() {
+  const btn = $('#adult-ack-confirm');
+  const err = $('#adult-ack-error');
+  err.textContent = '';
+  btn.disabled = true;
+  try {
+    const res = await api('api/adult/ack', { method: 'POST' });
+    $('#adult-ack-dialog').close();
+    if (currentUser) {
+      currentUser.adult_access = Boolean(res.adult_access);
+      currentUser.adult_allowed = true;
+    }
+    adultUnlocked = true;
+    applyAdultGate();
+    renderMemberRows();
+    toast('已开启无审查内容，请注意不要向未成年人展示。', 'ok');
+  } catch (e) {
+    err.textContent = e.message || '确认失败，请稍后重试';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('#profile-adult').addEventListener('click', () => {
+  const blocked = premiumBlockedReason('adult');
+  if (blocked) { toast(blocked, 'warn'); return; }
+  if (!adultAccessAllowed()) {
+    // 资格齐了但还没确认过 18+：先过声明，服务端才会放行
+    $('#adult-ack-error').textContent = '';
+    $('#adult-ack-dialog').showModal();
+    return;
+  }
+  adultUnlocked = !adultUnlocked;
+  applyAdultGate();
+  renderMemberRows();
+  toast(adultUnlocked ? '已开启无审查内容' : '已隐藏无审查内容', 'ok');
+});
+$('#adult-ack-close').addEventListener('click', () => $('#adult-ack-dialog').close());
+$('#adult-ack-cancel').addEventListener('click', () => $('#adult-ack-dialog').close());
+$('#adult-ack-dialog').addEventListener('click', event => {
+  if (event.target === $('#adult-ack-dialog')) $('#adult-ack-dialog').close();
+});
+$('#adult-ack-confirm').addEventListener('click', submitAdultAck);
 $('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
 $('#sessions-dialog').addEventListener('click', event => {
   if (event.target === $('#sessions-dialog')) $('#sessions-dialog').close();
@@ -10617,7 +10760,7 @@ function adminRow(user) {
   const usedTxt = formatStorageMb(user.storage_used_bytes);
   const quotaMb = Number(user.storage_quota_mb || 0);
   const quotaTxt = quotaMb > 0 ? (quotaMb >= 1024 && quotaMb % 1024 === 0 ? (quotaMb / 1024) + ' GB' : quotaMb + ' MB') : '不限';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 无审查 ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · ${user.is_member ? '会员' : '非会员'} · 无审查 ${user.adult_access ? '可用' : user.adult_allowed ? '已授权未确认' : '未允许'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {
@@ -10628,6 +10771,7 @@ function adminRow(user) {
   if (user.status !== 'active') add('通过', () => adminAction(user.id, 'approve'));
   if (user.status !== 'blocked') add('封禁', () => adminAction(user.id, 'block'));
   if (user.status === 'blocked') add('解封', () => adminAction(user.id, 'unblock'));
+  add(user.is_member ? '取消会员' : '开通会员', () => adminAction(user.id, 'member', { member: !user.is_member }));
   add(user.adult_allowed ? '禁止无审查' : '允许无审查', () => adminAction(user.id, 'adult', { allowed: !user.adult_allowed }));
   add('加积分', () => {
     const value = prompt('增加多少积分？', '10');

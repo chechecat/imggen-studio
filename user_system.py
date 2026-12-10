@@ -192,6 +192,7 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL DEFAULT 'user',
   status TEXT NOT NULL DEFAULT 'pending',
   adult_allowed INTEGER NOT NULL DEFAULT 0,
+  is_member INTEGER NOT NULL DEFAULT 0,
   adult_ack_at TEXT,
   adult_ack_ip TEXT,
   adult_ack_version INTEGER NOT NULL DEFAULT 0,
@@ -313,6 +314,11 @@ class UserStore:
             con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
             if "adult_allowed" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
+            # 会员：管理员手动开关，无到期概念。
+            # 会员是两项权益的前置条件（去水印、无审查），但无审查还要额外的
+            # adult_allowed 与 18+ 确认，所以两个字段不能合并。
+            if "is_member" not in cols:
+                con.execute("ALTER TABLE users ADD COLUMN is_member INTEGER NOT NULL DEFAULT 0")
             if "adult_ack_at" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_ack_at TEXT")
                 con.execute("ALTER TABLE users ADD COLUMN adult_ack_ip TEXT")
@@ -416,7 +422,7 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,uid,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,created_at "
+                "SELECT id,uid,email,display_name,role,status,adult_allowed,is_member,credits,storage_quota_mb,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
@@ -431,6 +437,19 @@ class UserStore:
             )
             if status == "blocked":
                 con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    def set_member(self, user_id: int, member: bool) -> None:
+        """开通/取消会员。
+
+        取消会员时同时收回无审查：无审查是会员权益的子集，
+        留着 adult_allowed=1 就会出现“非会员却仍能看无审查”的破口。
+        """
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE users SET is_member=? WHERE id=?",
+                        (1 if member else 0, int(user_id)))
+            if not member:
+                con.execute("UPDATE users SET adult_allowed=0 WHERE id=?", (int(user_id),))
+                con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=?", (int(user_id),))
 
     def set_adult_allowed(self, user_id: int, allowed: bool) -> None:
         with self.lock, self.connect() as con:
@@ -1047,16 +1066,50 @@ def csrf_required(fn):
     return wrapper
 
 
+def adult_access_for(user: dict | None) -> bool:
+    """无审查的完整开通条件（单一事实源）。
+
+    三个条件必须同时成立：
+      1. 会员（is_member）—— 无审查是会员权益
+      2. 管理员授权（adult_allowed）—— 会员也要管理员逐人勾开
+      3. 本人确认过 18+ 声明（adult_ack_version 跟上当前版本）
+    管理员恒放行：他们要逐条标注提示词，不能卡在自己身上。
+
+    app.py 的 _adult_access() 和这里的 _public_user() 都调它。
+    任何一处自己重写条件，都会出现“接口放行、界面隐藏”或反过来的偏差。
+    """
+    if not user:
+        return False
+    if user.get("role") == "admin":
+        return True
+    if not user.get("is_member") or not user.get("adult_allowed"):
+        return False
+    return int(user.get("adult_ack_version") or 0) >= ADULT_ACK_VERSION
+
+
+def can_remove_watermark(user: dict | None) -> bool:
+    """能否拿无印图（会员权益）。管理员同样恒放行。"""
+    return bool(user) and (user.get("role") == "admin" or bool(user.get("is_member")))
+
+
 def _public_user(user: dict) -> dict:
     """对外只给 6 位随机 ID：顺序主键会暴露注册先后和用户总数。"""
     out = {
         k: user[k]
-        for k in ("email", "display_name", "role", "status", "adult_allowed", "credits", "storage_quota_mb")
+        for k in ("email", "display_name", "role", "status", "adult_allowed", "is_member",
+                  "credits", "storage_quota_mb")
         if k in user
     }
     public_id = user.get("uid") or user.get("id")
     out["id"] = public_id
     out["uid"] = public_id
+    # 会员标志归一成 bool，避免前端拿到 0/1 写错判断
+    out["is_member"] = bool(user.get("is_member"))
+    out["adult_allowed"] = bool(user.get("adult_allowed"))
+    # 无审查实际可用 = 会员 + 管理员授权 + 已确认 18+（管理员恒放行）。
+    # 前端只读这一个字段做界面判断，不要在别处再拼一遍条件，
+    # 否则会和后端 _adult_access() 漂移（已经踩过一次）。
+    out["adult_access"] = adult_access_for(user)
     # 只用社交登录的账号没有密码，前端要把“改密码”换成“设置密码”。
     out["has_password"] = has_usable_password(user.get("password_hash"))
     return out
@@ -1349,6 +1402,11 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             row = {k: v for k, v in u.items() if k != "id"}
             row["id"] = u.get("uid") or u["id"]
             row["storage_used_bytes"] = used
+            # 归一成前端能直接用布尔判断的形状：后台行渲染、
+            # 以及“这一行到底还能不能看无审查”都用得上。
+            row["is_member"] = bool(u.get("is_member"))
+            row["adult_allowed"] = bool(u.get("adult_allowed"))
+            row["adult_access"] = adult_access_for(u)
             out.append(row)
         return jsonify({"users": out})
 
@@ -1414,6 +1472,18 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         allowed = bool(data.get("allowed"))
         store.set_adult_allowed(internal_id, allowed)
         _audit("user.adult", internal_id, "allowed=%s" % allowed)
+        return jsonify({"ok": True})
+
+    @bp.post("/users/<user_id>/member")
+    @admin_required
+    @csrf_required
+    def member(user_id):
+        """开通/取消会员。取消时连带收回无审查（见 set_member 注释）。"""
+        internal_id = _internal_id(user_id)
+        data = request.get_json(silent=True) or {}
+        enabled = bool(data.get("member"))
+        store.set_member(internal_id, enabled)
+        _audit("user.member", internal_id, "member=%s" % enabled)
         return jsonify({"ok": True})
 
     @bp.post("/users/<user_id>/storage-quota")

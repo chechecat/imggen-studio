@@ -14,6 +14,9 @@ def saved_output(tmp_path, monkeypatch):
     store = UserStore(tmp_path / "users.sqlite3")
     store.init_db()
     owner = store.create_user("owner@example.invalid", "Harbor-Quill-82", "Owner", status="active")
+    # 去水印已改为会员权益（app.py 的 out_file 会 403 拦非会员），
+    # 这个 fixture 测的是水印绘制本身，所以把 owner 设为会员。
+    store.set_member(owner["id"], True)
     other = store.create_user("other@example.invalid", "Jasper-Lint-64", "Other", status="active")
     output_dir = tmp_path / "out"
     thumb_dir = tmp_path / "thumbs"

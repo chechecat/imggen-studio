@@ -31,9 +31,9 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.security import safe_join
 
-from user_system import (SESSION_COOKIE, UserStore, can_access_job,
-                         create_admin_blueprint, create_auth_blueprint,
-                         job_credit_cost, material_visible)
+from user_system import (SESSION_COOKIE, UserStore, adult_access_for, can_access_job,
+                         can_remove_watermark, client_ip, create_admin_blueprint,
+                         create_auth_blueprint, job_credit_cost, material_visible)
 from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
@@ -474,15 +474,39 @@ def _require_login():
     return None
 
 def _adult_access() -> bool:
-    """能否看无审查内容。**只由管理员授权决定**（账号级的 adult_allowed）。
+    """能否看无审查内容。**会员 + 管理员授权 + 已确认 18+**，管理员恒放行。
 
-    不再看会话标志、也不看确认记录：这两种都是“用户自助开启”的残痕，
-    而目前的策略是只让管理员在后台控制，用户侧没有开关。
-    管理员自己永远放行（他们要逐条标注提示词）。
+    条件写在 user_system.adult_access_for() 里，这里只做代理——
+    前端也从同一个函数拿结果（_public_user 的 adult_access 字段），
+    两边共用一条规则，不会出现“接口放行但界面隐藏”的偏差。
 
     这是真正的服务端门禁 —— 前端隐藏按钮不算控制，这个函数才算。
     """
-    return bool(g.user.get("role") == "admin" or g.user.get("adult_allowed"))
+    return adult_access_for(g.user)
+
+
+@app.post("/api/adult/ack")
+def api_adult_ack():
+    """用户点「无审查模式」后的 18+ 确认。
+
+    门槛只有两条：会员 + 管理员授权。确认之后 adult_ack_version 才跟上，
+    _adult_access() 才会放行 —— 这就是“点了按钮还要过弹窗”那一步。
+    非会员在这里就被拦住，不靠前端。
+    """
+    ip = client_ip()
+    if g.user.get("role") != "admin":
+        if not g.user.get("is_member"):
+            return jsonify({"error": "无审查内容属于会员权益"}), 403
+        if not g.user.get("adult_allowed"):
+            return jsonify({"error": "需要管理员先开通无审查权限"}), 403
+    info = USER_STORE.record_adult_ack(g.user["id"], ip)
+    USER_STORE.audit(g.user, "adult.ack", str(g.user.get("uid") or ""),
+                     "version=%s" % info.get("current_version"), ip)
+    # g.user 是本次请求开始时的快照，刚写的 ack_version 不在里面，
+    # 必须重读一次，否则会回一个“确认成功但仍然无权”的自相矛盾结果。
+    fresh = USER_STORE.get_user(g.user["id"]) or g.user
+    return jsonify({"ok": True, "adult_access": adult_access_for(fresh),
+                    "adult_ack": info})
 
 
 @app.post("/api/adult/unlock")
@@ -5345,6 +5369,10 @@ def out_file(job_id: str, name: str):
     if joined is None or not Path(joined).is_file():
         abort(404)
     if request.args.get("preview") == "original":
+        # 去水印是会员权益。这一层必须在服务端做：
+        # 前端拦不住改 URL，上个月任何登录用户加 ?preview=original 就能拿到无印图。
+        if not can_remove_watermark(g.user):
+            return jsonify({"error": "去除水印是会员权益"}), 403
         response = send_from_directory(OUT_DIR / job_id, name, max_age=0)
         response.headers["Cache-Control"] = "private, no-cache"
         return response
