@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from flask import Blueprint, current_app, g, jsonify, request
+from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 SESSION_COOKIE = "imggen_session"
@@ -38,6 +38,16 @@ def _clear_rate(key: str) -> None:
     with _ATTEMPT_LOCK:
         _ATTEMPTS.pop(key, None)
 
+# 用户对外 ID：6 位随机英文数字。
+# 刻意去掉 0/O/o、1/l/I：这串东西是给人念、给人抄的，形近字符只会制造事故。
+UID_LEN = 6
+UID_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz"
+
+
+def new_uid() -> str:
+    return "".join(secrets.choice(UID_ALPHABET) for _ in range(UID_LEN))
+
+
 CREDIT_COST_IMAGE = 1
 CREDIT_COST_VIDEO_SECOND = 5
 DEFAULT_STORAGE_QUOTA_MB = 2048  # 普通用户默认 2 GB；0 表示不限
@@ -50,6 +60,7 @@ def utcnow() -> str:
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid TEXT,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
@@ -133,6 +144,11 @@ class UserStore:
         with self.lock, self.connect() as con:
             con.executescript(SCHEMA)
             cols = {row[1] for row in con.execute("PRAGMA table_info(users)").fetchall()}
+            # 用户对外 ID 是 6 位随机码；数值主键继续当内部外键用（jobs/素材都指着它）
+            if "uid" not in cols:
+                con.execute("ALTER TABLE users ADD COLUMN uid TEXT")
+            self._fill_missing_uids(con)
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
             if "adult_allowed" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
             if "storage_quota_mb" not in cols:
@@ -148,6 +164,45 @@ class UserStore:
     def _row(row) -> dict | None:
         return dict(row) if row else None
 
+    @staticmethod
+    def _fill_missing_uids(con) -> None:
+        """给老数据补随机 ID。幂等：已经有的不重发，重启多少次都一样。"""
+        rows = con.execute("SELECT id, uid FROM users").fetchall()
+        taken = {r[1] for r in rows if r[1]}
+        for row in rows:
+            if row[1]:
+                continue
+            uid = new_uid()
+            while uid in taken:
+                uid = new_uid()
+            taken.add(uid)
+            con.execute("UPDATE users SET uid=? WHERE id=?", (uid, row[0]))
+
+    def resolve_id(self, ref) -> int:
+        """把对外 ID（6 位随机码）转成内部数值主键。
+
+        兼容纯数字的旧 ID：升级前管理员链接/书签里还是 /users/3/... 这种。
+        """
+        text = str(ref or "").strip()
+        if not text:
+            raise LookupError("用户不存在")
+        with self.connect() as con:
+            row = con.execute("SELECT id FROM users WHERE uid=?", (text,)).fetchone()
+            if row:
+                return int(row[0])
+            if text.isdigit():
+                row = con.execute("SELECT id FROM users WHERE id=?", (int(text),)).fetchone()
+                if row:
+                    return int(row[0])
+        raise LookupError("用户不存在")
+
+    def _free_uid(self, con) -> str:
+        for _ in range(50):
+            uid = new_uid()
+            if not con.execute("SELECT 1 FROM users WHERE uid=?", (uid,)).fetchone():
+                return uid
+        raise RuntimeError("无法生成唯一用户 ID")
+
     def create_user(self, email, password, display_name, role="user",
                     status="pending", credits=0, adult_allowed=0, storage_quota_mb=None) -> dict:
         email = str(email).strip().lower()
@@ -162,10 +217,11 @@ class UserStore:
         else:
             quota_mb = max(0, int(storage_quota_mb))
         with self.lock, self.connect() as con:
+            uid = self._free_uid(con)
             cur = con.execute(
-                "INSERT INTO users (email, password_hash, display_name, role, status, adult_allowed, credits, storage_quota_mb, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (email, generate_password_hash(str(password)),
+                "INSERT INTO users (uid, email, password_hash, display_name, role, status, adult_allowed, credits, storage_quota_mb, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (uid, email, generate_password_hash(str(password)),
                  str(display_name).strip() or email, role, status, int(bool(adult_allowed)), int(credits), quota_mb, utcnow()),
             )
             row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
@@ -191,7 +247,7 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,created_at "
+                "SELECT id,uid,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
@@ -283,12 +339,12 @@ class UserStore:
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         with self.connect() as con:
             return con.execute(
-                "SELECT s.*, u.id AS uid FROM sessions s JOIN users u ON u.id=s.user_id "
+                "SELECT s.*, u.id AS owner_pk FROM sessions s JOIN users u ON u.id=s.user_id "
                 "WHERE s.token_hash=? AND s.expires_at>?", (token_hash, utcnow())).fetchone()
 
     def user_from_session(self, token: str) -> dict | None:
         row = self._session_row(token)
-        return self.get_user(row["uid"]) if row else None
+        return self.get_user(row["owner_pk"]) if row else None
 
     def csrf_from_session(self, token: str) -> str:
         row = self._session_row(token)
@@ -392,11 +448,16 @@ def csrf_required(fn):
 
 
 def _public_user(user: dict) -> dict:
-    return {
+    """对外只给 6 位随机 ID：顺序主键会暴露注册先后和用户总数。"""
+    out = {
         k: user[k]
-        for k in ("id", "email", "display_name", "role", "status", "adult_allowed", "credits", "storage_quota_mb")
+        for k in ("email", "display_name", "role", "status", "adult_allowed", "credits", "storage_quota_mb")
         if k in user
     }
+    public_id = user.get("uid") or user.get("id")
+    out["id"] = public_id
+    out["uid"] = public_id
+    return out
 
 
 def create_auth_blueprint(store: UserStore) -> Blueprint:
@@ -487,46 +548,63 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
 def create_admin_blueprint(store: UserStore) -> Blueprint:
     bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
+    @bp.errorhandler(404)
+    def _not_found(err):
+        # 这是 API：404 也要给 JSON，否则前端 e.message 拿到整页 HTML
+        return jsonify({"error": getattr(err, "description", None) or "未找到"}), 404
+
     @bp.get("/users")
     @admin_required
     def users():
         items = store.list_users()
         usage_fn = current_app.extensions.get("storage_usage_fn")
+        out = []
         for u in items:
             used = 0
             if callable(usage_fn):
                 try:
-                    used = int(usage_fn(u["id"]))
+                    used = int(usage_fn(u["id"]))   # 内部数值主键，不对外
                 except Exception:  # noqa: BLE001
                     used = 0
-            u["storage_used_bytes"] = used
-        return jsonify({"users": items})
+            row = {k: v for k, v in u.items() if k != "id"}
+            row["id"] = u.get("uid") or u["id"]
+            row["storage_used_bytes"] = used
+            out.append(row)
+        return jsonify({"users": out})
 
-    @bp.post("/users/<int:user_id>/approve")
+    def _internal_id(ref):
+        """路由参数是 6 位随机 ID（兼容旧数字 ID）。"""
+        try:
+            return store.resolve_id(ref)
+        except LookupError:
+            abort(404, description="用户不存在")
+
+    @bp.post("/users/<user_id>/approve")
     @admin_required
     @csrf_required
     def approve(user_id):
-        store.set_status(user_id, "active")
+        store.set_status(_internal_id(user_id), "active")
         return jsonify({"ok": True})
 
-    @bp.post("/users/<int:user_id>/block")
+    @bp.post("/users/<user_id>/block")
     @admin_required
     @csrf_required
     def block(user_id):
-        store.set_status(user_id, "blocked")
+        store.set_status(_internal_id(user_id), "blocked")
         return jsonify({"ok": True})
 
-    @bp.post("/users/<int:user_id>/unblock")
+    @bp.post("/users/<user_id>/unblock")
     @admin_required
     @csrf_required
     def unblock(user_id):
-        store.set_status(user_id, "active")
+        store.set_status(_internal_id(user_id), "active")
         return jsonify({"ok": True})
 
-    @bp.post("/users/<int:user_id>/credits")
+    @bp.post("/users/<user_id>/credits")
     @admin_required
     @csrf_required
     def credits(user_id):
+        internal_id = _internal_id(user_id)
         data = request.get_json(silent=True) or {}
         try:
             delta = int(data.get("delta"))
@@ -535,40 +613,42 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         if delta == 0:
             return jsonify({"error": "积分不能为 0"}), 400
         try:
-            balance = store.add_credits(user_id, delta, "admin")
+            balance = store.add_credits(internal_id, delta, "admin")
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"ok": True, "credits": balance})
 
-    @bp.post("/users/<int:user_id>/adult")
+    @bp.post("/users/<user_id>/adult")
     @admin_required
     @csrf_required
     def adult(user_id):
         data = request.get_json(silent=True) or {}
-        store.set_adult_allowed(user_id, bool(data.get("allowed")))
+        store.set_adult_allowed(_internal_id(user_id), bool(data.get("allowed")))
         return jsonify({"ok": True})
 
-    @bp.post("/users/<int:user_id>/storage-quota")
+    @bp.post("/users/<user_id>/storage-quota")
     @admin_required
     @csrf_required
     def storage_quota(user_id):
+        internal_id = _internal_id(user_id)
         data = request.get_json(silent=True) or {}
         try:
-            quota_mb = store.set_storage_quota(user_id, int(data.get("quota_mb")))
+            quota_mb = store.set_storage_quota(internal_id, int(data.get("quota_mb")))
         except (TypeError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"ok": True, "storage_quota_mb": quota_mb})
 
-    @bp.post("/users/<int:user_id>/reset-password")
+    @bp.post("/users/<user_id>/reset-password")
     @admin_required
     @csrf_required
     def reset_password(user_id):
+        internal_id = _internal_id(user_id)
         data = request.get_json(silent=True) or {}
         password = str(data.get("password") or "")
         if len(password) < 8:
             return jsonify({"error": "密码至少 8 位"}), 400
-        store.set_password(user_id, password)
-        store.delete_user_sessions(user_id)
+        store.set_password(internal_id, password)
+        store.delete_user_sessions(internal_id)
         return jsonify({"ok": True})
 
     @bp.get("/invites")

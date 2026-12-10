@@ -130,7 +130,7 @@ def test_storage_quota_listed_in_admin_users(client, store):
         "email": "admin2@example.com", "password": "password123",
     })
     data = client.get("/api/admin/users").get_json()
-    row = next(item for item in data["users"] if item["id"] == u["id"])
+    row = next(item for item in data["users"] if item["id"] == u["uid"])
     assert row["storage_quota_mb"] == 2048
     assert row["storage_used_bytes"] == 0
 

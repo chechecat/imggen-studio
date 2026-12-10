@@ -9093,7 +9093,7 @@ function favoritesStorageKey() {
 
 function loadFavoritesForUser() {
   try {
-    state.favorites = JSON.parse(localStorage.getItem(favoritesStorageKey()) || '[]');
+    state.favorites = JSON.parse(readScopedRaw('studio.favorites.') || '[]');
   } catch (e) {
     state.favorites = [];
   }
@@ -9875,8 +9875,35 @@ $('#adv-model').addEventListener('change', () => syncModelLora('model'));
 function profileStorageKey() {
   return 'studio.profile.' + (currentUser ? currentUser.id : 'anon');
 }
+// 用户对外 ID 从数字换成了 6 位随机码，localStorage 命名空间也跟着变。
+// 只在「该前缀下恰好只有一个旧数字命名空间」时才搬运：同一浏览器登过多个账号时
+// 无法判断哪串数字属于当前用户，宁可不动，也不能把别人的收藏搬过来。
+function legacyScopedKeys(prefix) {
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length))) out.push(key);
+    }
+  } catch (e) { /* 忽略 */ }
+  return out;
+}
+function readScopedRaw(prefix) {
+  const key = prefix + (currentUser ? currentUser.id : 'anon');
+  let raw = null;
+  try { raw = localStorage.getItem(key); } catch (e) { raw = null; }
+  if (raw !== null) return raw;
+  const legacy = legacyScopedKeys(prefix);
+  if (legacy.length === 1) {
+    try {
+      const old = localStorage.getItem(legacy[0]);
+      if (old !== null) { localStorage.setItem(key, old); return old; }
+    } catch (e) { /* 忽略 */ }
+  }
+  return null;
+}
 function readLocalProfile() {
-  try { return JSON.parse(localStorage.getItem(profileStorageKey()) || '{}') || {}; } catch (e) { return {}; }
+  try { return JSON.parse(readScopedRaw('studio.profile.') || '{}') || {}; } catch (e) { return {}; }
 }
 function shortAccountName(user) {
   if (!user) return '';
@@ -10398,7 +10425,7 @@ function adminRow(user) {
   const usedTxt = formatStorageMb(user.storage_used_bytes);
   const quotaMb = Number(user.storage_quota_mb || 0);
   const quotaTxt = quotaMb > 0 ? (quotaMb >= 1024 && quotaMb % 1024 === 0 ? (quotaMb / 1024) + ' GB' : quotaMb + ' MB') : '不限';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 无审查 ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 无审查 ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {
