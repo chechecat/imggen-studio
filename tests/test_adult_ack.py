@@ -168,6 +168,37 @@ def test_unlock_requires_admin_granted_permission(live_client):
     assert r.status_code == 403
 
 
+def test_version_bump_revokes_existing_session_access(live_client, monkeypatch):
+    """条款升版后：旧会话即使 adult_unlocked=1，也不能再看。
+
+    这是最容易漏的一条：只在 unlock 时检查版本，升版并不会收回已发出的权限。
+    """
+    from flask import g
+
+    from user_system import SESSION_COOKIE
+
+    client, created = live_client
+    me, email = do_login(client, created)
+    csrf = me["csrf"]
+    r = client.post("/api/adult/unlock",
+                    json={"acknowledged": True,
+                          "ack_version": us.ADULT_ACK_VERSION},
+                    headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    token = client.get_cookie(SESSION_COOKIE).value
+    user = studio.USER_STORE.get_user_by_email(email)
+
+    def access_now():
+        with studio.app.test_request_context("/", headers={
+                "Cookie": f"{SESSION_COOKIE}={token}"}):
+            g.user = user
+            return studio._adult_access()
+
+    assert access_now() is True          # 确认过、且会话已解锁
+    monkeypatch.setattr(us, "ADULT_ACK_VERSION", us.ADULT_ACK_VERSION + 1)
+    assert access_now() is False         # 升版后同一会话立刻失效
+
+
 def test_terms_endpoint_returns_current_version(live_client):
     client, created = live_client
     do_login(client, created)

@@ -3338,10 +3338,16 @@ $('#adult-ack-check').addEventListener('change', e => {
 });
 $('#adult-ack-cancel').addEventListener('click', () => {
   $('#adult-ack-dialog').close();
+  // 关闭时清掉勾选：重开时 askAdultAck 也会重置，但留着勾选状态
+  // 容易让人（或脚本）误以为已经确认过
+  $('#adult-ack-check').checked = false;
+  $('#adult-ack-confirm').disabled = true;
   if (adultAckResolve) { adultAckResolve(false); adultAckResolve = null; }
 });
 $('#adult-ack-confirm').addEventListener('click', () => {
   $('#adult-ack-dialog').close();
+  $('#adult-ack-check').checked = false;
+  $('#adult-ack-confirm').disabled = true;
   if (adultAckResolve) { adultAckResolve(true); adultAckResolve = null; }
 });
 $('#adult-ack-dialog').addEventListener('cancel', e => {

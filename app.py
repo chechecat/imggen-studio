@@ -470,7 +470,21 @@ def _require_login():
     return None
 
 def _adult_access() -> bool:
+    """能否看无审查内容。三道门缺一不可：管理员授权、已确认条款、会话已解锁。
+
+    没有第二道的话，把 ADULT_ACK_VERSION 加 1 并不能真的收回权限 ——
+    旧会话里的 adult_unlocked 还在，一直到 30 天后过期。
+
+    _adult_access() 会被逐条提示词调用，所以按请求缓存一次，
+    不要每个 prompt 都去查一遍库。
+    """
     if not g.user.get("adult_allowed"):
+        return False
+    cached = getattr(g, "_adult_ack_ok", None)
+    if cached is None:
+        cached = not USER_STORE.adult_ack_info(g.user["id"])["needs_ack"]
+        g._adult_ack_ok = cached
+    if not cached:
         return False
     return USER_STORE.adult_from_session(request.cookies.get(SESSION_COOKIE, ""))
 
@@ -497,6 +511,7 @@ def api_adult_unlock():
                         "ack_version": ADULT_ACK_VERSION, "ack_text": ADULT_ACK_TEXT}), 400
     ack = USER_STORE.record_adult_ack(g.user["id"], client_ip())
     USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), True)
+    g._adult_ack_ok = True          # 同一请求内缓存失效，避免还拿旧的 False
     return jsonify({"ok": True, "adult_unlocked": True, "adult_ack": ack})
 
 
