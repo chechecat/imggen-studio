@@ -28,12 +28,13 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.security import safe_join
 
 from user_system import (SESSION_COOKIE, UserStore, adult_access_for, can_access_job,
                          can_remove_watermark, client_ip, create_admin_blueprint,
-                         create_auth_blueprint, job_credit_cost, material_visible)
+                         create_auth_blueprint, job_credit_cost, material_visible,
+                         oauth_enabled_providers)
 from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
@@ -5831,18 +5832,69 @@ def out_file(job_id: str, name: str):
 # 用户看到的就是「登录页消失了」。Cloudflare 又会剥掉 ETag，
 # 浏览器只能退回 If-Modified-Since，正好撞上这条路径。
 # 结论：内容随会话变的 URL 一律不参与条件请求。
+# ---------- 登录页服务端渲染社交登录按钮 ----------
+# 为什么要在服务端渲染：原来按钮由前端 fetch(api/auth/public-config) 后插入，
+# 页面先按"没有社交登录"排版，等按钮插进来整张卡片重排一次 ——
+# 用户看到的就是"刷新时页面闪一下、GitHub 按钮弹出来"。
+# 把 provider 列表在服务端就确定，首帧布局即最终布局，没有位移。
+OAUTH_BTN_LABEL = {"github": "GitHub", "google": "Google"}
+OAUTH_BTN_ICON = {
+    "github": ("<svg viewBox=\"0 0 16 16\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z\"/></svg>"),
+    "google": ("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path fill=\"#4285F4\" d=\"M15.5 8.2c0-.5-.05-.9-.13-1.3H8v2.5h4.2c-.18 1-.73 1.8-1.55 2.4v2h2.5c1.46-1.35 2.35-3.34 2.35-5.6z\"/><path fill=\"#34A853\" d=\"M8 16c2.16 0 3.97-.72 5.3-1.94l-2.5-2c-.7.47-1.6.75-2.8.75-2.14 0-3.95-1.44-4.6-3.38H.9v2.06A8 8 0 0 0 8 16z\"/><path fill=\"#FBBC05\" d=\"M3.4 9.43A4.8 4.8 0 0 1 3.15 8c0-.5.09-.98.25-1.43V4.5H.9A8 8 0 0 0 0 8c0 1.29.31 2.5.9 3.5l2.5-2.07z\"/><path fill=\"#EA4335\" d=\"M8 3.2c1.2 0 2.28.42 3.13 1.23l2.2-2.2A7.9 7.9 0 0 0 8 0 8 8 0 0 0 .9 4.5l2.5 2.07C4.05 4.63 5.86 3.2 8 3.2z\"/></svg>"),
+}
+_LOGIN_HTML_CACHE: dict = {"mtime": None, "raw": ""}
+_LOGIN_HTML_LOCK = threading.Lock()
+
+
+def _login_page_html() -> str:
+    """读出 login.html，把已配置的社交登录按钮直接渲染进 HTML。
+
+    未配置任何 provider 时原样返回（oauth-block 保持 hidden，不留空白）。
+    文件按 mtime 缓存：登录页每次都要按会话决定发哪一页，不该每次都重读 28KB。
+    """
+    path = APP_DIR / "static" / "login.html"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return ""
+    with _LOGIN_HTML_LOCK:
+        if _LOGIN_HTML_CACHE["mtime"] == mtime:
+            raw = _LOGIN_HTML_CACHE["raw"]
+        else:
+            raw = path.read_text(encoding="utf-8")
+            _LOGIN_HTML_CACHE["mtime"] = mtime
+            _LOGIN_HTML_CACHE["raw"] = raw
+    try:
+        providers = [p for p in oauth_enabled_providers() if p in OAUTH_BTN_LABEL]
+    except Exception:  # noqa: BLE001
+        providers = []
+    if not providers:
+        return raw.replace("<!--OAUTH_BUTTONS-->", "")
+    buttons = "".join(
+        '<a class="oauth-btn" href="api/auth/oauth/' + p + '/start">'
+        + OAUTH_BTN_ICON[p] + "<span>使用 " + OAUTH_BTN_LABEL[p] + " 登录</span></a>"
+        for p in providers
+    )
+    return (raw
+            .replace("<!--OAUTH_BUTTONS-->", buttons)
+            .replace('<div class="oauth-block" id="oauth-block" hidden>',
+                     '<div class="oauth-block" id="oauth-block">'))
+
+
 @app.get("/")
 def index():
     user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
-    target = "index.html" if user else "login.html"
-    return send_from_directory(APP_DIR / "static", target, conditional=False)
+    if user:
+        return send_from_directory(APP_DIR / "static", "index.html", conditional=False)
+    return Response(_login_page_html(), mimetype="text/html")
 
 
 @app.get("/login")
 def login_page():
     user = USER_STORE.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
-    target = "index.html" if user else "login.html"
-    return send_from_directory(APP_DIR / "static", target, conditional=False)
+    if user:
+        return send_from_directory(APP_DIR / "static", "index.html", conditional=False)
+    return Response(_login_page_html(), mimetype="text/html")
 
 
 @app.get("/advanced")

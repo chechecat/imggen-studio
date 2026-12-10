@@ -189,3 +189,29 @@ Cloudflare 又会剥掉源站的 ETag，浏览器只能退回 If-Modified-Since�
 
 **规律**：内容随会话变化的 URL 一律不能做条件缓存（不能靠 304）。
 提速必须靠不随会话变的东西 —— 也就是 `app.css` / `app.js` / 图片。
+
+## 登录页社交按钮必须服务端渲染（2026-12-10）
+
+**症状**：刷新登录页时"页面闪一下，GitHub 按钮弹出来"。
+
+**原因**：按钮原本由前端 `fetch(api/auth/public-config)` 之后插入。
+实测按钮出现在导航后 **1263ms**，并且触发了一次影响 `.auth-shell`（整张卡片）
+的布局位移（CLS 0.0169）。用户先看到没有社交登录的排版，一秒多后整卡重排。
+
+**修法**：`app.py` 的 `_login_page_html()` 在服务端就把 provider 列表
+渲染成 `<a class="oauth-btn">`；`login.html` 里留 `<!--OAUTH_BUTTONS-->` 占位。
+按钮随 HTML 一起被解析，首帧布局即最终布局。
+
+实测对比（Playwright + layout-shift observer）：
+
+| | 修复前 | 修复后 |
+|---|---|---|
+| CLS | 0.0169（1 次位移） | **0**（0 次） |
+| 按钮出现时刻 | 1263 ms | **随首帧** |
+| 提交按钮 Y（DCL vs 3s 后） | 变化 | **539 → 539（一致）** |
+
+**注意**：`login.html` 仍可被直接打开（`/static/login.html`），那时服务端没参与，
+脚本会退回原来的 fetch 方式 —— 所以两套路径都要留着，但正常入口永远走服务端渲染。
+
+改了 `login.html` 或 OAuth 环境变量后无需额外步骤：文件按 mtime 缓存，
+provider 列表每次渲染时现查。
