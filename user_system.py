@@ -729,9 +729,15 @@ class UserStore:
             cur = con.execute("DELETE FROM sessions WHERE user_id=?", (int(user_id),))
             return cur.rowcount
 
-    # ---------- 无审查内容确认（自我声明 + 留痕）----------
+    # ---------- 无审查内容确认（历史遗留，已不参与鉴权）----------
+    # 现状：能否看无审查内容**只由管理员的 adult_allowed 决定**，用户侧没有任何
+    # 开关，也没有确认弹窗。所以下面这组「自我声明」方法已不参与门禁，
+    # 保留原因只有一个：`adult_ack_at` / `adult_ack_ip` 是历史留痕，
+    # 删列会丢证据；`/api/auth/me` 也仍在返回这些字段（前端已不读）。
+    # 不要再拿 needs_ack 做任何准入判断 —— 那会让「关掉授权又要用户重新确认」的
+    # 旧逻辑复活。真正的门禁在 app.py 的 _adult_access()。
     def adult_ack_info(self, user_id: int) -> dict:
-        """当前确认状态。needs_ack=True 时前端必须弹确认框。"""
+        """历史声明状态，仅供审计查看。**不用于鉴权**。"""
         with self.connect() as con:
             row = con.execute(
                 "SELECT adult_ack_at, adult_ack_ip, adult_ack_version FROM users WHERE id=?",
