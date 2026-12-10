@@ -1031,6 +1031,22 @@ class UserStore:
             con.execute("UPDATE invites SET uses_left=? WHERE code=?",
                         (max(0, int(uses_left)), str(code)))
 
+    def release_invite(self, code: str) -> None:
+        """把已被消耗的一次退回去。
+
+        用于注册中途失败（如并发撞邮箱）：先 consume 再 create，
+        后者失败时不退还就是用户白烧一个码。
+        只在码还存在时加一，避免异常路径凭空造次数。
+        """
+        code = str(code or "").strip()
+        if not code:
+            return
+        with self.lock, self.connect() as con:
+            row = con.execute("SELECT uses_left FROM invites WHERE code=?", (code,)).fetchone()
+            if row is None:
+                return
+            con.execute("UPDATE invites SET uses_left=uses_left+1 WHERE code=?", (code,))
+
 
 def _cookie_user(store: UserStore) -> dict | None:
     return store.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
@@ -1286,6 +1302,21 @@ def _public_user(user: dict) -> dict:
     return out
 
 
+def _duplicate_email_message(user: dict | None) -> str:
+    """邮箱已存在时告诉用户具体原因与下一步。
+
+    只说「注册失败」等于没说：用户不知道是邮箱重复、密码不合格还是验证没过。
+    这里按账号状态分三种，每种都给出可执行的下一步。
+    """
+    status = (user or {}).get("status")
+    if status == "blocked":
+        return "这个邮箱的账号已被停用，请联系管理员"
+    if status == "pending":
+        return ("这个邮箱已经注册过，目前还在等待管理员审核。"
+                "可以直接登录查看状态，或用邀请码立即激活")
+    return "这个邮箱已经注册过了，请直接登录；忘记密码请联系管理员重置"
+
+
 def create_auth_blueprint(store: UserStore) -> Blueprint:
     bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -1315,14 +1346,29 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         problem = password_problem(password, email, name)
         if problem:
             return jsonify({"error": problem}), 400
-        if store.get_user_by_email(email):
-            return jsonify({"error": "注册失败"}), 409
+        existing = store.get_user_by_email(email)
+        if existing:
+            # 以前这里只回一句“注册失败”，而那正好等于前端的兜底文案，
+            # 用户看到的就是“失败但没有任何原因”。
+            # 改成分状态说明：告诉他是哪个邮箱冲突、下一步该怎么做。
+            return jsonify({"error": _duplicate_email_message(existing)}), 409
         invited = store.consume_invite(str(data.get("invite_code") or ""))
+        invite_code = str(data.get("invite_code") or "").strip()
         try:
             user = store.create_user(email, password, name,
                                      status="active" if invited else "pending")
         except ValueError as exc:
+            if invited:
+                store.release_invite(invite_code)
             return jsonify({"error": str(exc)}), 400
+        except sqlite3.IntegrityError:
+            # 并发注册同一邮箱：前面的预查通过了、插入时撞唯一索引。
+            # 不接这个异常的话会 500，前端只会看到“注册失败”。
+            # 码必须退回去，否则用户白烧一个邀请。
+            if invited:
+                store.release_invite(invite_code)
+            return jsonify({"error": _duplicate_email_message(
+                store.get_user_by_email(email))}), 409
         store.audit(user, "auth.register", str(user.get("uid") or ""),
                     "status=%s" % user.get("status"), ip)
         # 邀请码带的额度走账本，不直接写 credits 字段 ——

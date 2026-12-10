@@ -678,7 +678,19 @@
           }),
         });
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) { resetTurnstile(); throw new Error(data.error || '注册失败'); }
+        if (!r.ok) {
+          resetTurnstile();
+          // 409 = 邮箱已被注册。直接切回登录模式并保留邮箱：
+          // 提示里写的是“请直接登录”，把人留在注册表单上等于叫他卡住。
+          if (r.status === 409) {
+            setMode(false, { keepNotice: true });
+            showNotice('error', data.error || '这个邮箱已经注册过了，请直接登录');
+            $('#auth-password').value = '';
+            $('#auth-password').focus();
+            return;
+          }
+          throw new Error(data.error || '注册失败');
+        }
 
         if (data.user && data.user.status === 'active') {
           showNotice('ok', '注册并激活成功，正在自动登录…');
