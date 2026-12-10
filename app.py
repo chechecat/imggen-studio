@@ -1984,6 +1984,52 @@ def _remote_to_webp(host: str, port: int, remote_png: str, py: str = REMOTE_PY,
     return None
 
 
+def _fetch_webp_stream(host: str, port: int, remote_png: str, local: Path,
+                       py: str = REMOTE_PY, quality: int = WEBP_QUALITY) -> bool:
+    """一条 SSH 里转码并直接把 WebP 吐回本地，省掉一次连接 + 一次 scp。
+
+    原来分两步：先 ssh 让远端转 WebP（约 1.0 秒，主要是再起一个 python），
+    再 scp 把文件拉回来（约 1.5–2.0 秒）。两次都要付连接的启动成本，
+    而实测复用后的单次 SSH 仍有 0.5 秒固定开销。
+
+    合并成 `python 转码 && cat 文件` 后只剩一次连接：转码（约 0.4 秒）
+    + 传 100–150KB（几十毫秒）。失败一律返回 False 由调用方走原路径，
+    所以这不是唯一通路，只是快路径。
+
+    为什么用 subprocess 而不是 _ssh：产物是二进制，text=True 会把它
+    当 UTF-8 解码，坏一个字节就整张图废掉。
+    """
+    if not remote_png.endswith(".png"):
+        return False
+    remote_webp = remote_png[:-4] + ".webp"
+    script = (
+        "from PIL import Image; "
+        f"im = Image.open({remote_png!r}).convert('RGB'); "
+        f"im.save({remote_webp!r}, 'WEBP', quality={int(quality)}, method=4)"
+    )
+    cmd = (f"{py} -c {shlex.quote(script)} && test -s {remote_webp} && "
+           f"cat {shlex.quote(remote_webp)}")
+    local.parent.mkdir(parents=True, exist_ok=True)
+    pending = local.with_name(local.name + ".part")
+    try:
+        with pending.open("wb") as fh:
+            p = subprocess.run(
+                ["ssh", "-i", SSH_KEY, "-p", str(port),
+                 "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
+                 "-o", "ConnectTimeout=15", *_ssh_mux_opts(),
+                 f"root@{host}", cmd],
+                stdout=fh, stderr=subprocess.PIPE, timeout=180,
+            )
+        if p.returncode != 0 or not pending.is_file() or pending.stat().st_size < 1000:
+            pending.unlink(missing_ok=True)
+            return False
+        pending.replace(local)
+        return True
+    except Exception:  # noqa: BLE001
+        pending.unlink(missing_ok=True)
+        return False
+
+
 GEN_DONE_MARK = ".done"
 GEN_LOG = "gen.log"
 GEN_POLL = float(os.environ.get("GEN_POLL", "1"))
@@ -2181,7 +2227,12 @@ def _fetch_outputs(job: dict, idx: int, host: str, port: int,
         if platform == "autodl":
             # AutoDL 上行只有约 17KB/s，先转 WebP 再回传（体积约降 94%）
             if ext == ".png":
+                # 快路径：一条 SSH 内完成「转码 + 回传」，省掉两次连接开销。
                 t_conv = time.time()
+                webp_local = OUT_DIR / job_id / f"{idx:02d}.webp"
+                if _fetch_webp_stream(host, port, remote_out, webp_local, py):
+                    mark_timing(job, "convert", time.time() - t_conv)
+                    return webp_local
                 remote_webp = _remote_to_webp(host, port, remote_out, py)
                 mark_timing(job, "convert", time.time() - t_conv)
                 if remote_webp:
