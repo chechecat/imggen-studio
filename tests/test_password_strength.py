@@ -2,7 +2,7 @@
 
 要点：
 1. 弱密码必须被拒（长度、常见密码、纯数字、重复字符、含邮箱）；
-2. 老密码不在登录时被检查 —— 否则现有 8 位密码的用户会被锁在门外；
+2. 老密码不在登录时被检查 —— 否则现有更短密码的用户会被锁在门外；
 3. 前端和后端用同一套规则，避免「前端过了后端拒」。
 """
 import pytest
@@ -96,7 +96,7 @@ def test_register_error_message_is_specific(client, monkeypatch):
     monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
     r = client.post("/api/auth/register", json={
         "email": "short@example.invalid", "password": "Ab3-x9"})
-    assert "至少 10 位" in r.get_json()["error"]
+    assert "至少 8 位" in r.get_json()["error"]
 
 
 # ---------- 老用户不被误伤 ----------

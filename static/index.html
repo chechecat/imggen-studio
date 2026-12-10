@@ -1242,11 +1242,11 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <h2 id="chpwd-title">修改密码</h2>
         <button type="button" class="pd-close" id="chpwd-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint" id="chpwd-subtitle">修改当前账号的登录密码（至少 10 位）</p>
+      <p class="hint" id="chpwd-subtitle">修改当前账号的登录密码（至少 8 位）</p>
       <label>当前密码<input id="chpwd-old" type="password" autocomplete="current-password" required></label>
-      <label>新密码<input id="chpwd-new" type="password" autocomplete="new-password" required minlength="10"></label>
-      <label>确认新密码<input id="chpwd-confirm" type="password" autocomplete="new-password" required minlength="10"></label>
-      <p class="hint" style="margin:0 0 4px" id="chpwd-hint">至少 10 位，不要用常见密码或你的邮箱</p>
+      <label>新密码<input id="chpwd-new" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label>确认新密码<input id="chpwd-confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+      <p class="hint" style="margin:0 0 4px" id="chpwd-hint">至少 8 位，不要用常见密码或你的邮箱</p>
       <p class="auth-error" id="chpwd-error" role="alert"></p>
       <div class="chpwd-actions">
         <button type="button" class="mini" id="chpwd-cancel">取消</button>
@@ -10557,7 +10557,7 @@ $('#change-password-dialog').addEventListener('click', event => {
   if (event.target === $('#change-password-dialog')) closeChangePasswordDialog();
 });
 /* 密码强度预检：与后端 password_problem 同规则。前端只负责给提示，后端才是门。 */
-const PWD_MIN = 10;
+const PWD_MIN = 8;
 const WEAK_PASSWORDS = new Set([
   '12345678', '123456789', '1234567890', '12341234', '123123123', '11111111',
   '00000000', '88888888', '66666666', 'password', 'password1', 'password12',
