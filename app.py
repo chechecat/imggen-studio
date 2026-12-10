@@ -30,9 +30,9 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.security import safe_join
 
-from user_system import (ADULT_ACK_TEXT, ADULT_ACK_VERSION, SESSION_COOKIE, UserStore,
-                         can_access_job, client_ip, create_admin_blueprint,
-                         create_auth_blueprint, job_credit_cost, material_visible)
+from user_system import (SESSION_COOKIE, UserStore, can_access_job,
+                         create_admin_blueprint, create_auth_blueprint,
+                         job_credit_cost, material_visible)
 from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
@@ -470,61 +470,33 @@ def _require_login():
     return None
 
 def _adult_access() -> bool:
-    """能否看无审查内容。三道门缺一不可：管理员授权、已确认条款、会话已解锁。
+    """能否看无审查内容。**只由管理员授权决定**（账号级的 adult_allowed）。
 
-    没有第二道的话，把 ADULT_ACK_VERSION 加 1 并不能真的收回权限 ——
-    旧会话里的 adult_unlocked 还在，一直到 30 天后过期。
+    不再看会话标志、也不看确认记录：这两种都是“用户自助开启”的残痕，
+    而目前的策略是只让管理员在后台控制，用户侧没有开关。
+    管理员自己永远放行（他们要逐条标注提示词）。
 
-    _adult_access() 会被逐条提示词调用，所以按请求缓存一次，
-    不要每个 prompt 都去查一遍库。
+    这是真正的服务端门禁 —— 前端隐藏按钮不算控制，这个函数才算。
     """
-    if not g.user.get("adult_allowed"):
-        return False
-    cached = getattr(g, "_adult_ack_ok", None)
-    if cached is None:
-        cached = not USER_STORE.adult_ack_info(g.user["id"])["needs_ack"]
-        g._adult_ack_ok = cached
-    if not cached:
-        return False
-    return USER_STORE.adult_from_session(request.cookies.get(SESSION_COOKIE, ""))
+    return bool(g.user.get("role") == "admin" or g.user.get("adult_allowed"))
 
 
 @app.post("/api/adult/unlock")
 def api_adult_unlock():
-    """开启无审查内容。
+    """保留端点只为兼容旧前端缓存。
 
-    必须显式确认，且确认会写进用户档案（时间/ IP / 条款版本）。
-    要求 acknowledged=true 的目的：前端 confirm() 是可以绕过的（直接打接口
-    或改 JS 都行），而这里的检查绕不过；没有确认记录就不给解锁。
+    现在没有“会话级解锁”这回事：能否看完全由管理员的 adult_allowed 决定，
+    所以这里不写任何状态，只把当前真实结果告诉前端。
     """
-    if not g.user.get("adult_allowed"):
+    if not _adult_access():
         return jsonify({"error": "需要管理员开通「无审查」权限"}), 403
-    data = request.get_json(silent=True) or {}
-    if data.get("acknowledged") is not True:
-        return jsonify({"error": "请先确认年龄与内容提示"}), 400
-    try:
-        version = int(data.get("ack_version") or 0)
-    except (TypeError, ValueError):
-        version = 0
-    if version != ADULT_ACK_VERSION:
-        return jsonify({"error": "确认内容已更新，请刷新页面后重新确认",
-                        "ack_version": ADULT_ACK_VERSION, "ack_text": ADULT_ACK_TEXT}), 400
-    ack = USER_STORE.record_adult_ack(g.user["id"], client_ip())
-    USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), True)
-    g._adult_ack_ok = True          # 同一请求内缓存失效，避免还拿旧的 False
-    return jsonify({"ok": True, "adult_unlocked": True, "adult_ack": ack})
-
-
-@app.get("/api/adult/terms")
-def api_adult_terms():
-    """前端弹窗用的条款文本与版本号：避免文案在两处各写一份而走形。"""
-    return jsonify({"ack_version": ADULT_ACK_VERSION, "ack_text": ADULT_ACK_TEXT})
+    return jsonify({"ok": True, "adult_unlocked": True})
 
 
 @app.post("/api/adult/lock")
 def api_adult_lock():
-    USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), False)
-    return jsonify({"ok": True, "adult_unlocked": False})
+    """同上：用户自己无法关掉管理员的授权。"""
+    return jsonify({"ok": True, "adult_unlocked": _adult_access()})
 
 
 JOBS: dict[str, dict] = {}

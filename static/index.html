@@ -1262,24 +1262,6 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       </div>
     </form>
   </dialog>
-  <dialog id="adult-ack-dialog" aria-labelledby="adult-ack-title">
-    <div class="auth-card">
-      <div class="chpwd-head">
-        <h2 id="adult-ack-title">开启无审查内容</h2>
-      </div>
-      <p class="hint" id="adult-ack-text"></p>
-      <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0">
-        <input type="checkbox" id="adult-ack-check" style="margin-top:3px">
-        <span>我已阅读并确认上述内容，自愿继续</span>
-      </label>
-      <p class="hint" id="adult-ack-version" style="margin:0 0 8px"></p>
-      <p class="hint" style="margin:0 0 8px">确认会记录时间与 IP，管理员可查。</p>
-      <div class="chpwd-actions">
-        <button type="button" class="mini" id="adult-ack-cancel">取消</button>
-        <button type="button" class="generate" id="adult-ack-confirm" disabled>确认开启</button>
-      </div>
-    </div>
-  </dialog>
   <dialog id="sessions-dialog" aria-labelledby="sd-title">
     <div class="auth-card">
       <div class="chpwd-head">
@@ -2078,7 +2060,6 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <label class="pref-item"><span>默认生成数量</span><select id="pref-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
           <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="false"><i></i><em id="pref-nsfw-state">关</em></button></div>
-          <div class="pref-item"><span>无审查内容</span><button type="button" class="switch" id="pref-adult" role="switch" aria-checked="false"><i></i><em id="pref-adult-state">关</em></button></div>
         </div>
       </section>
       <div class="settings-bottom">
@@ -3274,7 +3255,6 @@ function applyNsfw() {
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
 }
 let adultUnlocked = false;
-let adultAckState = null;
 function applyAdultGate() {
   document.body.classList.toggle('adult-locked', !adultUnlocked);
   if (!adultUnlocked) {
@@ -3316,75 +3296,13 @@ async function refreshAdultCatalogs() {
   }
 }
 
-// 确认弹窗：把一行 confirm() 换成“完整条款 + 勾选方框 + 服务端留痕”。
-// confirm() 的问题不只是丑：它不展示条款、不留记录，而且直接打接口就能绕过。
-let adultAckResolve = null;
-function askAdultAck(terms) {
-  return new Promise(resolve => {
-    const dlg = $('#adult-ack-dialog');
-    if (!dlg) { resolve(false); return; }
-    $('#adult-ack-text').textContent = terms.ack_text || '';
-    $('#adult-ack-version').textContent = '条款版本 v' + terms.ack_version;
-    const box = $('#adult-ack-check');
-    const ok = $('#adult-ack-confirm');
-    box.checked = false;
-    ok.disabled = true;               // 没勾选不能点，强制显式动作
-    adultAckResolve = resolve;
-    dlg.showModal();
-  });
-}
-$('#adult-ack-check').addEventListener('change', e => {
-  $('#adult-ack-confirm').disabled = !e.target.checked;
-});
-$('#adult-ack-cancel').addEventListener('click', () => {
-  $('#adult-ack-dialog').close();
-  // 关闭时清掉勾选：重开时 askAdultAck 也会重置，但留着勾选状态
-  // 容易让人（或脚本）误以为已经确认过
-  $('#adult-ack-check').checked = false;
-  $('#adult-ack-confirm').disabled = true;
-  if (adultAckResolve) { adultAckResolve(false); adultAckResolve = null; }
-});
-$('#adult-ack-confirm').addEventListener('click', () => {
-  $('#adult-ack-dialog').close();
-  $('#adult-ack-check').checked = false;
-  $('#adult-ack-confirm').disabled = true;
-  if (adultAckResolve) { adultAckResolve(true); adultAckResolve = null; }
-});
-$('#adult-ack-dialog').addEventListener('cancel', e => {
-  e.preventDefault();               // Esc 也走同一个回调，不能留下悬挂的 Promise
-  $('#adult-ack-cancel').click();
-});
-
+// 无审查内容：只由管理员在后台授权（adult_allowed），用户侧没有开关，也没有确认弹窗。
+// 这个函数保留成兼容层：未授权的用户碰到成人内容时给出清楚的提示，
+// 而不是静默地少显示几条内容。
 async function unlockAdult() {
   if (adultUnlocked) return true;
-  if (!currentUser || !currentUser.adult_allowed) {
-    toast('需要管理员开通「无审查」权限', 'warn');
-    return false;
-  }
-  let terms = { ack_version: 1, ack_text: '' };
-  try {
-    terms = await api('api/adult/terms');
-  } catch (e) {
-    toast('无法载入确认条款，请稍后重试', 'warn');
-    return false;
-  }
-  const agreed = await askAdultAck(terms);
-  if (!agreed) return false;
-  try {
-    const r = await api('api/adult/unlock', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ acknowledged: true, ack_version: terms.ack_version }),
-    });
-    adultAckState = r.adult_ack || adultAckState;
-  } catch (e) {
-    toast(e.message, 'warn');
-    return false;
-  }
-  adultUnlocked = true;
-  applyAdultGate();
-  await refreshAdultCatalogs();
-  return true;
+  toast('无审查内容需由管理员在后台为你的账号开通', 'warn');
+  return false;
 }
 document.querySelectorAll('[data-adult-unlock]').forEach(b => b.addEventListener('click', unlockAdult));
 document.addEventListener('click', e => {
@@ -10067,15 +9985,13 @@ function loadPrefs() {
   $('#pref-video-size').value = [...$('#pref-video-size').options].some(o => o.value === videoSize) ? videoSize : '448p';
   $('#pref-nsfw').setAttribute('aria-checked', String(nsfwOn));
   $('#pref-nsfw-state').textContent = nsfwOn ? '开' : '关';
+  // 无审查权限由管理员在后台控制，设置页不再有开关。
+  // 这里只做一件事：权限被收回时立刻把本地状态同步回来。
   const adultAllowed = Boolean(currentUser?.adult_allowed);
-  if (!adultAllowed && adultUnlocked) {
-    adultUnlocked = false;
-    try { localStorage.removeItem('studio.adultUnlocked'); } catch (e) { /* 忽略 */ }
+  if (adultUnlocked !== adultAllowed) {
+    adultUnlocked = adultAllowed;
     applyAdultGate();
   }
-  $('#pref-adult').disabled = !adultAllowed;
-  $('#pref-adult').setAttribute('aria-checked', String(adultUnlocked));
-  $('#pref-adult-state').textContent = !adultAllowed ? '未开通' : (adultUnlocked ? '开' : '关');
 }
 async function loadUsage() {
   try {
@@ -10181,22 +10097,6 @@ $('#pref-nsfw').addEventListener('click', () => {
   nsfwOn = !nsfwOn;
   try { localStorage.setItem('studio.nsfw', nsfwOn ? '1' : '0'); } catch (e) { /* 忽略 */ }
   applyNsfw();
-  loadPrefs();
-});
-$('#pref-adult').addEventListener('click', () => {
-  if (!currentUser || !currentUser.adult_allowed) {
-    toast('需要管理员开通「无审查」权限', 'warn');
-    return;
-  }
-  if (adultUnlocked) {
-    adultUnlocked = false;
-    applyAdultGate();
-    loadPrefs();
-    api('api/adult/lock', { method: 'POST' }).then(() => refreshAdultCatalogs()).catch(() => {});
-    toast('已关闭无审查内容');
-    return;
-  }
-  unlockAdult();
   loadPrefs();
 });
 $('#set-save').addEventListener('click', async () => {
@@ -10395,10 +10295,8 @@ async function refreshAuth() {
     renderAccount();
     loadProfile();
     loadFavoritesForUser();
-    adultUnlocked = Boolean(currentUser.adult_allowed && data.adult_unlocked);
-    adultAckState = data.adult_ack || null;
-    // 会话还开着但条款已升版：必须重新确认，否则视为未解锁
-    if (adultAckState && adultAckState.needs_ack) adultUnlocked = false;
+    // 无审查权限完全由管理员的 adult_allowed 决定，不再有会话态或确认步骤
+    adultUnlocked = Boolean(currentUser.adult_allowed);
     applyAdultGate();
     return true;
   } catch (e) {
@@ -10673,13 +10571,7 @@ function adminRow(user) {
   const usedTxt = formatStorageMb(user.storage_used_bytes);
   const quotaMb = Number(user.storage_quota_mb || 0);
   const quotaTxt = quotaMb > 0 ? (quotaMb >= 1024 && quotaMb % 1024 === 0 ? (quotaMb / 1024) + ' GB' : quotaMb + ' MB') : '不限';
-  // 无审查确认记录：管理员要能看到“谁在何时、从哪个 IP 确认过”，
-  // 否则“可审计”只是口号。未确认过就不显示日期，避免误以为已确认。
-  const ackTxt = user.adult_ack_at
-    ? `已确认 v${user.adult_ack_version || 0} · ${String(user.adult_ack_at).slice(0, 16).replace('T', ' ')}`
-      + (user.adult_ack_ip ? ` · ${esc(user.adult_ack_ip)}` : '')
-    : '未确认';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 无审查 ${user.adult_allowed ? '已允许' : '未允许'} · ${ackTxt}</span></div>`;
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · 无审查 ${user.adult_allowed ? '已允许' : '未允许'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {

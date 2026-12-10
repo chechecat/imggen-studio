@@ -365,8 +365,7 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,uid,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,"
-                "adult_ack_at,adult_ack_ip,adult_ack_version,created_at "
+                "SELECT id,uid,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
