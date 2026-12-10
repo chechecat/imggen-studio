@@ -19,12 +19,29 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from flask import Blueprint, abort, current_app, g, jsonify, request
+from flask import Blueprint, abort, current_app, g, jsonify, redirect, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 SESSION_COOKIE = "imggen_session"
+OAUTH_STATE_COOKIE = "imggen_oauth_state"
 _ATTEMPT_LOCK = threading.Lock()
 _ATTEMPTS: dict[str, list[float]] = {}
+
+# 只用社交登录的账号没有密码。users.password_hash 是 NOT NULL，
+# 重建表风险大于收益，所以写一个哨兵值：任何密码都匹配不上，
+# 并且能一眼看出“这号没设密码”。
+OAUTH_NO_PASSWORD = "!oauth-only"
+
+
+def has_usable_password(hash_value) -> bool:
+    """这个账号能不能用密码登录。
+
+    werkzeug 的 hash 都以 pbkdf2:/scrypt: 开头；哨兵值不是合法 hash，
+    直接丢给 check_password_hash 会抛异常而不是返回 False，所以必须先挡。
+    """
+    text = str(hash_value or "")
+    return bool(text) and not text.startswith("!")
+
 
 
 def _rate_allowed(key: str, limit: int = 10, window: int = 60) -> bool:
@@ -228,6 +245,23 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
   job_id TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS oauth_identities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  last_login_at TEXT,
+  UNIQUE(provider, subject)
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_user ON oauth_identities(user_id);
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  expires_at REAL NOT NULL
+);
 """
 
 
@@ -373,6 +407,8 @@ class UserStore:
         user = self.get_user_by_email(email)
         if not user or user["status"] == "blocked":
             return None
+        if not has_usable_password(user.get("password_hash")):
+            return None
         if check_password_hash(user["password_hash"], str(password)):
             return user
         return None
@@ -424,6 +460,90 @@ class UserStore:
         with self.lock, self.connect() as con:
             con.execute("UPDATE users SET password_hash=? WHERE id=?",
                         (generate_password_hash(str(password)), user_id))
+    # ---- 社交登录（OAuth）身份 ----
+
+    def oauth_identity(self, provider: str, subject: str) -> dict | None:
+        with self.connect() as con:
+            return self._row(con.execute(
+                "SELECT * FROM oauth_identities WHERE provider=? AND subject=?",
+                (str(provider), str(subject))).fetchone())
+
+    def list_oauth_identities(self, user_id: int) -> list[dict]:
+        with self.connect() as con:
+            rows = con.execute(
+                "SELECT provider, email, created_at, last_login_at FROM oauth_identities "
+                "WHERE user_id=? ORDER BY created_at", (int(user_id),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def link_oauth(self, provider: str, subject: str, user_id: int, email: str = "") -> None:
+        """绑定社交账号。同一个 (provider, subject) 重复登录只更新时间，不拆成两条。"""
+        now = utcnow()
+        with self.lock, self.connect() as con:
+            con.execute(
+                "INSERT INTO oauth_identities (provider, subject, user_id, email, created_at, last_login_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(provider, subject) DO UPDATE SET "
+                "user_id=excluded.user_id, email=excluded.email, last_login_at=excluded.last_login_at",
+                (str(provider), str(subject), int(user_id), str(email or ""), now, now))
+
+    def unlink_oauth(self, provider: str, subject: str, user_id: int) -> bool:
+        with self.lock, self.connect() as con:
+            cur = con.execute(
+                "DELETE FROM oauth_identities WHERE provider=? AND subject=? AND user_id=?",
+                (str(provider), str(subject), int(user_id)))
+            return cur.rowcount > 0
+
+    def create_oauth_user(self, email: str, display_name: str = "",
+                          status: str = "pending", role: str = "user") -> dict:
+        """社交登录新建的账号：不要求密码，写哨兵值。
+
+        不能复用 create_user：那个会跑 password_problem，而这里的用户
+        根本没输过密码（密码由 GitHub/Google 那边管）。
+        """
+        email = str(email).strip().lower()
+        if "@" not in email:
+            raise ValueError("邮箱不合法")
+        if role not in ("admin", "user") or status not in ("pending", "active", "blocked"):
+            raise ValueError("非法角色或状态")
+        quota_mb = 0 if role == "admin" else DEFAULT_STORAGE_QUOTA_MB
+        with self.lock, self.connect() as con:
+            uid = self._free_uid(con)
+            cur = con.execute(
+                "INSERT INTO users (uid, email, password_hash, display_name, role, status, "
+                "adult_allowed, credits, storage_quota_mb, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
+                (uid, email, OAUTH_NO_PASSWORD, str(display_name).strip() or email,
+                 role, status, quota_mb, utcnow()))
+            row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    # ---- OAuth state（防登录 CSRF / 防重放）----
+
+    def new_oauth_state(self, provider: str, ttl: int = 600) -> str:
+        state = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
+            con.execute(
+                "INSERT INTO oauth_states (state, provider, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (state, str(provider), now, now + int(ttl)))
+        return state
+
+    def consume_oauth_state(self, state: str, provider: str) -> bool:
+        """一次性消费。不管成败都删，同一个 state 不能用两次。"""
+        now = time.time()
+        with self.lock, self.connect() as con:
+            row = con.execute(
+                "SELECT provider, expires_at FROM oauth_states WHERE state=?",
+                (str(state),)).fetchone()
+            if not row:
+                return False
+            con.execute("DELETE FROM oauth_states WHERE state=?", (str(state),))
+            if str(row["provider"]) != str(provider):
+                return False
+            if float(row["expires_at"]) < now:
+                return False
+            return True
 
     def _ledger(self, con, user_id, delta, reason, job_id=None) -> int:
         row = con.execute("SELECT credits FROM users WHERE id=?", (user_id,)).fetchone()
@@ -759,6 +879,135 @@ def turnstile_verify(token: str, ip: str = "") -> bool:
     return bool(payload.get("success"))
 
 
+# ---- 社交登录（OAuth 2.0）----
+# 只接两个 provider，都是标准的 authorization code 流程。不引第三方库：
+# 只要换 token + 读一个用户信息接口，标准库的 urllib 就够，少一个依赖少一处供应链风险。
+OAUTH_CALLBACK_PATH = "/api/auth/oauth/{provider}/callback"
+
+OAUTH_PROVIDERS = {
+    "github": {
+        "label": "GitHub",
+        "authorize": "https://github.com/login/oauth/authorize",
+        "token": "https://github.com/login/oauth/access_token",
+        "scope": "read:user user:email",
+        "id_env": ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"),
+    },
+    "google": {
+        "label": "Google",
+        "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token": "https://oauth2.googleapis.com/token",
+        "scope": "openid email profile",
+        "id_env": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+    },
+}
+
+
+def oauth_base_url() -> str:
+    """回调地址的固定前缀。
+
+    不从 request.host 拼：Host 头是客户端可控的，拿它拼 redirect_uri
+    等于让攻击者决定 code 往哪送。必须写死环境变量。
+    """
+    return (os.environ.get("OAUTH_BASE_URL", "https://artcat.uk").strip()
+            or "https://artcat.uk").rstrip("/")
+
+
+def oauth_client(provider: str) -> dict | None:
+    """配齐了 client_id / secret 才算开启。没配就是 None，前端连按钮都不渲染。"""
+    spec = OAUTH_PROVIDERS.get(str(provider))
+    if not spec:
+        return None
+    cid = os.environ.get(spec["id_env"][0], "").strip()
+    secret = os.environ.get(spec["id_env"][1], "").strip()
+    if not cid or not secret:
+        return None
+    return {"provider": str(provider), "client_id": cid, "client_secret": secret,
+            "label": spec["label"], "authorize": spec["authorize"],
+            "token": spec["token"], "scope": spec["scope"]}
+
+
+def oauth_enabled_providers() -> list[str]:
+    return [name for name in OAUTH_PROVIDERS if oauth_client(name)]
+
+
+def oauth_redirect_uri(provider: str) -> str:
+    return oauth_base_url() + OAUTH_CALLBACK_PATH.format(provider=provider)
+
+
+def _oauth_http_json(url: str, data: dict | None = None, headers: dict | None = None,
+                     timeout: float = 15.0):
+    """返回解析后的 JSON。注意 GitHub 的 /user/emails 返回的是**数组**，
+    所以这里不能限定成 dict。"""
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, headers=headers or {})
+    if body is not None:
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", "imggen-studio")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    return json.loads(raw or "{}")
+
+
+def oauth_fetch_profile(provider: str, code: str, redirect_uri: str) -> dict:
+    """用 code 换 token，再换 {subject, email, name}。
+
+    email 必须是 provider 已验证过的：否则任何人只要在别人的 GitHub 账号里
+    填一个你的邮箱，就能通过“邮箱相同就绑定”接管你的账号。
+    """
+    client = oauth_client(provider)
+    if not client:
+        raise RuntimeError("该登录方式未配置")
+    token_payload = _oauth_http_json(client["token"], {
+        "client_id": client["client_id"],
+        "client_secret": client["client_secret"],
+        "code": code,
+        "redirect_uri": redirect_uri,
+    })
+    if not isinstance(token_payload, dict):
+        raise RuntimeError("换取访问令牌失败")
+    access = str(token_payload.get("access_token") or "")
+    if not access:
+        raise RuntimeError("换取访问令牌失败")
+    auth = {"Authorization": "Bearer " + access}
+
+    if provider == "github":
+        who = _oauth_http_json("https://api.github.com/user", headers=auth)
+        emails = _oauth_http_json("https://api.github.com/user/emails", headers=auth)
+        if not isinstance(who, dict):
+            raise RuntimeError("GitHub 用户信息格式异常")
+        if not isinstance(emails, list):
+            raise RuntimeError("GitHub 邮箱列表格式异常")
+        verified = [e for e in emails if isinstance(e, dict)
+                    and e.get("verified") and e.get("email")]
+        pick = next((e for e in verified if e.get("primary")), verified[0] if verified else None)
+        if not pick:
+            raise RuntimeError("GitHub 账号没有已验证的邮箱")
+        subject = str(who.get("id") or "")
+        if not subject:
+            raise RuntimeError("GitHub 没有返回用户 ID")
+        return {"subject": subject,
+                "email": str(pick["email"]).strip().lower(),
+                "name": str(who.get("name") or who.get("login") or "").strip()}
+
+    who = _oauth_http_json("https://openidconnect.googleapis.com/v1/userinfo", headers=auth)
+    if not isinstance(who, dict):
+        raise RuntimeError("Google 用户信息格式异常")
+    subject = str(who.get("sub") or "")
+    email = str(who.get("email") or "").strip().lower()
+    if not subject or not email:
+        raise RuntimeError("Google 没有返回用户标识")
+    if str(who.get("email_verified")).lower() not in ("true", "1"):
+        raise RuntimeError("Google 账号邮箱未验证")
+    return {"subject": subject, "email": email,
+            "name": str(who.get("name") or "").strip()}
+
+
+def oauth_fail_redirect(reason: str):
+    """失败一律回登录页带一个短错误码。不直接把异常原文放 URL（会被写进日志/浏览器历史）。"""
+    return redirect("/login?oauth_error=" + urllib.parse.quote(str(reason)))
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -802,6 +1051,8 @@ def _public_user(user: dict) -> dict:
     public_id = user.get("uid") or user.get("id")
     out["id"] = public_id
     out["uid"] = public_id
+    # 只用社交登录的账号没有密码，前端要把“改密码”换成“设置密码”。
+    out["has_password"] = has_usable_password(user.get("password_hash"))
     return out
 
 
@@ -812,8 +1063,12 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
     def public_config():
         """前端需要的东西（无敏感信息）。Turnstile 未配时返回空串，页面就不渲染控件。"""
         site_key, secret = turnstile_keys()
-        return jsonify({"turnstile_site_key": site_key if secret else ""})
-
+        return jsonify({
+            "turnstile_site_key": site_key if secret else "",
+            # 没配 client_id/secret 的 provider 不出现在列表里，前端就不画按钮。
+            # 这样“接不接社交登录”只看 .env，不用改代码、不用发版。
+            "oauth_providers": oauth_enabled_providers(),
+        })
     @bp.post("/register")
     def register():
         ip = client_ip()
@@ -908,10 +1163,12 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         data = request.get_json(silent=True) or {}
         old_password = str(data.get("old_password") or "")
         new_password = str(data.get("new_password") or "")
-        if not old_password or not check_password_hash(g.user["password_hash"], old_password):
-            return jsonify({"error": "当前密码错误"}), 400
-        if new_password == old_password:
-            return jsonify({"error": "新密码不能与当前密码相同"}), 400
+        # 社交登录建的账号没有密码，允许直接设一个（不需要旧密码）。
+        if has_usable_password(g.user.get("password_hash")):
+            if not old_password or not check_password_hash(g.user["password_hash"], old_password):
+                return jsonify({"error": "当前密码错误"}), 400
+            if new_password == old_password:
+                return jsonify({"error": "新密码不能与当前密码相同"}), 400
         problem = password_problem(new_password, g.user.get("email", ""),
                                    g.user.get("display_name", ""))
         if problem:
@@ -953,6 +1210,100 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         token = request.cookies.get(SESSION_COOKIE, "")
         removed = store.revoke_other_sessions(g.user["id"], token)
         return jsonify({"ok": True, "removed": removed})
+
+    # ---- 社交登录 ----
+
+    @bp.get("/oauth/<provider>/start")
+    def oauth_start(provider):
+        ip = client_ip()
+        if not _rate_allowed("oauth:" + ip, limit=20):
+            return oauth_fail_redirect("too_many")
+        client = oauth_client(provider)
+        if not client:
+            return oauth_fail_redirect("not_configured")
+        state = store.new_oauth_state(provider)
+        params = {
+            "client_id": client["client_id"],
+            "redirect_uri": oauth_redirect_uri(provider),
+            "response_type": "code",
+            "scope": client["scope"],
+            "state": state,
+        }
+        if provider == "github":
+            params["allow_signup"] = "true"
+        else:
+            params["access_type"] = "online"
+            params["prompt"] = "select_account"
+        resp = redirect(client["authorize"] + "?" + urllib.parse.urlencode(params))
+        # state 同时写进 cookie：只存 DB 拦不住“把发起人自己的 callback 链接
+        # 塞给受害者”的登录 CSRF，cookie 才能证明是这个浏览器发起的。
+        resp.set_cookie(OAUTH_STATE_COOKIE, state, httponly=True, samesite="Lax",
+                        secure=oauth_base_url().startswith("https://"),
+                        max_age=600, path="/api/auth/oauth")
+        return resp
+
+    @bp.get("/oauth/<provider>/callback")
+    def oauth_callback(provider):
+        ip = client_ip()
+        secure = oauth_base_url().startswith("https://")
+        if not _rate_allowed("oauth_cb:" + ip, limit=30):
+            return oauth_fail_redirect("too_many")
+        if not oauth_client(provider):
+            return oauth_fail_redirect("not_configured")
+        if request.args.get("error"):
+            # 用户在 provider 页面上点了“取消”
+            return oauth_fail_redirect("denied")
+        state = str(request.args.get("state") or "")
+        cookie_state = str(request.cookies.get(OAUTH_STATE_COOKIE, ""))
+        code = str(request.args.get("code") or "")
+        if (not code or not state or not cookie_state
+                or not secrets.compare_digest(state, cookie_state)):
+            return oauth_fail_redirect("state_mismatch")
+        if not store.consume_oauth_state(state, provider):
+            return oauth_fail_redirect("state_expired")
+
+        try:
+            profile = oauth_fetch_profile(provider, code, oauth_redirect_uri(provider))
+        except Exception:  # noqa: BLE001
+            # 不把 provider 的原文带到前端：那段文本里可能带着 token
+            current_app.logger.warning("oauth %s profile fetch failed", provider, exc_info=True)
+            return oauth_fail_redirect("provider_error")
+
+        identity = store.oauth_identity(provider, profile["subject"])
+        user = store.get_user(int(identity["user_id"])) if identity else None
+        if identity and not user:
+            identity = None      # 绑定的账号已被删：当作没绑过，重新走下面流程
+        if user is None:
+            existing = store.get_user_by_email(profile["email"])
+            if existing:
+                # provider 已验证过这个邮箱，才能信“邮箱相同就是同一个人”
+                store.link_oauth(provider, profile["subject"], existing["id"], profile["email"])
+                store.audit(existing, "auth.oauth_bind", str(existing.get("uid") or ""),
+                            "provider=%s" % provider, ip)
+                user = existing
+            else:
+                try:
+                    user = store.create_oauth_user(profile["email"], profile["name"],
+                                                   status="pending")
+                except ValueError:
+                    return oauth_fail_redirect("email_invalid")
+                store.link_oauth(provider, profile["subject"], user["id"], profile["email"])
+                store.audit(user, "auth.oauth_register", str(user.get("uid") or ""),
+                            "provider=%s status=pending" % provider, ip)
+        else:
+            store.link_oauth(provider, profile["subject"], user["id"], profile["email"])
+
+        if user.get("status") == "blocked":
+            return oauth_fail_redirect("blocked")
+
+        token, _csrf = store.create_session(user["id"], ip, request.user_agent.string)
+        store.audit(user, "auth.oauth_login", str(user.get("uid") or ""),
+                    (request.user_agent.string or "")[:120], ip)
+        resp = redirect("/")
+        resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Lax",
+                        secure=secure, max_age=30 * 86400)
+        resp.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/oauth")
+        return resp
 
     return bp
 

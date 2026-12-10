@@ -90,6 +90,17 @@ ReadWritePaths=/srv/imggen/data /srv/imggen/out /srv/imggen/tmp /srv/imggen/.gun
 
 两个都不报错。`imggen-check-paths.sh` 就是为了把这类问题变成一次可见检查。
 
+## 环境变量（`.env`）
+
+| 变量 | 必需 | 作用 |
+|---|---|---|
+| `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | 否 | 注册页人机验证；缺一个就整个关闭 |
+| `OAUTH_BASE_URL` | 否 | 拼 OAuth 回调地址，默认 `https://artcat.uk` |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 否 | GitHub 登录；缺一个就不显示按钮 |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 否 | Google 登录；同上 |
+
+社交登录的配置步骤见 `docs/oauth.md`。
+
 ## AutoDL 侧
 
 - SSH 私钥：`/srv/imggen/.ssh/autodl_ed25519`（属主 `imggen`，600）
