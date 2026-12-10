@@ -111,13 +111,12 @@ def test_admin_actions_all_audited(client, store):
     headers = {"X-CSRF-Token": csrf}
     client.post(f"/api/admin/users/{u['uid']}/approve", headers=headers)
     client.post(f"/api/admin/users/{u['uid']}/credits", json={"delta": 5}, headers=headers)
-    client.post(f"/api/admin/users/{u['uid']}/adult", json={"allowed": True}, headers=headers)
     client.post(f"/api/admin/users/{u['uid']}/storage-quota", json={"quota_mb": 100},
                 headers=headers)
     client.post(f"/api/admin/users/{u['uid']}/force-logout", headers=headers)
     client.post(f"/api/admin/users/{u['uid']}/block", headers=headers)
     actions = {r["action"] for r in store.list_audit(50)}
-    for expected in ("user.approve", "user.credits", "user.adult",
+    for expected in ("user.approve", "user.credits",
                      "user.quota", "user.force_logout", "user.block"):
         assert expected in actions, expected
 

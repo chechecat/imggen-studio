@@ -474,7 +474,7 @@ def _require_login():
     return None
 
 def _adult_access() -> bool:
-    """能否看无审查内容。**会员 + 管理员授权 + 已确认 18+**，管理员恒放行。
+    """能否看无审查内容。**会员 + 已确认 18+**，管理员恒放行。
 
     条件写在 user_system.adult_access_for() 里，这里只做代理——
     前端也从同一个函数拿结果（_public_user 的 adult_access 字段），
@@ -489,16 +489,13 @@ def _adult_access() -> bool:
 def api_adult_ack():
     """用户点「无审查模式」后的 18+ 确认。
 
-    门槛只有两条：会员 + 管理员授权。确认之后 adult_ack_version 才跟上，
-    _adult_access() 才会放行 —— 这就是“点了按钮还要过弹窗”那一步。
-    非会员在这里就被拦住，不靠前端。
+    唯一门槛是会员：开通会员就等于获得自助开启的资格，不需要管理员逐人点头。
+    确认之后 adult_ack_version 才跟上，_adult_access() 才会放行 ——
+    这就是“点了按钮还要过弹窗”那一步。非会员在这里就被拦住，不靠前端。
     """
     ip = client_ip()
-    if g.user.get("role") != "admin":
-        if not g.user.get("is_member"):
-            return jsonify({"error": "无审查内容属于会员权益"}), 403
-        if not g.user.get("adult_allowed"):
-            return jsonify({"error": "需要管理员先开通无审查权限"}), 403
+    if g.user.get("role") != "admin" and not g.user.get("is_member"):
+        return jsonify({"error": "无审查内容属于会员权益，开通会员后可自行开启"}), 403
     info = USER_STORE.record_adult_ack(g.user["id"], ip)
     USER_STORE.audit(g.user, "adult.ack", str(g.user.get("uid") or ""),
                      "version=%s" % info.get("current_version"), ip)
@@ -513,17 +510,17 @@ def api_adult_ack():
 def api_adult_unlock():
     """保留端点只为兼容旧前端缓存。
 
-    现在没有“会话级解锁”这回事：能否看完全由管理员的 adult_allowed 决定，
+    现在没有“会话级解锁”这回事：能否看只由会员身份 + 本人 18+ 确认决定，
     所以这里不写任何状态，只把当前真实结果告诉前端。
     """
     if not _adult_access():
-        return jsonify({"error": "需要管理员开通「无审查」权限"}), 403
+        return jsonify({"error": "无审查内容属于会员权益，开通会员后可在个人设置中自行开启"}), 403
     return jsonify({"ok": True, "adult_unlocked": True})
 
 
 @app.post("/api/adult/lock")
 def api_adult_lock():
-    """同上：用户自己无法关掉管理员的授权。"""
+    """同上：只是回报当前状态，不改任何标记。"""
     return jsonify({"ok": True, "adult_unlocked": _adult_access()})
 
 

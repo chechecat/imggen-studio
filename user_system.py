@@ -442,8 +442,8 @@ class UserStore:
             if "adult_allowed" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
             # 会员：管理员手动开关，无到期概念。
-            # 会员是两项权益的前置条件（去水印、无审查），但无审查还要额外的
-            # adult_allowed 与 18+ 确认，所以两个字段不能合并。
+            # 会员是两项权益（去水印、无审查）的唯一前置条件；无审查另外要本人
+            # 确认过 18+ 声明。adult_allowed 是旧规则留下的列，已不参与判断。
             if "is_member" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN is_member INTEGER NOT NULL DEFAULT 0")
             if "adult_ack_at" not in cols:
@@ -554,7 +554,8 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,uid,email,display_name,role,status,adult_allowed,is_member,credits,storage_quota_mb,created_at "
+                "SELECT id,uid,email,display_name,role,status,adult_allowed,adult_ack_version,"
+                "is_member,credits,storage_quota_mb,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
@@ -669,8 +670,9 @@ class UserStore:
     def set_member(self, user_id: int, member: bool) -> None:
         """开通/取消会员。
 
-        取消会员时同时收回无审查：无审查是会员权益的子集，
-        留着 adult_allowed=1 就会出现“非会员却仍能看无审查”的破口。
+        无审查完全挂在会员上，所以取消会员就等于立刻失去无审查，
+        不需要另外动别的标记。顺手把遗留的 adult_allowed 清零，
+        纯粹是别让数据库里留一个会被误读的旧值。
         """
         with self.lock, self.connect() as con:
             con.execute("UPDATE users SET is_member=? WHERE id=?",
@@ -678,18 +680,6 @@ class UserStore:
             if not member:
                 con.execute("UPDATE users SET adult_allowed=0 WHERE id=?", (int(user_id),))
                 con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=?", (int(user_id),))
-
-    def set_adult_allowed(self, user_id: int, allowed: bool) -> None:
-        with self.lock, self.connect() as con:
-            con.execute("UPDATE users SET adult_allowed=? WHERE id=?",
-                        (1 if allowed else 0, user_id))
-            if not allowed:
-                con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=?", (user_id,))
-                # 关掉授权就清确认记录：下次开通必须重新确认，
-                # 不能拿半年前那次声明当成现在的同意。
-                con.execute(
-                    "UPDATE users SET adult_ack_at=NULL, adult_ack_ip=NULL, adult_ack_version=0 "
-                    "WHERE id=?", (user_id,))
 
     def set_storage_quota(self, user_id: int, quota_mb: int) -> int:
         quota_mb = int(quota_mb)
@@ -976,15 +966,13 @@ class UserStore:
             cur = con.execute("DELETE FROM sessions WHERE user_id=?", (int(user_id),))
             return cur.rowcount
 
-    # ---------- 无审查内容确认（历史遗留，已不参与鉴权）----------
-    # 现状：能否看无审查内容**只由管理员的 adult_allowed 决定**，用户侧没有任何
-    # 开关，也没有确认弹窗。所以下面这组「自我声明」方法已不参与门禁，
-    # 保留原因只有一个：`adult_ack_at` / `adult_ack_ip` 是历史留痕，
-    # 删列会丢证据；`/api/auth/me` 也仍在返回这些字段（前端已不读）。
-    # 不要再拿 needs_ack 做任何准入判断 —— 那会让「关掉授权又要用户重新确认」的
-    # 旧逻辑复活。真正的门禁在 app.py 的 _adult_access()。
+    # ---------- 无审查内容确认 ----------
+    # 现在这套「本人声明」就是门禁的一半：会员 + adult_ack_version 跟上当前版本
+    # 才能看无审查内容（另一半是会员身份，见 adult_access_for()）。
+    # 为什么让用户自己声明而不是管理员逐人审批：开通会员即获得这项权益，
+    # 该拦的是没确认过 18+ 的人，不是等管理员点头的人。
     def adult_ack_info(self, user_id: int) -> dict:
-        """历史声明状态，仅供审计查看。**不用于鉴权**。"""
+        """本人的 18+ 声明状态。needs_ack 为真表示还没在当前版本上确认过。"""
         with self.connect() as con:
             row = con.execute(
                 "SELECT adult_ack_at, adult_ack_ip, adult_ack_version FROM users WHERE id=?",
@@ -1380,11 +1368,17 @@ def csrf_required(fn):
 def adult_access_for(user: dict | None) -> bool:
     """无审查的完整开通条件（单一事实源）。
 
-    三个条件必须同时成立：
-      1. 会员（is_member）—— 无审查是会员权益
-      2. 管理员授权（adult_allowed）—— 会员也要管理员逐人勾开
-      3. 本人确认过 18+ 声明（adult_ack_version 跟上当前版本）
+    两个条件必须同时成立：
+      1. 会员（is_member）—— 无审查是会员权益，开通会员即可自助开启
+      2. 本人确认过 18+ 声明（adult_ack_version 跟上当前版本）
     管理员恒放行：他们要逐条标注提示词，不能卡在自己身上。
+
+    为什么不再要管理员逐人授权：用户明确要求「开通会员就等于可以自己
+    允许无审查内容」。多一道人工审批，会员交完钱还得等人点头，
+    而真正该拦的是没确认过 18+ 的人 —— 那一步由本人声明负责。
+
+    `users.adult_allowed` 是旧规则的遗留列，现在不参与判断；
+    留着只为历史留痕，别再拿它当门禁（两处判条件必然漂移）。
 
     app.py 的 _adult_access() 和这里的 _public_user() 都调它。
     任何一处自己重写条件，都会出现“接口放行、界面隐藏”或反过来的偏差。
@@ -1393,7 +1387,7 @@ def adult_access_for(user: dict | None) -> bool:
         return False
     if user.get("role") == "admin":
         return True
-    if not user.get("is_member") or not user.get("adult_allowed"):
+    if not user.get("is_member"):
         return False
     return int(user.get("adult_ack_version") or 0) >= ADULT_ACK_VERSION
 
@@ -1938,17 +1932,6 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             return jsonify({"error": str(exc)}), 400
         _audit("user.credits", internal_id, "%+d -> %d" % (delta, balance))
         return jsonify({"ok": True, "credits": balance})
-
-    @bp.post("/users/<user_id>/adult")
-    @admin_required
-    @csrf_required
-    def adult(user_id):
-        internal_id = _internal_id(user_id)
-        data = request.get_json(silent=True) or {}
-        allowed = bool(data.get("allowed"))
-        store.set_adult_allowed(internal_id, allowed)
-        _audit("user.adult", internal_id, "allowed=%s" % allowed)
-        return jsonify({"ok": True})
 
     @bp.post("/users/<user_id>/member")
     @admin_required

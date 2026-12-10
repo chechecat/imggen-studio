@@ -3393,7 +3393,7 @@ let adultUnlocked = false;
 function isMember() {
   return Boolean(currentUser?.role === 'admin' || currentUser?.is_member);
 }
-// 无审查能不能看：由后端算好放在 adult_access 里（会员 + 管理员授权 + 18+ 确认）。
+// 无审查能不能看：由后端算好放在 adult_access 里（会员 + 18+ 确认）。
 // 前端不要再拼一遍条件 —— 拆开写过一次，结果和后端漂移了。
 function adultAccessAllowed() {
   return Boolean(currentUser?.adult_access);
@@ -3439,12 +3439,13 @@ async function refreshAdultCatalogs() {
   }
 }
 
-// 无审查内容：只由管理员在后台授权（adult_allowed），用户侧没有开关，也没有确认弹窗。
-// 这个函数保留成兼容层：未授权的用户碰到成人内容时给出清楚的提示，
+// 无审查内容：会员身份 + 本人 18+ 确认即可，不需要管理员逐人授权。
+// 这个函数保留成兼容层：没资格的用户碰到成人内容时给出清楚的提示，
 // 而不是静默地少显示几条内容。
 async function unlockAdult() {
   if (adultUnlocked) return true;
-  toast('无审查内容需由管理员在后台为你的账号开通', 'warn');
+  toast(isMember() ? '请到个人设置 → 无审查内容，确认 18+ 声明后开启'
+                   : '无审查内容属于会员权益，开通会员后可自行开启', 'warn');
   return false;
 }
 document.querySelectorAll('[data-adult-unlock]').forEach(b => b.addEventListener('click', unlockAdult));
@@ -10161,14 +10162,13 @@ function renderMemberRows() {
   if (adultText) {
     adultText.textContent = !loggedIn ? '登录后可见'
       : !member ? '会员权益'
-      : !currentUser.adult_allowed ? '需管理员开通'
       : !adultAccessAllowed() ? '点击确认 18+'
       : (adultUnlocked ? '已开启' : '已关闭');
   }
   if (hint) {
     hint.textContent = !loggedIn ? '这两个功能需要登录账号。'
-      : !member ? '这两项属于会员权益，请联系管理员开通会员。'
-      : !currentUser.adult_allowed ? '去水印已可用；无审查还需管理员单独授权。'
+      : !member ? '这两项属于会员权益，开通会员后可自行开启。'
+      : !adultAccessAllowed() ? '去水印已可用；无审查点一下确认 18+ 即可自行开启。'
       : '去水印与无审查均已开通。无审查内容请勿向未成年人展示。';
   }
   renderMemberApply();
@@ -10531,7 +10531,7 @@ async function refreshAuth() {
     renderAccount();
     loadProfile();
     loadFavoritesForUser();
-    // 无审查权限由管理员的 adult_allowed 决定；管理员自己恒放行（后台要逐条标注提示词）。
+    // 无审查资格由会员身份 + 本人 18+ 确认决定；管理员自己恒放行（后台要逐条标注提示词）。
     // 这个判断必须和后端 _adult_access() 一致，否则会出现
     // “接口允许、界面却藏起来”的骨感情况（管理员刚建号时就是这样）。
     adultUnlocked = adultAccessAllowed();
@@ -10919,7 +10919,6 @@ $('#profile-sessions').addEventListener('click', openSessionsDialog);
 function premiumBlockedReason(kind) {
   if (!currentUser) return '请先登录账号。';
   if (!isMember()) return '这是会员权益，请联系管理员开通会员。';
-  if (kind === 'adult' && !currentUser.adult_allowed) return '需要管理员单独开通无审查权限。';
   return '';
 }
 
@@ -10947,7 +10946,6 @@ async function submitAdultAck() {
     $('#adult-ack-dialog').close();
     if (currentUser) {
       currentUser.adult_access = Boolean(res.adult_access);
-      currentUser.adult_allowed = true;
     }
     adultUnlocked = true;
     applyAdultGate();
@@ -11076,7 +11074,7 @@ function adminRow(user) {
   const usedTxt = formatStorageMb(user.storage_used_bytes);
   const quotaMb = Number(user.storage_quota_mb || 0);
   const quotaTxt = quotaMb > 0 ? (quotaMb >= 1024 && quotaMb % 1024 === 0 ? (quotaMb / 1024) + ' GB' : quotaMb + ' MB') : '不限';
-  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · ${user.is_member ? '会员' : '非会员'} · 无审查 ${user.adult_access ? '可用' : user.adult_allowed ? '已授权未确认' : '未允许'}</span></div>`;
+  row.innerHTML = `<div class="grow"><b>${esc(user.email)}</b><span>#${esc(user.id)} · ${esc(user.display_name)} · ${esc(user.role)} · ${esc(user.status)} · 积分 ${user.credits} · 存储 ${usedTxt}/${quotaTxt} · ${user.is_member ? '会员' : '非会员'} · 无审查 ${user.adult_access ? '已开启' : user.is_member ? '会员可自助开启' : '需会员'}</span></div>`;
   const actions = document.createElement('div');
   actions.className = 'actions';
   const add = (label, fn) => {
@@ -11089,7 +11087,6 @@ function adminRow(user) {
   if (user.status !== 'blocked') add('封禁', () => adminAction(user.id, 'block'));
   if (user.status === 'blocked') add('解封', () => adminAction(user.id, 'unblock'));
   add(user.is_member ? '取消会员' : '开通会员', () => adminAction(user.id, 'member', { member: !user.is_member }));
-  add(user.adult_allowed ? '禁止无审查' : '允许无审查', () => adminAction(user.id, 'adult', { allowed: !user.adult_allowed }));
   add('加积分', () => {
     const value = prompt('增加多少积分？', '10');
     if (value !== null) adminAction(user.id, 'credits', { delta: Number(value) || 0 });
