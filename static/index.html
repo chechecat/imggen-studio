@@ -9319,9 +9319,22 @@ async function loadHistoryStats() {
                     compose_pose: '仅姿势', compose_none: '文生图', t2i: '文生图', pose: '姿势迁移',
                     vnccs: 'VNCCS', i2v: '图生视频', merge: '视频拼接', interp: '视频补帧',
                     unknown: '历史记录' };
-    const parts = (s.by_route || []).filter(r => r.count).map(r => `${names[r.route] || r.route} ${r.avg}s`);
+    // 同一显示名可能对应多条 route（compose_none 与 t2i 都叫文生图）：
+    // 不合并就会把「文生图」打两遍，两个数字还互相矛盾。按张数加权平均。
+    const merged = new Map();
+    for (const r of s.by_route || []) {
+      if (!r.count) continue;
+      const label = names[r.route] || r.route;
+      const cur = merged.get(label) || { count: 0, weighted: 0 };
+      cur.count += r.count;
+      cur.weighted += r.count * (Number(r.avg) || 0);
+      merged.set(label, cur);
+    }
+    const parts = [...merged].map(([label, v]) => `${label} ${(v.weighted / v.count).toFixed(1)}s`);
     const prefix = s.scope === 'all' ? '全站记录：' : '你的记录：';
-    el.textContent = `${prefix}已统计 ${o.count} 张 · 平均 ${o.avg}s · 中位 ${o.median}s · P90 ${o.p90}s` +
+    // count 只是「有耗时记录的样本数」，比历史页总张数少（老任务没存耗时），
+    // 说成「已统计 N 张」会跟下面「图片 938」对不上，所以写明是耗时样本。
+    el.textContent = `${prefix}耗时样本 ${o.count} 张 · 平均 ${o.avg}s · 中位 ${o.median}s · P90 ${o.p90}s` +
       (parts.length ? `　|　${parts.join(' · ')}` : '');
   } catch (e) { /* 忽略 */ }
 }
