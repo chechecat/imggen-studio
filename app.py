@@ -35,6 +35,7 @@ from user_system import (SESSION_COOKIE, UserStore, can_access_job,
                          create_admin_blueprint, create_auth_blueprint,
                          job_credit_cost, material_visible)
 from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
+from watermark_detect import looks_watermarked
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
     from PIL import Image, ImageOps
@@ -3850,6 +3851,18 @@ def api_studio_create():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
+    # 带本站水印的参考图会把水印「传」给生成结果（实测：输入相关 +0.39 → 输出 +0.28），
+    # 而那之后又叠上一层显示水印，用户关掉水印只会变淡、不会消失。
+    # 不阻断上传（可能是故意的），但必须直接说清楚，否则用户会以为是水印按钮坏了。
+    watermarked_refs = []
+    for label, path in (("原图", source), ("头像", identity), ("姿势", pose),
+                        ("目标图", target), ("尾帧", end_image), ("服装参考", outfit_ref)):
+        if path and looks_watermarked(path):
+            watermarked_refs.append(label)
+    if watermarked_refs:
+        app.logger.warning("watermarked reference images: %s (job %s)",
+                           ",".join(watermarked_refs), job_id)
+
     if mode == "i2v":
         if platform != "autodl":
             return jsonify({"error": "视频生成需要可用的后端实例"}), 400
@@ -4067,8 +4080,16 @@ def api_studio_create():
         USER_STORE.refund_credits(g.user["id"], cost, job_id)
         job["credits_refunded"] = True
         return jsonify({"error": "任务入队失败，积分已返还"}), 500
-    return jsonify({"job_id": job_id, "total": len(items), "platform": platform,
-                    "instance": instance_id, **_generation_position(job)})
+    response = {"job_id": job_id, "total": len(items), "platform": platform,
+                "instance": instance_id, **_generation_position(job)}
+    if watermarked_refs:
+        response["warning"] = (
+            "以下参考图本身带本站水印，生成结果会把水印一并继承："
+            + "、".join(watermarked_refs)
+            + "。建议先把素材换成无水印版本，否则新图会一直带一层洗不掉的印子。"
+        )
+        response["watermarked_refs"] = watermarked_refs
+    return jsonify(response)
 
 
 @app.post("/api/library/save")
@@ -4502,6 +4523,18 @@ def api_create():
         items = plan_items(route, saved, prompt_text, pose)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+    # 带本站水印的参考图会把水印「传」给生成结果（实测：输入相关 +0.39 → 输出 +0.28），
+    # 而那之后又叠上一层显示水印，用户关掉水印只会变淡、不会消失。
+    # 不阻断上传（可能是故意的），但必须直接说清楚，否则用户会以为是水印按钮坏了。
+    watermarked_refs = []
+    for label, path in (("原图", source), ("头像", identity), ("姿势", pose),
+                        ("目标图", target), ("尾帧", end_image), ("服装参考", outfit_ref)):
+        if path and looks_watermarked(path):
+            watermarked_refs.append(label)
+    if watermarked_refs:
+        app.logger.warning("watermarked reference images: %s (job %s)",
+                           ",".join(watermarked_refs), job_id)
     post_content = (request.form.get("post_content") or "").strip()[:300]
     if route == "pose" and post_content:
         content = POSE_CONTENT_PRESETS.get(post_content, post_content)
