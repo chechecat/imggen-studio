@@ -899,6 +899,24 @@ class UserStore:
         with self.lock, self.connect() as con:
             con.execute("DELETE FROM invites WHERE code=?", (code,))
 
+    def get_invite(self, code: str) -> dict | None:
+        with self.connect() as con:
+            return self._row(con.execute(
+                "SELECT * FROM invites WHERE code=?", (str(code),)).fetchone())
+
+    def invite_exists(self, code: str) -> bool:
+        return self.get_invite(code) is not None
+
+    def set_invite_bonus(self, code: str, bonus: int) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE invites SET credits_bonus=? WHERE code=?",
+                        (max(0, int(bonus)), str(code)))
+
+    def set_invite_uses(self, code: str, uses_left: int) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE invites SET uses_left=? WHERE code=?",
+                        (max(0, int(uses_left)), str(code)))
+
 
 def _cookie_user(store: UserStore) -> dict | None:
     return store.user_from_session(request.cookies.get(SESSION_COOKIE, ""))
@@ -1661,5 +1679,38 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         store.revoke_invite(code)
         _audit("invite.revoke", "", str(code)[:40])
         return jsonify({"ok": True})
+
+    @bp.post("/invites/<code>/update")
+    @admin_required
+    @csrf_required
+    def update_invite(code):
+        """改已生成邀请码的额度/剩余次数。
+
+        为什么需要：额度是后加的功能，之前生成的老码都是 0。
+        重新生成会作废链接，所以得能就地改。
+        """
+        data = request.get_json(silent=True) or {}
+        if not store.invite_exists(code):
+            return jsonify({"error": "邀请码不存在"}), 404
+        changes = []
+        if "credits_bonus" in data:
+            try:
+                bonus = max(0, min(1000000, int(data.get("credits_bonus") or 0)))
+            except (TypeError, ValueError):
+                return jsonify({"error": "积分额度必须是数字"}), 400
+            store.set_invite_bonus(code, bonus)
+            changes.append("credits=%d" % bonus)
+        if "uses_left" in data:
+            try:
+                uses = max(0, min(100, int(data.get("uses_left") or 0)))
+            except (TypeError, ValueError):
+                return jsonify({"error": "可用次数必须是数字"}), 400
+            store.set_invite_uses(code, uses)
+            changes.append("uses=%d" % uses)
+        if not changes:
+            return jsonify({"error": "没有要修改的内容"}), 400
+        _audit("invite.update", "", "%s %s" % (str(code)[:20], " ".join(changes)))
+        row = store.get_invite(code) or {}
+        return jsonify({"ok": True, "invite": row})
 
     return bp

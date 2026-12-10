@@ -10903,6 +10903,48 @@ async function loadAdmin() {
       const row = document.createElement('div');
       row.className = 'admin-row';
       row.innerHTML = `<div class="grow"><b>${esc(item.code)}</b><span>剩余 ${item.uses_left} 次 · 赠送 ${item.credits_bonus || 0} 积分</span></div>`;
+      const acts = document.createElement('div');
+      acts.className = 'actions';
+      const mk = (label, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'mini'; b.textContent = label;
+        b.onclick = fn; acts.appendChild(b);
+      };
+      mk('改额度', async () => {
+        const v = prompt('这个邀请码每次使用送多少积分？（当前 ' + (item.credits_bonus || 0) + '）', String(item.credits_bonus || 0));
+        if (v === null) return;
+        try {
+          await api(`api/admin/invites/${encodeURIComponent(item.code)}/update`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ credits_bonus: Number(v) || 0 }),
+          });
+          await loadAdmin();
+          toast('额度已更新', 'ok');
+        } catch (e) { toast(e.message, 'warn'); }
+      });
+      mk('改次数', async () => {
+        const v = prompt('这个邀请码还能用几次？（当前 ' + item.uses_left + '，0 = 停用）', String(item.uses_left));
+        if (v === null) return;
+        try {
+          await api(`api/admin/invites/${encodeURIComponent(item.code)}/update`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uses_left: Number(v) || 0 }),
+          });
+          await loadAdmin();
+          toast('次数已更新', 'ok');
+        } catch (e) { toast(e.message, 'warn'); }
+      });
+      mk('作废', async () => {
+        if (!confirm('作废这个邀请码？已经用它注册的账号不受影响。')) return;
+        try {
+          await api(`api/admin/invites/${encodeURIComponent(item.code)}/revoke`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+          });
+          await loadAdmin();
+          toast('邀请码已作废', 'ok');
+        } catch (e) { toast(e.message, 'warn'); }
+      });
+      row.appendChild(acts);
       return row;
     }));
     if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无邀请码</p>';
@@ -10926,6 +10968,7 @@ const AUDIT_LABELS = {
   'user.force_logout': '强制下线',
   'invite.create': '生成邀请码',
   'invite.revoke': '作废邀请码',
+  'invite.update': '修改邀请码',
   'invite.redeem': '用邀请码激活',
   'invite.redeem_fail': '邀请码无效',
   'user.member': '会员开通/取消',

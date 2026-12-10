@@ -243,3 +243,59 @@ def test_admin_invite_bonus_is_clamped(client, store):
                     headers={"X-CSRF-Token": me["csrf"]})
     assert r.status_code == 201
     assert r.get_json()["credits_bonus"] == 0
+
+
+# ---------- 改老邀请码的额度 ----------
+
+def test_existing_invite_bonus_can_be_raised(store):
+    """后天加的功能：老码原本额度是 0，要能就地改。"""
+    code = store.create_invite(1, credits_bonus=0)
+    assert store.get_invite(code)["credits_bonus"] == 0
+    store.set_invite_bonus(code, 500)
+    assert store.get_invite(code)["credits_bonus"] == 500
+    # 改完立即对兑换生效
+    u = store.create_user("ra@example.invalid", GOOD, "R", status="pending")
+    got = store.redeem_invite(u["id"], code)
+    assert got["credits_bonus"] == 500
+    assert store.get_user(u["id"])["credits"] == 500
+
+
+def test_update_endpoint_accepts_bonus_and_uses(client, store):
+    store.create_user("adm3@example.invalid", GOOD, "A", role="admin", status="active")
+    me = login(client, store, "adm3@example.invalid")
+    code = store.create_invite(1, uses_left=1, credits_bonus=0)
+    r = client.post(f"/api/admin/invites/{code}/update",
+                    json={"credits_bonus": 800, "uses_left": 5},
+                    headers={"X-CSRF-Token": me["csrf"]})
+    assert r.status_code == 200
+    row = store.get_invite(code)
+    assert row["credits_bonus"] == 800
+    assert row["uses_left"] == 5
+
+
+def test_update_endpoint_404_for_unknown_code(client, store):
+    store.create_user("adm4@example.invalid", GOOD, "A", role="admin", status="active")
+    me = login(client, store, "adm4@example.invalid")
+    r = client.post("/api/admin/invites/nope/update", json={"credits_bonus": 100},
+                    headers={"X-CSRF-Token": me["csrf"]})
+    assert r.status_code == 404
+
+
+def test_update_endpoint_rejects_empty_payload(client, store):
+    store.create_user("adm5@example.invalid", GOOD, "A", role="admin", status="active")
+    me = login(client, store, "adm5@example.invalid")
+    code = store.create_invite(1, credits_bonus=0)
+    r = client.post(f"/api/admin/invites/{code}/update", json={},
+                    headers={"X-CSRF-Token": me["csrf"]})
+    assert r.status_code == 400
+
+
+def test_update_requires_admin(client, store):
+    email = f"nonadm-{uuid.uuid4().hex[:8]}@example.invalid"
+    store.create_user(email, GOOD, "N", status="active")
+    me = login(client, store, email)
+    code = store.create_invite(1, credits_bonus=0)
+    r = client.post(f"/api/admin/invites/{code}/update", json={"credits_bonus": 999},
+                    headers={"X-CSRF-Token": me["csrf"]})
+    assert r.status_code == 403
+    assert store.get_invite(code)["credits_bonus"] == 0
