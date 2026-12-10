@@ -3244,6 +3244,11 @@ function applyNsfw() {
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
 }
 let adultUnlocked = false;
+// 单一事实源：后端 _adult_access() 的条件是「admin 或 adult_allowed」。
+// 前端必须用同一条件，否则管理员自己会被自己的界面挡在外面。
+function adultAccessAllowed() {
+  return Boolean(currentUser?.role === 'admin' || currentUser?.adult_allowed);
+}
 function applyAdultGate() {
   document.body.classList.toggle('adult-locked', !adultUnlocked);
   if (!adultUnlocked) {
@@ -9976,7 +9981,7 @@ function loadPrefs() {
   $('#pref-nsfw-state').textContent = nsfwOn ? '开' : '关';
   // 无审查权限由管理员在后台控制，设置页不再有开关。
   // 这里只做一件事：权限被收回时立刻把本地状态同步回来。
-  const adultAllowed = Boolean(currentUser?.adult_allowed);
+  const adultAllowed = adultAccessAllowed();
   if (adultUnlocked !== adultAllowed) {
     adultUnlocked = adultAllowed;
     applyAdultGate();
@@ -10284,8 +10289,10 @@ async function refreshAuth() {
     renderAccount();
     loadProfile();
     loadFavoritesForUser();
-    // 无审查权限完全由管理员的 adult_allowed 决定，不再有会话态或确认步骤
-    adultUnlocked = Boolean(currentUser.adult_allowed);
+    // 无审查权限由管理员的 adult_allowed 决定；管理员自己恒放行（后台要逐条标注提示词）。
+    // 这个判断必须和后端 _adult_access() 一致，否则会出现
+    // “接口允许、界面却藏起来”的骨感情况（管理员刚建号时就是这样）。
+    adultUnlocked = adultAccessAllowed();
     applyAdultGate();
     return true;
   } catch (e) {
