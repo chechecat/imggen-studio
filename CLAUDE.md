@@ -34,10 +34,11 @@ python app.py                      # 本地启动，默认 127.0.0.1:18700
 ## 用户系统
 
 - 公开注册 + 邀请码/管理员审核；`pending` 不能生成
-- 管理员：审批、封禁、积分、邀请码、逐用户开通 18+
+- 管理员：审批、封禁、积分、邀请码、开通/取消会员、删除账号
 - 积分预扣；系统执行失败返还；没有现金退款
 - 数据隔离：任务/结果/历史/收藏按 `owner_id`；素材分公开/私有
-- 18+：`users.adult_allowed` + `sessions.adult_unlocked`；提示词/姿势/接口素材服务端过滤
+- 无审查：会员 + 本人 18+ 声明（`adult_ack_version`），会员可自助开启；提示词/姿势/接口素材服务端过滤
+- `users.adult_allowed` / `sessions.adult_unlocked` 是旧门禁遗留字段，已不参与判断
 - 管理员由 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 环境变量初始化；密码文件在服务器，不在仓库
 
 ## 开发约定
