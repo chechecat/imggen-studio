@@ -5841,11 +5841,28 @@ def advanced():
 
 
 @app.after_request
-def _no_cache(resp):
-    if request.path.startswith("/static/costume_sheets/"):
+def _cache_policy(resp):
+    """按资源类型分档给缓存策略。
+
+    原来 /、/login 和**整个 /static** 都是 no-store：连条件请求都禁掉，
+    用户每次打开都从机房重下整页。实测（2026-12-10）国内直连拉这一页
+    246KB 要 86–99 秒（2.5KB/s），美国 VPS 只要 0.17 秒 —— 相差约 600 倍。
+    也就是说 no-store 让「打开网站」在国内变成了「等一分半」。
+
+    分档原则：
+      · 页面（HTML）：no-cache —— 仍然每次向服务器确认（登录态不同，必须问），
+        但内容没变时服务器回 304（几十字节），不再重传 246KB；
+      · 静态资源（图片/字体/svg）：内容不变，给 7 天长缓存；
+      · 服装图集：本来就是这个策略，保持不变。
+    部署新版后用户下次打开即可拿到：文件 mtime 变 → ETag 变 → 服务器回 200 新内容。
+    """
+    path = request.path
+    if path.startswith("/static/costume_sheets/"):
         resp.headers["Cache-Control"] = "public, max-age=604800"
-    elif request.path in ("/", "/index.html", "/login") or request.path.startswith("/static"):
-        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+    elif path in ("/", "/login", "/index.html") or path.endswith(".html"):
+        resp.headers["Cache-Control"] = "no-cache"
+    elif path.startswith("/static"):
+        resp.headers["Cache-Control"] = "public, max-age=604800"
     return resp
 
 
