@@ -139,3 +139,30 @@ AutoDL 上行实测只有 **26–31 KB/s**。一张 696KB 的 PNG 原图要传 2
 - `timings.marks` 新增 `upload`，以后再慢能一眼看出是不是卡在传输。
 
 判断方法：任务的 `timings.marks.upload` 若接近总耗时，就是传输问题，不是 GPU。
+
+## 前端静态资源拆分（2026-12-10）
+
+`static/index.html` 曾是 732KB 单文件（CSS 238KB + JS 380KB 全内联），
+国内直连实测 0.4–2.5KB/s，一次打开 86 秒到 7 分钟。现已拆成：
+
+| 文件 | 大小 | 缓存策略 |
+|---|---|---|
+| `static/index.html` | 114KB（gzip 22KB） | `no-cache`（每次验证，可命中 304） |
+| `static/app.css` | 101KB（gzip 23KB） | `public, max-age=604800` + `?v=<sha256前10位>` |
+| `static/app.js` | 380KB（gzip 107KB） | 同上 |
+| `static/img/costume-placeholder.jpg` | 103KB | 同上（原先是 CSS 里的 base64，无法压缩） |
+
+**改前端时的正确顺序**（漏一步就会让用户拿旧文件）：
+
+1. 改 `static/app.css` 或 `static/app.js`（不再改 index.html 里的样式/脚本）
+2. 跑 `python scripts/stamp_static.py` 更新 `?v=`
+3. 部署顺序：先装 `app.css` / `app.js` / 图片，**最后**装 `index.html`
+   （反过来会有一个窗口期引用不存在的文件，页面白屏）
+
+`tests/test_static_split.py` 会断言 `?v=` 与文件哈希一致，忘了第 2 步就失败。
+
+Cloudflare 对 `.css` / `.js` / `.jpg` 会按扩展名自动边缘缓存（实测 MISS → HIT），
+无需额外 Cache Rule；HTML 是 `DYNAMIC` 不缓存，靠 304 省流量。
+
+⚠️ Cloudflare 会剥掉源站的 `ETag`，只保留 `Last-Modified`。
+所以验证 304 要用 `If-Modified-Since`，用 `If-None-Match` 会看到假的 200。
