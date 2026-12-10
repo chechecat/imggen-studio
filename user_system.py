@@ -145,6 +145,17 @@ THROTTLE_DECAY = 6 * 3600        # 最后一次失败后 6 小时无动作，计
 # 反复登录或用工具刷，没有保留价值，反而是 cookie 泄露后的风险面。
 MAX_SESSIONS_PER_USER = 10
 
+# 无审查内容的确认版本。
+# 这是「自我声明 + 服务端留痕」，不是年龄核实：真正核实年龄需要证件核验，
+# 必须由第三方 KYC 服务完成，本项目没有也不应该自行收集身份证件。
+# 它的作用是：用户必须明确确认过，且这个确认有时间戳 / IP / 条款版本可审计；
+# 条款改动时把版本号加 1，所有人会被要求重新确认。
+ADULT_ACK_VERSION = 1
+ADULT_ACK_TEXT = (
+    "我已年满 18 岁，并了解本站包含无审查内容；"
+    "我自愿查看这些内容，且所在地区法律不禁止我查看。"
+)
+
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -160,6 +171,9 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL DEFAULT 'user',
   status TEXT NOT NULL DEFAULT 'pending',
   adult_allowed INTEGER NOT NULL DEFAULT 0,
+  adult_ack_at TEXT,
+  adult_ack_ip TEXT,
+  adult_ack_version INTEGER NOT NULL DEFAULT 0,
   credits INTEGER NOT NULL DEFAULT 0,
   storage_quota_mb INTEGER NOT NULL DEFAULT 2048,
   created_at TEXT NOT NULL,
@@ -250,6 +264,10 @@ class UserStore:
             con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
             if "adult_allowed" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_allowed INTEGER NOT NULL DEFAULT 0")
+            if "adult_ack_at" not in cols:
+                con.execute("ALTER TABLE users ADD COLUMN adult_ack_at TEXT")
+                con.execute("ALTER TABLE users ADD COLUMN adult_ack_ip TEXT")
+                con.execute("ALTER TABLE users ADD COLUMN adult_ack_version INTEGER NOT NULL DEFAULT 0")
             if "storage_quota_mb" not in cols:
                 con.execute(
                     f"ALTER TABLE users ADD COLUMN storage_quota_mb INTEGER NOT NULL DEFAULT {DEFAULT_STORAGE_QUOTA_MB}"
@@ -347,7 +365,8 @@ class UserStore:
     def list_users(self) -> list[dict]:
         with self.connect() as con:
             rows = con.execute(
-                "SELECT id,uid,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,created_at "
+                "SELECT id,uid,email,display_name,role,status,adult_allowed,credits,storage_quota_mb,"
+                "adult_ack_at,adult_ack_ip,adult_ack_version,created_at "
                 "FROM users ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
@@ -369,6 +388,11 @@ class UserStore:
                         (1 if allowed else 0, user_id))
             if not allowed:
                 con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=?", (user_id,))
+                # 关掉授权就清确认记录：下次开通必须重新确认，
+                # 不能拿半年前那次声明当成现在的同意。
+                con.execute(
+                    "UPDATE users SET adult_ack_at=NULL, adult_ack_ip=NULL, adult_ack_version=0 "
+                    "WHERE id=?", (user_id,))
 
     def set_storage_quota(self, user_id: int, quota_mb: int) -> int:
         quota_mb = int(quota_mb)
@@ -570,6 +594,40 @@ class UserStore:
         with self.lock, self.connect() as con:
             cur = con.execute("DELETE FROM sessions WHERE user_id=?", (int(user_id),))
             return cur.rowcount
+
+    # ---------- 无审查内容确认（自我声明 + 留痕）----------
+    def adult_ack_info(self, user_id: int) -> dict:
+        """当前确认状态。needs_ack=True 时前端必须弹确认框。"""
+        with self.connect() as con:
+            row = con.execute(
+                "SELECT adult_ack_at, adult_ack_ip, adult_ack_version FROM users WHERE id=?",
+                (int(user_id),)).fetchone()
+        if not row:
+            return {"ack_at": None, "ack_ip": None, "ack_version": 0,
+                    "current_version": ADULT_ACK_VERSION, "needs_ack": True}
+        version = int(row["adult_ack_version"] or 0)
+        return {
+            "ack_at": row["adult_ack_at"],
+            "ack_ip": row["adult_ack_ip"],
+            "ack_version": version,
+            "current_version": ADULT_ACK_VERSION,
+            "needs_ack": version < ADULT_ACK_VERSION,
+        }
+
+    def record_adult_ack(self, user_id: int, ip: str = "") -> dict:
+        """写入确认时间/IP/版本。重复确认会覆盖成最新一次（保留最后一次意图）。"""
+        with self.lock, self.connect() as con:
+            con.execute(
+                "UPDATE users SET adult_ack_at=?, adult_ack_ip=?, adult_ack_version=? WHERE id=?",
+                (utcnow(), str(ip or "")[:64], ADULT_ACK_VERSION, int(user_id)))
+        return self.adult_ack_info(user_id)
+
+    def clear_adult_ack(self, user_id: int) -> None:
+        """管理员关闭授权时一并清掉确认记录：下次开通要重新确认。"""
+        with self.lock, self.connect() as con:
+            con.execute(
+                "UPDATE users SET adult_ack_at=NULL, adult_ack_ip=NULL, adult_ack_version=0 "
+                "WHERE id=?", (int(user_id),))
 
     def create_invite(self, created_by, uses_left=1, expires_at=None) -> str:
         code = secrets.token_urlsafe(9)
@@ -774,7 +832,8 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         token = request.cookies.get(SESSION_COOKIE, "")
         csrf = store.csrf_from_session(token)
         return jsonify({"user": _public_user(user), "csrf": csrf,
-                        "adult_unlocked": store.adult_from_session(token)})
+                        "adult_unlocked": store.adult_from_session(token),
+                        "adult_ack": store.adult_ack_info(user["id"])})
 
     @bp.post("/change-password")
     @login_required

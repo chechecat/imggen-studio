@@ -30,9 +30,9 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.security import safe_join
 
-from user_system import (SESSION_COOKIE, UserStore, can_access_job,
-                         create_admin_blueprint, create_auth_blueprint,
-                         job_credit_cost, material_visible)
+from user_system import (ADULT_ACK_TEXT, ADULT_ACK_VERSION, SESSION_COOKIE, UserStore,
+                         can_access_job, client_ip, create_admin_blueprint,
+                         create_auth_blueprint, job_credit_cost, material_visible)
 from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
@@ -477,10 +477,33 @@ def _adult_access() -> bool:
 
 @app.post("/api/adult/unlock")
 def api_adult_unlock():
+    """开启无审查内容。
+
+    必须显式确认，且确认会写进用户档案（时间/ IP / 条款版本）。
+    要求 acknowledged=true 的目的：前端 confirm() 是可以绕过的（直接打接口
+    或改 JS 都行），而这里的检查绕不过；没有确认记录就不给解锁。
+    """
     if not g.user.get("adult_allowed"):
         return jsonify({"error": "需要管理员开通「无审查」权限"}), 403
+    data = request.get_json(silent=True) or {}
+    if data.get("acknowledged") is not True:
+        return jsonify({"error": "请先确认年龄与内容提示"}), 400
+    try:
+        version = int(data.get("ack_version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version != ADULT_ACK_VERSION:
+        return jsonify({"error": "确认内容已更新，请刷新页面后重新确认",
+                        "ack_version": ADULT_ACK_VERSION, "ack_text": ADULT_ACK_TEXT}), 400
+    ack = USER_STORE.record_adult_ack(g.user["id"], client_ip())
     USER_STORE.set_session_adult(request.cookies.get(SESSION_COOKIE, ""), True)
-    return jsonify({"ok": True, "adult_unlocked": True})
+    return jsonify({"ok": True, "adult_unlocked": True, "adult_ack": ack})
+
+
+@app.get("/api/adult/terms")
+def api_adult_terms():
+    """前端弹窗用的条款文本与版本号：避免文案在两处各写一份而走形。"""
+    return jsonify({"ack_version": ADULT_ACK_VERSION, "ack_text": ADULT_ACK_TEXT})
 
 
 @app.post("/api/adult/lock")
