@@ -2029,6 +2029,10 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <div id="admin-invites" class="admin-list"></div>
       </section>
       <section class="card" style="margin-top:16px">
+        <div class="admin-head"><h2>会员申请</h2><button type="button" class="mini" id="admin-member-req-refresh">刷新</button></div>
+        <div id="admin-member-reqs" class="admin-list"></div>
+      </section>
+      <section class="card" style="margin-top:16px">
         <div class="admin-head"><h2>用户</h2><button type="button" class="mini" id="admin-users-refresh">刷新</button></div>
         <div id="admin-users" class="admin-list"></div>
       </section>
@@ -2104,6 +2108,10 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <em><span id="profile-adult-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
         </button>
         <div class="hint" style="margin-top:10px" id="profile-member-hint">这两项属于会员权益，需要管理员开通。</div>
+        <button type="button" class="settings-link" id="profile-member-apply" hidden>
+          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>申请开通会员</span>
+          <em><span id="profile-member-apply-text">发送请求给管理员</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
+        </button>
       </section>
       <section class="card pref-card">
         <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>邀请码</h2>
@@ -10136,7 +10144,25 @@ function renderMemberRows() {
       : !currentUser.adult_allowed ? '去水印已可用；无审查还需管理员单独授权。'
       : '去水印与无审查均已开通。无审查内容请勿向未成年人展示。';
   }
+  renderMemberApply();
   renderInviteRow();
+}
+// 「申请开通会员」：只在「已登录且还不是会员」时出现。
+// 申请过就换成“已发送，等管理员处理”，避免重复点。
+function renderMemberApply() {
+  const btn = $('#profile-member-apply');
+  if (!btn) return;
+  const loggedIn = Boolean(currentUser);
+  const member = isMember();
+  const state = currentUser?.member_request || {};
+  const pending = state.status === 'pending';
+  // 会员、未登录、或已经是管理员 —— 都不该看到这个按钮
+  btn.hidden = !loggedIn || member;
+  btn.disabled = pending;
+  const text = $('#profile-member-apply-text');
+  if (text) {
+    text.textContent = pending ? '已发送，等待管理员' : '发送请求给管理员';
+  }
 }
 // 邀请码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
 function renderInviteRow() {
@@ -10915,6 +10941,28 @@ $('#invite-redeem-confirm').addEventListener('click', submitInviteRedeem);
 $('#invite-redeem-code').addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); submitInviteRedeem(); }
 });
+
+/* ---------- 会员申请：发请求给管理员 ---------- */
+$('#profile-member-apply').addEventListener('click', async () => {
+  if (!currentUser) { toast('请先登录账号。', 'warn'); return; }
+  if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
+  const btn = $('#profile-member-apply');
+  btn.disabled = true;
+  try {
+    const res = await api('api/auth/member-request', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    currentUser.member_request = { status: 'pending', can_request: false,
+      requested_at: res.requested_at };
+    renderMemberApply();
+    renderMemberRows();
+    toast('申请已发送，等待管理员处理', 'ok');
+  } catch (e) {
+    toast(e.message || '提交失败，请稍后重试', 'warn');
+    btn.disabled = false;
+  }
+});
 $('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
 $('#sessions-dialog').addEventListener('click', event => {
   if (event.target === $('#sessions-dialog')) $('#sessions-dialog').close();
@@ -11043,8 +11091,53 @@ async function loadAdmin() {
       return row;
     }));
     if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无邀请码</p>';
+    loadMemberRequests();
   } catch (e) { toast(e.message, 'warn'); }
   loadAudit();
+}
+
+// 会员申请待审列表：同意就直接开通，拒绝只改状态
+async function loadMemberRequests() {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  const box = $('#admin-member-reqs');
+  if (!box) return;
+  try {
+    const data = await api('api/admin/member-requests?status=pending');
+    const reqs = data.requests || [];
+    if (!reqs.length) { box.innerHTML = '<p class="hint">暂无待处理的会员申请</p>'; return; }
+    box.replaceChildren(...reqs.map(item => {
+      const row = document.createElement('div');
+      row.className = 'admin-row';
+      const when = String(item.created_at || '').replace('T', ' ').slice(0, 19);
+      row.innerHTML = `<div class="grow"><b>${esc(item.user_email || ('#' + item.user_id))}</b>` +
+        `<span>#${esc(item.user_uid || '')} · 申请于 ${esc(when)}` +
+        (item.note ? ` · 留言：${esc(item.note)}` : '') + `</span></div>`;
+      const acts = document.createElement('div');
+      acts.className = 'actions';
+      const mk = (label, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'mini'; b.textContent = label;
+        b.onclick = fn; acts.appendChild(b);
+      };
+      const resolve = (approve) => async () => {
+        try {
+          await api(`api/admin/member-requests/${item.id}/resolve`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ approve }),
+          });
+          await loadMemberRequests();
+          await loadAdmin();
+          toast(approve ? '已开通会员' : '已拒绝申请', 'ok');
+        } catch (e) { toast(e.message, 'warn'); }
+      };
+      mk('同意并开通', resolve(true));
+      mk('拒绝', resolve(false));
+      row.appendChild(acts);
+      return row;
+    }));
+  } catch (e) {
+    box.innerHTML = '<p class="hint">加载失败：' + esc(e.message) + '</p>';
+  }
 }
 
 // 操作日志：只展示，不提供删改 —— 审计能被管理员改就失去意义了。
@@ -11101,6 +11194,7 @@ async function loadAudit() {
 
 $('#admin-users-refresh').addEventListener('click', loadAdmin);
 $('#admin-audit-refresh').addEventListener('click', loadAudit);
+$('#admin-member-req-refresh').addEventListener('click', loadMemberRequests);
 $('#admin-invite-create').addEventListener('click', async () => {
   const usesRaw = prompt('这个邀请码能用几次？（1-100）', '1');
   if (usesRaw === null) return;

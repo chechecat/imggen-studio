@@ -378,6 +378,18 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   created_at REAL NOT NULL,
   expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS member_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  resolved_by INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_member_req_pending
+  ON member_requests(user_id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS idx_member_req_status ON member_requests(status, created_at);
 """
 
 
@@ -557,6 +569,76 @@ class UserStore:
             )
             if status == "blocked":
                 con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    # ---------- 会员申请（用户发请求，管理员审批）----------
+
+    def request_membership(self, user_id: int, note: str = "") -> dict:
+        """用户提交开通会员的申请。
+
+        幂等：已经在排队就返回那条，不重复造记录。
+        唯一索引 idx_member_req_pending 从数据库层面再兜一层，
+        避免两个标签页同时点出两条待审。
+        """
+        uid = int(user_id)
+        now = utcnow()
+        with self.lock, self.connect() as con:
+            row = con.execute(
+                "SELECT * FROM member_requests WHERE user_id=? AND status='pending' "
+                "ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+            if row:
+                return dict(row)
+            cur = con.execute(
+                "INSERT INTO member_requests (user_id, status, note, created_at) "
+                "VALUES (?, 'pending', ?, ?)",
+                (uid, str(note or "")[:200], now))
+            return dict(con.execute(
+                "SELECT * FROM member_requests WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def pending_membership_request(self, user_id: int) -> dict | None:
+        with self.connect() as con:
+            return self._row(con.execute(
+                "SELECT * FROM member_requests WHERE user_id=? AND status='pending' "
+                "ORDER BY id DESC LIMIT 1", (int(user_id),)).fetchone())
+
+    def list_membership_requests(self, status: str = "pending", limit: int = 100) -> list[dict]:
+        with self.connect() as con:
+            rows = con.execute(
+                "SELECT r.*, u.uid AS user_uid, u.email AS user_email, "
+                "u.status AS user_status, u.is_member AS user_is_member "
+                "FROM member_requests r LEFT JOIN users u ON u.id = r.user_id "
+                "WHERE r.status=? ORDER BY r.created_at DESC LIMIT ?",
+                (str(status), max(1, min(500, int(limit))))).fetchall()
+        return [dict(r) for r in rows]
+
+    def resolve_membership_request(self, request_id: int, approve: bool,
+                                   admin_id: int) -> dict | None:
+        """审批。同意则直接开通会员；拒绝只改状态。
+
+        只处理 pending 的记录：重复点击不会重复开通。
+        """
+        rid = int(request_id)
+        with self.lock, self.connect() as con:
+            row = con.execute("SELECT * FROM member_requests WHERE id=?", (rid,)).fetchone()
+            if not row or row["status"] != "pending":
+                return None
+            new_status = "approved" if approve else "rejected"
+            con.execute(
+                "UPDATE member_requests SET status=?, resolved_at=?, resolved_by=? WHERE id=?",
+                (new_status, utcnow(), int(admin_id), rid))
+            uid = int(row["user_id"])
+            if approve:
+                con.execute("UPDATE users SET is_member=1 WHERE id=?", (uid,))
+        return {"id": rid, "user_id": uid, "status": new_status}
+
+    def member_request_state(self, user_id: int, is_member: bool) -> dict:
+        """给 /api/auth/me 用的状态汇总，前端只读这一个字段。"""
+        if is_member:
+            return {"status": "member", "can_request": False}
+        pending = self.pending_membership_request(user_id)
+        if pending:
+            return {"status": "pending", "can_request": False,
+                    "requested_at": pending.get("created_at")}
+        return {"status": "none", "can_request": True}
 
     def set_member(self, user_id: int, member: bool) -> None:
         """开通/取消会员。
@@ -1279,6 +1361,24 @@ def can_remove_watermark(user: dict | None) -> bool:
     return bool(user) and (user.get("role") == "admin" or bool(user.get("is_member")))
 
 
+def _member_request_state(user: dict) -> dict:
+    """会员申请状态。给 _public_user 用。
+
+    _public_user 是模块级函数，拿不到 store 实例，从 current_app.extensions 取。
+    取不到（比如离线调用）就当作没申请过 —— 只影响文案，不影响权限。
+    """
+    is_member_now = bool(user.get("role") == "admin" or user.get("is_member"))
+    if is_member_now:
+        return {"status": "member", "can_request": False}
+    try:
+        store = current_app.extensions.get("user_store")
+        if store is None:
+            return {"status": "none", "can_request": True}
+        return store.member_request_state(int(user["id"]), False)
+    except Exception:  # noqa: BLE001
+        return {"status": "none", "can_request": True}
+
+
 def _public_user(user: dict) -> dict:
     """对外只给 6 位随机 ID：顺序主键会暴露注册先后和用户总数。"""
     out = {
@@ -1297,6 +1397,9 @@ def _public_user(user: dict) -> dict:
     # 前端只读这一个字段做界面判断，不要在别处再拼一遍条件，
     # 否则会和后端 _adult_access() 漂移（已经踩过一次）。
     out["adult_access"] = adult_access_for(user)
+    # 会员申请状态：none / pending / member。
+    # 前端只读这一个字段定按钮文案，不要自己再拼条件。
+    out["member_request"] = _member_request_state(user)
     # 只用社交登录的账号没有密码，前端要把“改密码”换成“设置密码”。
     out["has_password"] = has_usable_password(user.get("password_hash"))
     return out
@@ -1445,6 +1548,37 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
                     "code=%s +%d 积分" % (got["code"][:20], got["credits_bonus"]), ip)
         return jsonify({"ok": True, "user": _public_user(fresh),
                         "credits_added": got["credits_bonus"]})
+
+    @bp.get("/member-request")
+    @login_required
+    def my_member_request():
+        """当前账号的会员申请状态。前端用它决定按钮文案。"""
+        is_member_now = bool(g.user.get("role") == "admin" or g.user.get("is_member"))
+        return jsonify(store.member_request_state(g.user["id"], is_member_now))
+
+    @bp.post("/member-request")
+    @login_required
+    @csrf_required
+    def request_membership():
+        """用户点「申请开通会员」——给管理员留一条待审请求。
+
+        不是自助开通，只是把意愿告诉管理员。会员仍由管理员审批。
+        """
+        if g.user.get("role") == "admin" or g.user.get("is_member"):
+            return jsonify({"error": "你已经是会员了", "status": "member"}), 400
+        # 防刷：同一人十分钟内最多提交 5 次（幂等逻辑本身已挡住重复）
+        if not _rate_allowed("memberreq:%s" % g.user["id"], limit=5, window=600):
+            return jsonify({"error": "提交过于频繁，请稍后再试"}), 429
+        data = request.get_json(silent=True) or {}
+        row = store.request_membership(g.user["id"], str(data.get("note") or ""))
+        store.audit(g.user, "member.request", str(g.user.get("uid") or ""),
+                    "request_id=%s" % row.get("id"), client_ip())
+        return jsonify({
+            "ok": True,
+            "status": "pending",
+            "requested_at": row.get("created_at"),
+            "message": "申请已发送，等待管理员处理",
+        }), 201
 
     @bp.post("/logout")
     def logout():
@@ -1783,6 +1917,27 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             limit = 200
         rows = store.list_audit(limit, str(request.args.get("action") or ""))
         return jsonify({"logs": rows, "keep": AUDIT_KEEP})
+
+    @bp.get("/member-requests")
+    @admin_required
+    def member_requests():
+        status = str(request.args.get("status") or "pending")
+        if status not in ("pending", "approved", "rejected"):
+            return jsonify({"error": "状态不合法"}), 400
+        return jsonify({"requests": store.list_membership_requests(status)})
+
+    @bp.post("/member-requests/<int:req_id>/resolve")
+    @admin_required
+    @csrf_required
+    def resolve_member_request(req_id):
+        data = request.get_json(silent=True) or {}
+        approve = bool(data.get("approve"))
+        got = store.resolve_membership_request(req_id, approve, g.user["id"])
+        if not got:
+            return jsonify({"error": "申请不存在或已处理"}), 404
+        _audit("member.resolve", got["user_id"],
+               "request=%d %s" % (req_id, "approved" if approve else "rejected"))
+        return jsonify({"ok": True, **got})
 
     @bp.get("/invites")
     @admin_required
