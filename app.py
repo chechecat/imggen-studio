@@ -2494,6 +2494,52 @@ def _run_job(job_id: str) -> None:
     _save_jobs()
 
 
+_OWNER_LABEL_CACHE: dict[int, str] = {}
+_OWNER_LABEL_LOCK = threading.Lock()
+
+
+def _owner_label(owner_id) -> str:
+    """内部数字主键 -> 对外可读标识（uid + 邮箱）。
+
+    /api/jobs 一次返回上千条，每条都查一次库会拖慢轮询。
+    这里带进程级缓存：用户邮箱/uid 几乎不变，重启后重建即可。
+    查不到就返回空串，绝不能因为这一条拖垮整个列表。
+    """
+    if owner_id is None:
+        return ""
+    try:
+        oid = int(owner_id)
+    except (TypeError, ValueError):
+        return ""
+    with _OWNER_LABEL_LOCK:
+        hit = _OWNER_LABEL_CACHE.get(oid)
+    if hit is not None:
+        return hit
+    label = ""
+    try:
+        row = USER_STORE.get_user(oid)
+        if row:
+            uid = row.get("uid") or ""
+            email = row.get("email") or ""
+            label = ("%s · %s" % (uid, email)) if uid else email
+    except Exception:  # noqa: BLE001
+        label = ""
+    with _OWNER_LABEL_LOCK:
+        _OWNER_LABEL_CACHE[oid] = label
+    return label
+
+
+# 当前请求的用户 id，拿不到就返 None。
+# 不能直接写 g.get("user")：g 在无请求上下文时会抛 RuntimeError，
+# 而 _public() 被测试和离线脚本直接调用（已经踩过，两个旧测试因此报错）。
+def _current_user_id() -> int | None:
+    try:
+        user = g.get("user")
+    except RuntimeError:
+        return None
+    return (user or {}).get("id")
+
+
 def _public(job: dict) -> dict:
     # 全部用 .get：存量脏数据缺字段时，宁可显示空白也不能 500。
     # （实测过：一条缺 created 的任务会让所有人的历史页打不开）
@@ -2516,6 +2562,14 @@ def _public(job: dict) -> dict:
         "params": job.get("params") or {},
         "meta": job.get("meta") or {},
         "created": job.get("created") or "",
+        # 归属信息：管理员能看到所有人的任务，但必须分清是谁的。
+        # 普通用户只会拿到自己的任务，这两个字段对他们没副作用。
+        # 只给对外 uid 和邮箱，不给内部数字主键。
+        "owner_id": job.get("owner_id"),
+        "owner": _owner_label(job.get("owner_id")),
+        # 前端用它决定要不要把这张标成“他人作品”
+        # （普通用户只会拿到自己的，恒为 true）
+        "is_mine": job.get("owner_id") == _current_user_id(),
         "timings": job.get("timings"),
         "eta": _eta_estimate(job),
         "inputs_error": job.get("inputs_error"),
@@ -4868,6 +4922,18 @@ def api_history_delete():
         job = JOBS.get(job_id)
         if job is None or not can_access_job(g.user, job):
             return jsonify({"error": "任务不存在"}), 404
+        # 能看不等于能删：管理员能看到所有人的图，但删除是不可逆的（unlink）。
+        # 如果不是自己的，必须显式带 confirm_other=true，
+        # 否则在混在一起的历史里很容易误删别人的作品。
+        is_other = job.get("owner_id") != g.user.get("id")
+        if is_other and g.user.get("role") != "admin":
+            return jsonify({"error": "任务不存在"}), 404
+        if is_other and not bool(data.get("confirm_other")):
+            return jsonify({
+                "error": "这是其他用户的作品，删除不可恢复",
+                "owner": _owner_label(job.get("owner_id")),
+                "needs_confirm": True,
+            }), 409
         items = job.get("items") or []
         target = next((it for it in items if it.get("file") == file), None)
         if target is None:
@@ -4893,6 +4959,11 @@ def api_history_delete():
                 pass
         _save_jobs()
     _invalidate_storage_cache(job.get("owner_id"))
+    if is_other:
+        # 删别人的东西必须留痕：事后能查到是谁删的
+        USER_STORE.audit(g.user, "history.delete_other", str(job.get("owner_id") or ""),
+                         "job=%s file=%s owner=%s" % (job_id, file, _owner_label(job.get("owner_id"))),
+                         client_ip())
     return jsonify({"ok": True})
 
 

@@ -752,6 +752,8 @@ body.nsfw-on .nsfw-media:not(.revealed){filter:blur(18px);transform:scale(1.01)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast.warn{background:#b2405c;font-size:15px;padding:14px 26px;box-shadow:0 12px 38px #b2405c73}
 .toast.ok{background:#2f7d5b;box-shadow:0 12px 34px #2f7d5b66}
+/* 历史卡片上的「他人作品」标记。管理员看到所有人的图，必须能一眼分辨。 */
+.owner-tag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;background:#3a2a55;color:#cbb8f2;font-size:10px;font-weight:600;vertical-align:middle;white-space:nowrap}
 .warnbox{margin-top:10px;padding:8px 10px;border-radius:10px;background:#fff8e6;border:1px solid #f1e0b0;color:#8a6d1f;font-size:12px}
 @media(max-width:1080px){
   .header-inner{grid-template-columns:minmax(0,1fr) auto;gap:8px; padding-block:8px}
@@ -9325,7 +9327,12 @@ function renderRecentItem(file, firstFrame) {
     (duration ? '<span class="recent-duration">' + duration + '</span>' : '') + '</div>';
   const action = firstFrame ? '<button type="button" class="mini recent-action recent-first-frame">用作首帧</button>' :
     video ? '<button type="button" class="mini recent-action recent-add-chain">加入拼接</button>' : '';
-  return '<div class="recent-item" data-file="' + esc(file) + '">' + preview + action + '</div>';
+  // 管理员在「最近生成」里也会看到别人的图，不标就分不清。
+  const ctxJob = state.recentMap?.[file]?.job;
+  const ownerTag = (ctxJob && ctxJob.is_mine === false)
+    ? '<span class="owner-tag">他人 · ' + esc(ctxJob.owner || '未知') + '</span>'
+    : '';
+  return '<div class="recent-item" data-file="' + esc(file) + '">' + preview + ownerTag + action + '</div>';
 }
 
 let recentFrameRequest = 0;
@@ -9624,13 +9631,18 @@ function historyTile(r, navList, navIndex) {
   const isVid = isVideoFile(r.file);
   const thumb = outputThumbUrl(r.file);
   const tpl = historyTemplateOf(r);
+  // 管理员会看到所有人的作品。不标出来就分不清哪张是自己的，
+  // 删除时也很容易误操作。
+  const ownerTag = (r.job && r.job.is_mine === false)
+    ? `<span class="owner-tag" title="这条不是你生成的">他人 · ${esc(r.job.owner || '未知')}</span>`
+    : '';
   d.innerHTML = `<img class="nsfw-media" loading="lazy" src="${thumb}" alt="">` +
     (isVid ? '<span class="playbadge">▶</span>' : '') +
-    `<button class="libdel" title="删除">×</button>` +
-    `<div class="cap"><b>${esc(r.id)}</b><span>${esc(r.mode === 'merge' ? '视频拼接' : r.mode === 'interp' ? '视频补帧' : r.mode)}${r.created ? ' · ' + esc(r.created) : ''}` +
-    `${r.secs ? ` · ${Math.round(r.secs)}s` : ''}</span>` +
-    (tpl ? `<span>模板：${esc(tpl)}</span>` : '') +
-    `<button class="mini" data-meta style="margin-top:4px">详情</button></div>`;
+    `\u003cbutton class="libdel" title="删除">×</button>` +
+    `\u003cdiv class="cap">\u003cb\u003e${esc(r.id)}\u003c/b\u003e${ownerTag}\u003cspan\u003e${esc(r.mode === 'merge' ? '视频拼接' : r.mode === 'interp' ? '视频补帧' : r.mode)}${r.created ? ' · ' + esc(r.created) : ''}` +
+    `${r.secs ? ` · ${Math.round(r.secs)}s` : ''}\u003c/span\u003e` +
+    (tpl ? `\u003cspan\u003e模板：${esc(tpl)}\u003c/span\u003e` : '') +
+    `\u003cbutton class="mini" data-meta style="margin-top:4px"\u003e详情\u003c/button\u003e\u003c/div\u003e`;
   const openHistoryTask = () => openQueueTask({
     job: r.job, mode: historyModeOf(r), focusFile: r.file, fromHistory: true,
     navList, navIndex,
@@ -9644,11 +9656,18 @@ function historyTile(r, navList, navIndex) {
   const delBtn = d.querySelector('.libdel');
   if (delBtn) delBtn.onclick = async (e) => {
     e.stopPropagation();
-    if (!confirm('删除这条历史及其文件？')) return;
+    const isOther = r.job && r.job.is_mine === false;
+    const ask = isOther
+      ? `删除${r.job.owner ? '「' + r.job.owner + '」' : '其他用户'}的作品？\n\n这不是你生成的，删除后不可恢复。`
+      : '删除这条历史及其文件？';
+    if (!confirm(ask)) return;
     try {
+      const payload = { job_id: r.id, file: r.file };
+      // 管理员删别人的必须带确认标记，否则后端回 409。
+      if (isOther) payload.confirm_other = true;
       await api('api/history/delete', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ job_id: r.id, file: r.file }) });
+        body: JSON.stringify(payload) });
       state.historyRows = (state.historyRows || []).filter(x => !(x.id === r.id && x.file === r.file));
       const mode = workbenchModeOf(r.job);
       if (state.resultsByMode.get(mode)?.file === r.file) {
