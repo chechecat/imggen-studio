@@ -934,6 +934,45 @@ body:has(.workbench-drawer[open]){overflow:hidden}
   .studio-sidebar button.account-logout{width:28px;min-height:28px;height:28px;border-color:#ece7f6;background:#faf8fe;color:#6b6780}
   .studio-sidebar button.account-logout .studio-icon{width:14px;height:14px}
 }
+/* ---------- 右上角状态条 ---------- */
+/* 在 main 的普通流里，靠右排；不用 position:fixed，否则会盖住右侧的「最近生成」。 */
+.studio-hud{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+.hud-gpu,.hud-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid #e6e0f2;border-radius:999px;background:#fff;color:#4b4760;font:inherit;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
+.hud-gpu:hover,.hud-btn:hover{border-color:#cbb8f2;background:#faf7ff;color:#5a32bd}
+.hud-gpu:focus-visible,.hud-btn:focus-visible{outline:2px solid #653dc4;outline-offset:2px}
+.hud-dot{width:8px;height:8px;border-radius:50%;background:#c9c3d8;flex:none;transition:background .2s}
+.studio-hud[data-gpu="ready"] .hud-dot{background:#1fa971;box-shadow:0 0 0 3px #1fa97126}
+.studio-hud[data-gpu="ssh"] .hud-dot{background:#d99b1c;box-shadow:0 0 0 3px #d99b1c26}
+.studio-hud[data-gpu="down"] .hud-dot{background:#d64545;box-shadow:0 0 0 3px #d6454526}
+.studio-hud[data-gpu="checking"] .hud-dot{animation:hud-pulse 1.2s ease-in-out infinite}
+@keyframes hud-pulse{0%,100%{opacity:.3}50%{opacity:1}}
+.hud-btn .studio-icon{width:14px;height:14px;color:#756a8c}
+.hud-btn[aria-pressed="true"]{border-color:#b39bf0;background:#f0e9ff;color:#5a32bd}
+.hud-btn[aria-pressed="true"] .studio-icon{color:#5a32bd}
+.hud-member{border-color:#d8c7fb;background:linear-gradient(135deg,#f7f1ff,#efe4ff);color:#6133bf}
+.hud-member .studio-icon{color:#6133bf}
+.hud-member[disabled]{cursor:default;opacity:.7}
+/* 账号卡原来的底部样式（margin-top:auto / 上边框）在状态条里没有意义，全部抹平 */
+.studio-hud .account-box{margin:0;padding:0;border:0;flex:0 0 auto}
+.studio-hud .account-card{flex-direction:row;align-items:center;gap:6px;padding:3px 5px 3px 3px;border:1px solid #e6e0f2;border-radius:999px;background:#fff;box-shadow:none;width:max-content;max-width:100%}
+.studio-hud .account-card:hover{border-color:#d3c5ef}
+.studio-hud .account-profile-btn{display:flex;align-items:center;flex:0 0 auto;width:auto;min-height:0;height:auto;padding:2px 8px 2px 2px;gap:8px;justify-content:flex-start;border:0;background:transparent;border-radius:999px;color:var(--ink);cursor:pointer}
+.studio-hud .account-main{display:flex;flex:0 0 auto;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;max-width:180px}
+.studio-hud .account-main b{max-width:100%;font-size:12px;font-weight:650;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.studio-hud .account-credits-pill{font-size:10px;padding:1px 6px}
+.studio-hud .account-logout{display:grid;place-items:center;width:26px;height:26px;min-height:26px;padding:0;border:0;background:transparent;color:#756a8c;cursor:pointer}
+.studio-hud .account-logout .studio-icon{width:14px;height:14px}
+@media(prefers-reduced-motion:reduce){.studio-hud[data-gpu="checking"] .hud-dot{animation:none}}
+@media(max-width:900px){
+  .studio-hud{gap:6px;margin-bottom:10px}
+  .hud-gpu,.hud-btn{height:28px;padding:0 9px;font-size:11px}
+}
+@media(max-width:640px){
+  /* 窄屏只留图标，文字进 title，避免一行放不下就换行把工作台顶下去 */
+  .hud-gpu span,.hud-btn span{display:none}
+  .hud-gpu,.hud-btn{padding:0 8px}
+  .studio-hud .account-main{display:none}
+}
 .auth-gate{position:fixed;inset:0;z-index:300;display:grid;place-items:center;background:#1b1526e8;backdrop-filter:blur(8px);padding:20px}
 .auth-gate[hidden]{display:none!important}
 .auth-card{width:min(380px,100%);display:flex;flex-direction:column;gap:12px;padding:24px;border-radius:18px;background:#fff;box-shadow:0 20px 60px #0005}

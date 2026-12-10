@@ -286,3 +286,48 @@ body 不许退回 grid 居中、卡片必须在 `</main>` 之后才可见、兜�
 **守住它的测试**：`tests/test_recent_scope.py`（7 条，源码级断言）——
 `loadRecent` 必须在收集文件前跳过别人的任务、`renderRecentItem` 不许再挂 `owner-tag`、
 `historyTile` 必须保留 `owner-tag`、全文件 `owner-tag` 只能出现一次。
+
+## 右上角状态条：GPU 灯 / 遮罩 / 获取会员 / 账号（2026-12-10）
+
+**需求**：把侧边栏底部的账号–积分按钮挑到右上角，并在旁边加遮罩开关、获取会员、
+GPU 服务器状态灯。
+
+**放在哪里**：`main` 的第一个孩子（`#studio-hud`），普通的流内布局、`justify-content:flex-end`。
+没有用 `position:fixed` —— 工作台第三栏就是「最近生成」，浮层会直接盖住缩略图。
+代价是所有视图顶部多占一行（41–44px）。
+
+**四个控件**：
+
+| 控件 | 行为 |
+|---|---|
+| GPU 灯 `#hud-gpu` | 绿=SSH 通且 ComfyUI 200，黄=SSH 通但 ComfyUI 没起，红=SSH 不通，灰脉冲=首次检测中。点一下立即重测，悬停看详情 |
+| 遮罩 `#hud-mask` | 和设置页的「默认开启遮罩」共用 `toggleNsfw()`，写同一份 `localStorage['studio.nsfw']` |
+| 获取会员 `#hud-member` | 会员/未登录不显示；已提交申请则变灰显示「会员审核中」；点一下进设置页并把申请横幅滚进视野 |
+| 账号卡 `#account-box` | 从侧边栏整块搬过来（相同的 id，JS 不用改），显示昵称 + 积分 + 退出 |
+
+**踩到的坑**：`.account-profile-btn` / `.account-logout` 的样式原本全写在 `.studio-sidebar` 下面，
+元素一搬出侧边栏就变回 `display:block`，头头像和文字叠成两行（卡片 109×73）。
+现在 `.studio-hud` 下把 `display:flex` / `display:grid` 补齐了。
+
+**后端：`GET /api/gpu/status`**
+
+- 走已有登录门禁（`/api/*` 全部需要登录），未登录不能触发 SSH 探测；
+- 只回 `state / label / ssh / comfy / detail / age / cached`，**不回 host/port**；
+- 服务端缓存 15 秒：每个开着的页面都在轮询，没缓存就会不停 SSH；
+- 探测期间抢不到锁就回上一次结果（或 `checking`），绝不让请求排队：
+  `_ssh` 连不上时要 20 秒，如果多个请求同时探测，gunicorn 的 8 个线程会被吃光；
+- `?force=1` 供「点一下重测」，仍然后端串行。
+
+前端 30 秒轮询，页面隐藏时不轮询，切回标签页立马补一次。
+
+**实测**：
+
+| 场景 | 结果 |
+|---|---|
+| 本地 1536/1280/1024/860/390/320 六个宽度 | 状态条均单行（高 40–44px），无子元素重叠、无文字被裁，右边缘与内容区对齐（差 0px） |
+| 登录/未登录 × 管理员/普通用户 | 管理员（恒为会员）看不到「获取会员」；普通用户看得到 |
+| 遮罩连点两次 | `aria-pressed` true→false，`body.nsfw-on` 同步，设置页开关同步为「开/关」 |
+| 线上（真实 Chrome，管理员会话） | 灯 `ready`：「GPU 就绪」，title 「SSH 正常，ComfyUI 已就绪」；`api/gpu/status?force=1` 直读一致 |
+
+**守住它的测试**：`tests/test_hud_status.py`（21 条）—— 结构、位置、不遮挡、灯色映射、
+15 秒缓存只 SSH 一次、`force` 绕过缓存、抢不到锁时不排队、不泄露 host/port、遮罩单一状态源。

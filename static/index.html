@@ -7,7 +7,7 @@
 <script>window.__earlyAuthPromise = fetch('api/auth/me', { cache: 'no-store' }).catch(() => null);</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGE2Y2ZmIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiNiMDZhYjMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjhmYzgiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHJ4PSIxMiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yMCA5LjVjLTYuNiAwLTExLjUgNC4zLTExLjUgOS44IDAgNC45IDMuNSA3LjcgNy4yIDcuNyAxLjUgMCAyLjQtLjggMi40LTIgMC0uNy0uMy0xLjItLjMtMS45IDAtMSAuOC0xLjggMi0xLjhoMi41YzQuNSAwIDguMi0yLjkgOC4yLTYuNyAwLTMuMS0zLjktNS4xLTEwLjUtNS4xeiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PGNpcmNsZSBjeD0iMTQuOCIgY3k9IjE0LjkiIHI9IjEuMiIgZmlsbD0iI2ZmZiIvPjxjaXJjbGUgY3g9IjE5LjkiIGN5PSIxMy4yIiByPSIxLjIiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIyNC42IiBjeT0iMTUuNSIgcj0iMS4yIiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTI5LjQgMjMuOGwuOSAyLjEgMi4xLjktMi4xLjktLjkgMi4xLS45LTIuMS0yLjEtLjkgMi4xLS45eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==">
 
-<link rel="stylesheet" href="/static/app.css?v=6ffaab2073">
+<link rel="stylesheet" href="/static/app.css?v=3b143d38f5">
 </head>
 <body>
 <div class="app">
@@ -75,15 +75,6 @@
       <button type="button" data-view="favorites" title="我的收藏"><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg><span class="sidebar-label">我的收藏</span></button>
       <button type="button" data-view="settings" title="个人设置"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg><span class="sidebar-label">个人设置</span></button>
       <button type="button" data-view="admin" id="admin-nav" title="管理后台" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span class="sidebar-label">管理后台</span><i class="nav-badge" id="admin-nav-badge" hidden></i></button>
-    </div>
-    <div class="account-box" id="account-box" hidden>
-      <div class="account-card" id="account-card">
-        <button type="button" class="account-profile-btn" id="account-profile-btn" title="个人设置">
-          <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
-          <span class="account-main"><b id="account-email"></b><span class="account-credits-pill" id="account-credits"></span></span>
-        </button>
-        <button type="button" class="account-logout" id="account-logout" title="退出登录" aria-label="退出登录"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg></button>
-      </div>
     </div>
   </nav>
   <div class="auth-gate" id="auth-gate" hidden>
@@ -180,6 +171,30 @@
     </div>
   </dialog>
   <main>
+    <!--
+      右上角状态条：GPU 灯 / 遮罩开关 / 获取会员 / 账号。
+      放在 main 里而不是 fixed 浮层：工作台右侧就是「最近生成」，浮动条会盖住缩略图。
+    -->
+    <div class="studio-hud" id="studio-hud" data-gpu="checking">
+      <button type="button" class="hud-gpu" id="hud-gpu" title="正在检测后端 GPU 服务器" aria-live="polite">
+        <i class="hud-dot" aria-hidden="true"></i><span id="hud-gpu-text">检测中</span>
+      </button>
+      <button type="button" class="hud-btn" id="hud-mask" aria-pressed="false" title="为所有图片加上模糊遮罩">
+        <svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg><span>遮罩</span>
+      </button>
+      <button type="button" class="hud-btn hud-member" id="hud-member" hidden>
+        <svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg><span id="hud-member-text">获取会员</span>
+      </button>
+      <div class="account-box" id="account-box" hidden>
+        <div class="account-card" id="account-card">
+          <button type="button" class="account-profile-btn" id="account-profile-btn" title="个人设置">
+            <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
+            <span class="account-main"><b id="account-email"></b><span class="account-credits-pill" id="account-credits"></span></span>
+          </button>
+          <button type="button" class="account-logout" id="account-logout" title="退出登录" aria-label="退出登录"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg></button>
+        </div>
+      </div>
+    </div>
     <!-- 创作工作台 -->
     <section class="view" id="view-workbench">
       <h1 class="sr-only">创作工作台</h1>
@@ -1515,6 +1530,6 @@
 <div id="quick-menu" role="group" aria-label="快捷提示操作" hidden></div>
 <div id="toast" class="toast"></div>
 
-<script src="/static/app.js?v=5f446647fc"></script>
+<script src="/static/app.js?v=139e60d2a5"></script>
 </body>
 </html>

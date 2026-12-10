@@ -557,6 +557,21 @@ def _queued_generations(key: tuple[str, str]) -> list[dict]:
     )
 
 
+def _generation_execution_order(key: tuple[str, str]) -> list[dict]:
+    queued = _queued_generations(key)
+    if key[0] != "autodl":
+        return queued
+    # MiniMax needs the image queue drained before it can release the image models.
+    last_image = max((i for i, job in enumerate(queued) if job.get("route") != "i2v"), default=-1)
+    if last_image < 0:
+        return queued
+    before, deferred = [], []
+    for job in queued[:last_image + 1]:
+        is_minimax = job.get("route") == "i2v" and (job.get("params") or {}).get("video_model") == "minimax"
+        (deferred if is_minimax else before).append(job)
+    return before + deferred + queued[last_image + 1:]
+
+
 def _enqueue_generation(job: dict) -> None:
     key = _generation_key(job)
     with JOBS_LOCK:
@@ -575,7 +590,7 @@ def _enqueue_generation(job: dict) -> None:
 def _dispatch_generations(key: tuple[str, str]) -> None:
     while True:
         with JOBS_LOCK:
-            queued = _queued_generations(key)
+            queued = _generation_execution_order(key)
             if not queued:
                 GENERATION_DISPATCHERS.remove(key)
                 return
@@ -637,14 +652,13 @@ def _queue_ahead_for(job: dict) -> dict | None:
     if job.get("status") != "queued":
         return None
     key = _generation_key(job)
-    my_order = job.get("queue_order") or 0
     ahead_jobs = 0
     ahead_items = 0
     eta_seconds = 0.0
     eta_known = True
-    for other in _queued_generations(key):
-        if (other.get("queue_order") or 0) >= my_order or other["id"] == job["id"]:
-            continue
+    for other in _generation_execution_order(key):
+        if other["id"] == job["id"]:
+            break
         ahead_jobs += 1
         ahead_items += len(other.get("items") or [])
         est = _job_eta_seconds(other)
@@ -2829,6 +2843,67 @@ def api_autodl_status():
     return jsonify({"ssh": rc == 0, "comfy": code == "200", "token": AUTODL_TOKEN.is_file(),
                     "host": cfg["host"], "port": cfg["port"],
                     "error": "" if rc == 0 else (err or out).strip()[:150]})
+
+
+_GPU_STATUS_LOCK = threading.Lock()
+_GPU_STATUS_CACHE: dict = {"at": 0.0, "payload": None}
+GPU_STATUS_TTL = 15.0
+
+
+def _gpu_status_probe() -> dict:
+    """真去问一次后端机器：SSH 通不通、ComfyUI 起没起。
+
+    只回状态，不回 host/port —— 这个接口是给页面上的状态灯用的，
+    没必要把后端地址摊给每个浏览器。
+    """
+    cfg = autodl_config()
+    cmd = ("curl -s -m 3 -o /dev/null -w '%{http_code}' "
+           "http://127.0.0.1:8188/system_stats; echo")
+    try:
+        rc, out, err = _ssh(cfg["host"], cfg["port"], cmd, timeout=20)
+    except Exception as exc:  # noqa: BLE001
+        return {"state": "down", "label": "GPU 离线", "ssh": False, "comfy": False,
+                "detail": str(exc)[:160]}
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    code = lines[-1] if lines else ""
+    ssh_ok = rc == 0
+    comfy_ok = ssh_ok and code == "200"
+    if comfy_ok:
+        return {"state": "ready", "label": "GPU 就绪", "ssh": True, "comfy": True,
+                "detail": "SSH 正常，ComfyUI 已就绪"}
+    if ssh_ok:
+        return {"state": "ssh", "label": "ComfyUI 未启动", "ssh": True, "comfy": False,
+                "detail": "SSH 正常，但 ComfyUI 没有响应（端口 8188 未返回 200）"}
+    return {"state": "down", "label": "GPU 离线", "ssh": False, "comfy": False,
+            "detail": (err or out).strip()[:160] or "SSH 连不上后端机器"}
+
+
+@app.get("/api/gpu/status")
+def api_gpu_status():
+    """顶部状态灯的灯色来源。
+
+    缓存 15 秒，因为每个打开页面的浏览器都在轮询，没缓存就会不停 SSH 到 GPU 机器。
+    检查期间抢不到锁就回上一次的结果 —— 宁可给个旧值，也不要让请求排队卡住。
+    force=1 供「点一下立刻重测」用，会绕过缓存但仍然串行。
+    """
+    force = request.args.get("force") in ("1", "true", "yes")
+    cache = _GPU_STATUS_CACHE
+    payload = cache["payload"]
+    fresh = payload is not None and (time.time() - cache["at"]) < GPU_STATUS_TTL
+    if fresh and not force:
+        return jsonify({**payload, "age": round(time.time() - cache["at"], 1), "cached": True})
+    if not _GPU_STATUS_LOCK.acquire(blocking=False):
+        if payload is not None:
+            return jsonify({**payload, "age": round(time.time() - cache["at"], 1), "cached": True})
+        return jsonify({"state": "checking", "label": "检测中", "ssh": False, "comfy": False,
+                        "detail": "正在检测后端机器", "age": 0.0, "cached": False})
+    try:
+        result = _gpu_status_probe()
+        cache["payload"] = result
+        cache["at"] = time.time()
+        return jsonify({**result, "age": 0.0, "cached": False})
+    finally:
+        _GPU_STATUS_LOCK.release()
 
 
 @app.get("/api/vast/status")

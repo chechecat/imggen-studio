@@ -733,6 +733,19 @@ try { nsfwOn = localStorage.getItem('studio.nsfw') === '1'; } catch (e) { /* 忽
 function applyNsfw() {
   document.body.classList.toggle('nsfw-on', nsfwOn);
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
+  // 右上角那颗按钮要跟着状态走，否则从设置页切过来时按钮显示的还是旧状态
+  const hud = $('#hud-mask');
+  if (hud) {
+    hud.setAttribute('aria-pressed', String(nsfwOn));
+    hud.title = nsfwOn ? '遮罩已开：点击显示原图' : '为所有图片加上模糊遮罩';
+  }
+}
+/* 遮罩开关只有一份状态：设置页的开关和右上角按钮都走这里，
+   写两遍就会出现“一边开了另一边还是关”的锟鲎。 */
+function toggleNsfw() {
+  nsfwOn = !nsfwOn;
+  try { localStorage.setItem('studio.nsfw', nsfwOn ? '1' : '0'); } catch (e) { /* 忽略 */ }
+  applyNsfw();
 }
 let adultUnlocked = false;
 // 会员：两项权益（去水印 / 无审查）的前置条件。
@@ -7565,6 +7578,7 @@ function renderMemberApply() {
       ? '申请已提交，管理员处理后就可用这两项权益'
       : '申请会发送给管理员，通过后可自行开启这两项';
   }
+  renderHudMember();
 }
 // 点了被锁的会员权益时，把视线带到横幅上：只弹一句提示，用户还是找不到入口。
 function focusMemberBanner() {
@@ -7574,6 +7588,22 @@ function focusMemberBanner() {
   banner.classList.remove('flash');
   void banner.offsetWidth;
   banner.classList.add('flash');
+}
+/* 右上角的「获取会员」：会员看不到，未登录看不到，已提交申请则变灰。
+   开通入口仍然只有设置页那一条横幅，这里只负责把人带过去。 */
+function renderHudMember() {
+  const btn = $('#hud-member');
+  if (!btn) return;
+  const loggedIn = Boolean(currentUser);
+  const member = isMember();
+  const pending = currentUser?.member_request?.status === 'pending';
+  btn.hidden = !loggedIn || member;
+  btn.disabled = pending;
+  const text = $('#hud-member-text');
+  if (text) text.textContent = pending ? '会员审核中' : '获取会员';
+  btn.title = member ? '你已经是会员'
+    : pending ? '申请已提交，等管理员通过'
+    : '查看会员权益并申请开通';
 }
 // 邀请码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
 function renderInviteRow() {
@@ -7713,11 +7743,10 @@ $('#pref-video-size').addEventListener('change', e => {
   toast('默认视频分辨率已更新');
 });
 $('#pref-nsfw').addEventListener('click', () => {
-  nsfwOn = !nsfwOn;
-  try { localStorage.setItem('studio.nsfw', nsfwOn ? '1' : '0'); } catch (e) { /* 忽略 */ }
-  applyNsfw();
+  toggleNsfw();
   loadPrefs();
 });
+$('#hud-mask').addEventListener('click', toggleNsfw);
 $('#set-save').addEventListener('click', async () => {
   try {
     localStorage.setItem('studio.instance', $('#set-instance').value.trim());
@@ -7900,6 +7929,9 @@ function renderAccount() {
   const adminNav = $('#admin-nav');
   if (adminNav) adminNav.hidden = !admin;
   if (admin) { refreshAdminBadge(); startAdminBadgePolling(); }
+  // 登录/刷新后立刻把「获取会员」和 GPU 灯的显示对齐，不等用户进设置页
+  renderHudMember();
+  startGpuStatusPolling();
 }
 
 async function refreshAuth() {
@@ -8408,6 +8440,54 @@ $('#invite-redeem-code').addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); submitInviteRedeem(); }
 });
 
+/* ---------- 顶部 GPU 状态灯 ----------
+   后端 = /api/gpu/status（服务端缓存 15 秒），所以就算几十个页面一起轮询，
+   每 15 秒也最多只 SSH 到 GPU 机器一次。页面隐藏时不轮询。 */
+let gpuTimer = null;
+let gpuBusy = false;
+async function refreshGpuStatus(force = false) {
+  const hud = $('#studio-hud');
+  const text = $('#hud-gpu-text');
+  const btn = $('#hud-gpu');
+  if (!hud || !text || gpuBusy) return;
+  gpuBusy = true;
+  try {
+    const s = await api('api/gpu/status' + (force ? '?force=1' : ''));
+    const state = ['ready', 'ssh', 'down', 'checking'].includes(s.state) ? s.state : 'down';
+    hud.dataset.gpu = state;
+    text.textContent = s.label || '未知';
+    if (btn) {
+      const age = Number(s.age) > 0 ? `\n（${Math.round(Number(s.age))} 秒前的检测结果）` : '';
+      btn.title = (s.detail || '') + age + '\n点击立即重新检测';
+    }
+  } catch (e) {
+    hud.dataset.gpu = 'down';
+    text.textContent = '检测失败';
+    if (btn) btn.title = (e.message || '请求失败') + '\n点击重试';
+  } finally {
+    gpuBusy = false;
+  }
+}
+function startGpuStatusPolling() {
+  if (gpuTimer) return;
+  refreshGpuStatus();
+  gpuTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') refreshGpuStatus();
+  }, 30000);
+  // 切回标签页时立刻补一次：手机/后台多开时状态很容易过期
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshGpuStatus();
+  });
+}
+$('#hud-gpu').addEventListener('click', () => {
+  // 真查一次可能要十几秒（后端机器连不上时），先给出“正在测”的反馈
+  const hud = $('#studio-hud');
+  if (hud) hud.dataset.gpu = 'checking';
+  const text = $('#hud-gpu-text');
+  if (text) text.textContent = '检测中';
+  refreshGpuStatus(true);
+});
+
 /* ---------- 会员申请：发请求给管理员 ---------- */
 $('#profile-member-apply').addEventListener('click', async () => {
   if (!currentUser) { toast('请先登录账号。', 'warn'); return; }
@@ -8428,6 +8508,14 @@ $('#profile-member-apply').addEventListener('click', async () => {
     toast(e.message || '提交失败，请稍后重试', 'warn');
     btn.disabled = false;
   }
+});
+$('#hud-member').addEventListener('click', () => {
+  if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
+  showView('settings');
+  window.scrollTo(0, 0);
+  // 设置页是异步加载的，横幅要等 loadSettings 回来才在；
+  // 立刻滚会扑个空，所以缓一拍再把人送到横幅上
+  setTimeout(focusMemberBanner, 350);
 });
 $('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
 $('#sessions-dialog').addEventListener('click', event => {
