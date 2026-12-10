@@ -2282,6 +2282,35 @@ def _run_job(job_id: str) -> None:
     def phase(name: str, started: float) -> None:
         job["timings"]["phases"][name] = round(time.time() - started, 1)
 
+    def record_gpu(host: str, port: int) -> None:
+        """记下本次用的什么卡。
+
+        为什么要记：同参数同尺寸的任务从 25s 变成 38s 时，第一件要排的就是
+        “是不是换了卡”。不记录就只能猜。AutoDL 关机再开会重新分配实例，
+        卡型可能变；隧道地址是固定的，从 instance 字段看不出来。
+
+        失败就跳过：这台机器没 nvidia-smi 或 SSH 超时都不应影响出图。
+        """
+        try:
+            rc, out, _err = _ssh(
+                host, port,
+                "nvidia-smi --query-gpu=name,memory.total,clocks.max.sm,clocks.sm,"
+                "temperature.gpu,utilization.gpu --format=csv,noheader | head -1",
+                timeout=15)
+            line = (out or "").strip().splitlines()[0] if (out or "").strip() else ""
+            if rc == 0 and line:
+                parts = [p.strip() for p in line.split(",")]
+                job["timings"]["gpu"] = {
+                    "name": parts[0] if len(parts) > 0 else "",
+                    "vram": parts[1] if len(parts) > 1 else "",
+                    "clock_max": parts[2] if len(parts) > 2 else "",
+                    "clock_now": parts[3] if len(parts) > 3 else "",
+                    "temp": parts[4] if len(parts) > 4 else "",
+                    "util": parts[5] if len(parts) > 5 else "",
+                }
+        except Exception:  # noqa: BLE001
+            pass
+
     try:
         t = time.time()
         if platform == "autodl":
@@ -2298,6 +2327,7 @@ def _run_job(job_id: str) -> None:
         three_images = any(item.get("image") and item.get("pose_ref") and item.get("outfit_ref") for item in job["items"])
         comfy_url = prepare_generation_backend(host, port, autodl=platform == "autodl", three_images=three_images)
         phase("prepare", t)
+        record_gpu(host, port)
     except Exception as exc:  # noqa: BLE001
         job["status"] = "canceled" if job.get("cancel") else "failed"
         job["error"] = "已取消" if job.get("cancel") else str(exc)[:300]
