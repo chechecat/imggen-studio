@@ -109,6 +109,114 @@ WEAK_PASSWORDS = frozenset({
 })
 
 
+# 常见弱片段：单独出现很少、但拼起来就是字典前几名。
+# 8 位门槛下 abc12345 / qwer1234 / admin888 这类刚好能过，
+# 只靠“整串命中常见密码表”挡不住无穷变体，改成“片段可拆解”检测。
+_WEAK_TOKENS = frozenset({
+    "abc", "abcd", "abcde", "admin", "root", "test", "guest", "user",
+    "pass", "passwd", "password", "pwd", "login", "welcome", "qwerty",
+    "qwer", "asdf", "zxcv", "ilove", "love", "loveyou", "woaini",
+    "520", "1314", "521", "888", "666", "999", "000",
+    "1qaz", "2wsx", "1q2w", "3e4r", "qaz", "wsx", "edc", "zaq",
+})
+
+_KEYBOARD_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+_ALNUM_SEQ = (
+    "0123456789", "9876543210",
+    "abcdefghijklmnopqrstuvwxyz", "zyxwvutsrqponmlkjihgfedcba",
+)
+
+
+def _is_sequential(lower: str, min_run: int = 4) -> bool:
+    """整串是否由“连续字符”拼成（qwer1234 / 1234abcd / asdfghjk）。
+
+    判据保守：只认整串都能被连续片段接起来的情况，
+    避免把 abcd2024xyz 这类正常密码误伤。min_run=4 是经验值。
+    """
+    text = str(lower or "")
+    if len(text) < min_run:
+        return False
+    sources = list(_ALNUM_SEQ) + [row + row[::-1] for row in _KEYBOARD_ROWS]
+    i = 0
+    while i < len(text):
+        matched = 0
+        for src in sources:
+            for direction in (src, src[::-1]):
+                run = 0
+                while (run < min_run and i + run < len(text)
+                       and text[i + run] in direction):
+                    pos = direction.find(text[i + run])
+                    if pos < 0:
+                        break
+                    if run > 0:
+                        prev_pos = direction.find(text[i + run - 1])
+                        if prev_pos < 0 or pos != prev_pos + 1:
+                            break
+                    run += 1
+                matched = max(matched, run)
+        if matched < min_run:
+            return False
+        i += matched
+    return True
+
+
+def _is_all_weak_tokens(lower: str, max_len: int = 12) -> bool:
+    """整串能否被拆成若干个“常见弱片段”（abc12345 / admin888 / qwe123）。
+
+    只对短密码（<=12）判定：长密码里出现 "abc" 很自然，
+    一刀切会大量误伤。拆解必须覆盖整串，且每一块都够弱。
+    """
+    text = str(lower or "")
+    if len(text) < 4 or len(text) > max_len:
+        return False
+    n = len(text)
+    # reach[i] = 前缀 text[:i] 能否被完整拆解
+    reach = [False] * (n + 1)
+    reach[0] = True
+    for i in range(n):
+        if not reach[i]:
+            continue
+        # 弱片段
+        for tok in _WEAK_TOKENS:
+            if text.startswith(tok, i):
+                reach[i + len(tok)] = True
+        # 3 位以上连续（abc / 123 / 890）
+        for src in _ALNUM_SEQ:
+            for direction in (src, src[::-1]):
+                run = 0
+                while i + run < n and text[i + run] in direction:
+                    pos = direction.find(text[i + run])
+                    if pos < 0:
+                        break
+                    if run > 0:
+                        prev = direction.find(text[i + run - 1])
+                        if prev < 0 or pos != prev + 1:
+                            break
+                    run += 1
+                    if run >= 3:
+                        reach[i + run] = True
+        # 键盘行连续（qwe / asd / zxc）
+        for row in _KEYBOARD_ROWS:
+            for direction in (row, row[::-1]):
+                run = 0
+                while i + run < n and text[i + run] in direction:
+                    pos = direction.find(text[i + run])
+                    if pos < 0:
+                        break
+                    if run > 0:
+                        prev = direction.find(text[i + run - 1])
+                        if prev < 0 or pos != prev + 1:
+                            break
+                    run += 1
+                    if run >= 3:
+                        reach[i + run] = True
+    if reach[n]:
+        return True
+    # 常见变体：「弱主体 + 1~2 位尾巴」，如 12345678a / admin888x。
+    # 只放宽尾巴长度，主体必须仍然全部是弱片段，否则会误伤正常密码。
+    return bool(reach[n - 1] or reach[n - 2])
+
+
 def password_problem(password, email: str = "", display_name: str = "") -> str:
     """返回拒绝理由；空串表示通过。
 
@@ -127,6 +235,12 @@ def password_problem(password, email: str = "", display_name: str = "") -> str:
         return "密码不能全是数字"
     if len(set(pwd)) <= 2:
         return "密码重复字符太多，请换一个"
+    # 键盘连续/字母数字递推。
+    # 门槛从 10 降到 8 之后，像 abc12345 / qwer1234 / 1234abcd 这类
+    # 8 位密码刚好能过关，而它们全在公开字典的前几名。
+    # 只靠“常见密码表”挡不住无穷的变体，这里用递推规律兜一层。
+    if _is_sequential(lower) or _is_all_weak_tokens(lower):
+        return "这个密码是连续字符或常见片段组合，太容易被猜中，请换一个"
     # 与邮箱/昵称过于相似：只比本地部分（@ 前），且 ≥4 位，
     # 避开 1~2 位短用户名导致的误伤。
     for text in (str(email or ""), str(display_name or "")):

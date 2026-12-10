@@ -10573,12 +10573,88 @@ const WEAK_PASSWORDS = new Set([
   'superman', 'batman123', 'trustno1', 'starwars', 'whatever', 'changeme',
   'changeme123', 'default123', 'temp1234', 'temp123456', 'testtest', 'mypassword',
 ]);
+    /* 弱密码模式识别：与后端 _is_sequential / _is_all_weak_tokens 对齐。
+       门槛降到 8 位后，abc12345 / qwer1234 这类刚好能过长度检查，
+       前端如果不跟着拦，就会出现「前端说可以、提交后被拒」的割裂。*/
+    const PWD_ALNUM_SEQ = ['0123456789', '9876543210',
+      'abcdefghijklmnopqrstuvwxyz', 'zyxwvutsrqponmlkjihgfedcba'];
+    const PWD_KB_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+    const PWD_WEAK_TOKENS = new Set(['abc', 'abcd', 'abcde', 'admin', 'root',
+      'test', 'guest', 'user', 'pass', 'passwd', 'password', 'pwd', 'login',
+      'welcome', 'qwerty', 'qwer', 'asdf', 'zxcv', 'ilove', 'love', 'loveyou',
+      'woaini', '520', '1314', '521', '888', '666', '999', '000',
+      '1qaz', '2wsx', '1q2w', '3e4r', 'qaz', 'wsx', 'edc', 'zaq']);
+
+    function seqRunAt(text, i, direction, minRun) {
+      let run = 0;
+      while (run < minRun && i + run < text.length) {
+        const pos = direction.indexOf(text[i + run]);
+        if (pos < 0) break;
+        if (run > 0) {
+          const prev = direction.indexOf(text[i + run - 1]);
+          if (prev < 0 || pos !== prev + 1) break;
+        }
+        run += 1;
+      }
+      return run;
+    }
+
+    function looksSequential(lower, minRun) {
+      minRun = minRun || 4;
+      const srcs = PWD_ALNUM_SEQ.concat(PWD_KB_ROWS.map(r => r + r.split('').reverse().join('')));
+      let i = 0;
+      while (i < lower.length) {
+        let matched = 0;
+        for (const src of srcs) {
+          for (const dir of [src, src.split('').reverse().join('')]) {
+            matched = Math.max(matched, seqRunAt(lower, i, dir, minRun));
+          }
+        }
+        if (matched < minRun) return false;
+        i += matched;
+      }
+      return true;
+    }
+
+    function allWeakTokens(lower, maxLen) {
+      maxLen = maxLen || 12;
+      const n = lower.length;
+      if (n < 4 || n > maxLen) return false;
+      const reach = new Array(n + 1).fill(false);
+      reach[0] = true;
+      for (let i = 0; i < n; i++) {
+        if (!reach[i]) continue;
+        for (const tok of PWD_WEAK_TOKENS) {
+          if (lower.startsWith(tok, i)) reach[i + tok.length] = true;
+        }
+        for (const src of PWD_ALNUM_SEQ) {
+          for (const dir of [src, src.split('').reverse().join('')]) {
+            for (let len = 3; len <= n - i; len++) {
+              if (seqRunAt(lower, i, dir, len) === len) reach[i + len] = true;
+            }
+          }
+        }
+        for (const row of PWD_KB_ROWS) {
+          for (const dir of [row, row.split('').reverse().join('')]) {
+            for (let len = 3; len <= n - i; len++) {
+              if (seqRunAt(lower, i, dir, len) === len) reach[i + len] = true;
+            }
+          }
+        }
+      }
+      if (reach[n]) return true;
+      return Boolean(reach[n - 1] || reach[n - 2]);
+    }
+
 function passwordWeakness(pwd, email) {
   if (pwd.length < PWD_MIN) return '密码至少 ' + PWD_MIN + ' 位';
   const lower = pwd.toLowerCase();
   if (WEAK_PASSWORDS.has(lower)) return '这个密码太常见，很容易被猜中，请换一个';
   if (/^\d+$/.test(pwd)) return '密码不能全是数字';
   if (new Set(pwd).size <= 2) return '密码重复字符太多，请换一个';
+      if (looksSequential(lower) || allWeakTokens(lower)) {
+        return '这个密码是连续字符或常见片段组合，太容易被猜中，请换一个';
+      }
   const local = String(email || '').toLowerCase().split('@')[0];
   if (local.length >= 4 && lower.includes(local)) return '密码不能包含你的邮箱或昵称';
   return '';
