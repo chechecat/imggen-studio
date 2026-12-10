@@ -1447,6 +1447,7 @@ def _log_timing(job: dict) -> None:
         rec = {
             "job_id": job["id"],
             "owner_id": job.get("owner_id"),
+            "platform": job.get("platform", "vast"),
             "route": job.get("route"),
             "mode": job.get("mode"),
             "steps": params.get("steps"),

@@ -97,3 +97,4 @@ def test_new_timing_records_carry_owner(monkeypatch, tmp_path):
     studio._log_timing(job)
     rec = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
     assert rec["owner_id"] == 7
+    assert rec["platform"] == "autodl"
