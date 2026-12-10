@@ -9315,7 +9315,8 @@ async function loadHistoryStats() {
     const s = await api('api/timings/stats');
     const o = s.overall || {};
     if (!o.count) { el.textContent = ''; return; }
-    const names = { edit: '换衣', faceswap: '换脸', compose_both: '双图组合', compose_reference: '自由组合 · 参考图', compose_identity: '仅头像',
+    // 显示名里不能带 ' · '：那是段与段之间的分隔符，带了会被误读成「这一项没有数值」
+    const names = { edit: '换衣', faceswap: '换脸', compose_both: '双图组合', compose_reference: '自由组合（参考图）', compose_identity: '仅头像',
                     compose_pose: '仅姿势', compose_none: '文生图', t2i: '文生图', pose: '姿势迁移',
                     vnccs: 'VNCCS', i2v: '图生视频', merge: '视频拼接', interp: '视频补帧',
                     unknown: '历史记录' };
