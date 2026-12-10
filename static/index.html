@@ -8734,9 +8734,6 @@ async function generate() {
     }
     setWorkbenchStatus(mode, '');
     setGenerationSubmitFeedback('sent', '✓ 已加入队列', mode);
-    // 参考图本身带水印时，后端会回一个 warning：新图会把水印一并继承，
-    // 之后无论怎么点「隐藏水印」都只能变淡、不会消失。必须当场告知。
-    if (res.warning) toast(res.warning, 'warn');
     refreshWorkbenchActivity();
     if (!existing) pollJob(res.job_id);
   } catch (e) {
