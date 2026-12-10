@@ -68,6 +68,17 @@ body.adult-locked #compose-outfits button[data-adult]{display:none!important}
 .mini.danger{color:#c22f34;border-color:#f0c2c4}
 .mini.danger:hover{background:#fdeff0;border-color:#e0a3a6}
 .settings-link.danger .settings-link-main{color:#c22f34}
+.member-banner{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 18px;padding:16px 18px;border:1px solid #ddc9fb;border-radius:16px;background:linear-gradient(135deg,#f6efff,#eae0ff);box-shadow:0 6px 18px #5b2fa914}
+.member-banner[hidden]{display:none}
+.member-banner-icon{width:40px;height:40px;border-radius:12px;background:#fff;color:#7a4bd8;display:grid;place-items:center;flex:none;box-shadow:0 2px 8px #6b3fc014}
+.member-banner-icon .studio-icon{width:20px;height:20px}
+.member-banner-text{flex:1;min-width:180px;display:flex;flex-direction:column;gap:3px}
+.member-banner-text b{font-size:15px;color:#3d2a63}
+.member-banner-text span{font-size:12px;color:#6c5c8c}
+.member-banner .generate{width:auto;margin:0;padding:0 18px;min-height:40px;border-radius:11px;flex:none}
+@media(max-width:560px){.member-banner .generate{width:100%;margin-top:2px}}
+.member-banner.flash{animation:memberFlash 1.6s ease-out 2}
+@keyframes memberFlash{0%{box-shadow:0 0 0 0 #7a4bd8aa}70%{box-shadow:0 0 0 9px #7a4bd800}100%{box-shadow:0 0 0 0 #7a4bd800}}
 .work{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr) minmax(0,1fr);gap:clamp(12px,1.4vw,24px);align-items:stretch}
 .work > .card{min-width:0;padding:clamp(14px,1.4vw,24px);border-radius:20px;background:#fffefee8;box-shadow:0 5px 20px #4c397408}
 .work-title{display:flex;align-items:center;gap:9px;margin:0 0 18px;font-size:clamp(18px,1.4vw,23px);line-height:1.25}
@@ -2070,6 +2081,15 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <span class="profile-hero-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg></span>
         <div><h1>个人设置</h1><p>管理账户信息、生成偏好与使用情况</p></div>
       </div>
+      <!-- 非会员横幅：整页最先看到的一块，会员自动消失 -->
+      <div class="member-banner" id="profile-member-banner" hidden>
+        <span class="member-banner-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg></span>
+        <div class="member-banner-text">
+          <b>开通会员，解锁去水印与无审查内容</b>
+          <span id="profile-member-apply-text">申请会发送给管理员，通过后可自行开启这两项</span>
+        </div>
+        <button type="button" class="generate" id="profile-member-apply">申请开通</button>
+      </div>
       <div class="settings-top">
         <section class="card profile-card">
           <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>账户资料</h2>
@@ -2130,10 +2150,6 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           <em><span id="profile-adult-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
         </button>
         <div class="hint" style="margin-top:10px" id="profile-member-hint">这两项属于会员权益，需要管理员开通。</div>
-        <button type="button" class="settings-link" id="profile-member-apply" hidden>
-          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>申请开通会员</span>
-          <em><span id="profile-member-apply-text">发送请求给管理员</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
-        </button>
       </section>
       <section class="card pref-card">
         <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>邀请码</h2>
@@ -10177,19 +10193,32 @@ function renderMemberRows() {
 // 「申请开通会员」：只在「已登录且还不是会员」时出现。
 // 申请过就换成“已发送，等管理员处理”，避免重复点。
 function renderMemberApply() {
+  const banner = $('#profile-member-banner');
   const btn = $('#profile-member-apply');
-  if (!btn) return;
+  if (!banner || !btn) return;
   const loggedIn = Boolean(currentUser);
   const member = isMember();
   const state = currentUser?.member_request || {};
   const pending = state.status === 'pending';
-  // 会员、未登录、或已经是管理员 —— 都不该看到这个按钮
-  btn.hidden = !loggedIn || member;
+  // 会员、未登录都不该看到这条横幅（会员生效后立刻消失）
+  banner.hidden = !loggedIn || member;
   btn.disabled = pending;
+  btn.textContent = pending ? '已发送' : '申请开通';
   const text = $('#profile-member-apply-text');
   if (text) {
-    text.textContent = pending ? '已发送，等待管理员' : '发送请求给管理员';
+    text.textContent = pending
+      ? '申请已提交，管理员处理后就可用这两项权益'
+      : '申请会发送给管理员，通过后可自行开启这两项';
   }
+}
+// 点了被锁的会员权益时，把视线带到横幅上：只弹一句提示，用户还是找不到入口。
+function focusMemberBanner() {
+  const banner = $('#profile-member-banner');
+  if (!banner || banner.hidden) return;
+  banner.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  banner.classList.remove('flash');
+  void banner.offsetWidth;
+  banner.classList.add('flash');
 }
 // 邀请码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
 function renderInviteRow() {
@@ -10918,13 +10947,13 @@ $('#profile-sessions').addEventListener('click', openSessionsDialog);
 // 用户应该知道“我差什么”，而不是猜为什么没反应。
 function premiumBlockedReason(kind) {
   if (!currentUser) return '请先登录账号。';
-  if (!isMember()) return '这是会员权益，请联系管理员开通会员。';
+  if (!isMember()) return '这是会员权益，可以点上方横幅申请开通。';
   return '';
 }
 
 $('#profile-watermark').addEventListener('click', () => {
   const blocked = premiumBlockedReason('watermark');
-  if (blocked) { toast(blocked, 'warn'); return; }
+  if (blocked) { toast(blocked, 'warn'); focusMemberBanner(); return; }
   saveLbWatermarkHidden(!lbWatermarkHidden());
   // 大图开着的话立即跟着变，不用关掉重开
   const img = $('#lb-img');
@@ -10960,7 +10989,7 @@ async function submitAdultAck() {
 
 $('#profile-adult').addEventListener('click', () => {
   const blocked = premiumBlockedReason('adult');
-  if (blocked) { toast(blocked, 'warn'); return; }
+  if (blocked) { toast(blocked, 'warn'); focusMemberBanner(); return; }
   if (!adultAccessAllowed()) {
     // 资格齐了但还没确认过 18+：先过声明，服务端才会放行
     $('#adult-ack-error').textContent = '';
@@ -11039,7 +11068,7 @@ $('#profile-member-apply').addEventListener('click', async () => {
       requested_at: res.requested_at };
     renderMemberApply();
     renderMemberRows();
-    toast('申请已发送，等待管理员处理', 'ok');
+    toast('申请已发送，管理员通过后即可使用这两项权益', 'ok');
   } catch (e) {
     toast(e.message || '提交失败，请稍后重试', 'warn');
     btn.disabled = false;
