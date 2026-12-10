@@ -2037,7 +2037,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
           </select></label>
           <label class="pref-item"><span>默认生成数量</span><select id="pref-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
-          <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="true"><i></i><em id="pref-nsfw-state">开</em></button></div>
+          <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="false"><i></i><em id="pref-nsfw-state">关</em></button></div>
           <div class="pref-item"><span>无审查内容</span><button type="button" class="switch" id="pref-adult" role="switch" aria-checked="false"><i></i><em id="pref-adult-state">关</em></button></div>
         </div>
       </section>
@@ -3224,9 +3224,10 @@ document.addEventListener('mouseout', e => {
   if (v) { v.pause(); try { v.currentTime = 0; } catch (err) { /* 忽略 */ } }
 });
 
-/* NSFW 遮罩：默认开启，点击媒体揭开 */
-let nsfwOn = true;
-try { nsfwOn = localStorage.getItem('studio.nsfw') !== '0'; } catch (e) { /* 忽略 */ }
+/* 遮罩（blur）：默认关闭。新用户进来直接看到图，不再被糊一层；
+   想遮的人自己在设置里打开，开了才写入 studio.nsfw=1。 */
+let nsfwOn = false;
+try { nsfwOn = localStorage.getItem('studio.nsfw') === '1'; } catch (e) { /* 忽略 */ }
 function applyNsfw() {
   document.body.classList.toggle('nsfw-on', nsfwOn);
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
