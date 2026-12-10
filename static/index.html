@@ -2758,10 +2758,27 @@ const LB_COMPARE_ROLES = [
 let lbCompare = null;
 let lbCompareOn = false;
 const LB_COMPARE_PREF = 'imggen.lbCompare';
+// 水印显示偏好：'0' = 已隐藏。记住之后，打开大图、下载都跟着这个选择，
+// 不会每换一张图就又回到带水印（那样会导致下载到的也是带水印文件）。
+const LB_WM_PREF = 'imggen.lbWatermark';
+function lbWatermarkHidden() {
+  try { return localStorage.getItem(LB_WM_PREF) === '0'; } catch { return false; }
+}
+function saveLbWatermarkHidden(hidden) {
+  try { localStorage.setItem(LB_WM_PREF, hidden ? '0' : '1'); } catch { /* 隐私模式忽略 */ }
+}
+// 把 out/ 地址加一个“要原件”的查询参数（服务端返回逐字节未加工文件）
+function lbOriginalSrc(src) {
+  const u = new URL(src, document.baseURI);
+  u.searchParams.set('preview', 'original');
+  return u.href;
+}
 
-// 默认开启：用户要的就是「打开大图就同时看到原图」。手动关掉后记住选择。
+// 默认关闭。之前默认开启，把大图切成上下两半（上=原图，下=结果）：
+// 同一个场景出现两次，再加上两边各自的水印格，很容易被误认为
+// “水印叠了两层、关了还剩一层”。要对比时手动开一次，之后会记住。
 function lbComparePreferred() {
-  try { return localStorage.getItem(LB_COMPARE_PREF) !== '0'; } catch { return true; }
+  try { return localStorage.getItem(LB_COMPARE_PREF) === '1'; } catch { return false; }
 }
 function saveLbComparePref(on) {
   try { localStorage.setItem(LB_COMPARE_PREF, on ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
@@ -2988,7 +3005,14 @@ function openLightbox(url, cap, ctx, expand, nav) {
     const p = vid.play(); if (p && p.catch) p.catch(() => {});
   } else {
     vid.hidden = true; vid.pause(); vid.removeAttribute('src'); vid.load();
-    img.hidden = false; img.src = lbWatermarkedSrc || url;
+    img.hidden = false;
+    // 跟着用户的「隐藏水印」偏好走，且把按钮文案同步成真实状态
+    const wmHidden = Boolean(lbWatermarkedSrc) && lbWatermarkHidden();
+    const plainSrc = lbWatermarkedSrc || url;
+    img.src = wmHidden ? lbOriginalSrc(plainSrc) : plainSrc;
+    const wmLabelNow = wmHidden ? '显示水印' : '隐藏水印';
+    watermarkButton.title = wmLabelNow;
+    watermarkButton.setAttribute('aria-label', wmLabelNow);
   }
   $('#lb-cap').textContent = cap || '';
   const db = $('#lb-detail-body');
@@ -3138,18 +3162,22 @@ $('#lb-reuse').addEventListener('click', async () => {
 $('#lb-watermark').addEventListener('click', () => {
   if (!lbWatermarkedSrc) return;
   const image = $('#lb-img');
-  const hideWatermark = image.src === lbWatermarkedSrc;
-  const preview = new URL(lbWatermarkedSrc);
-  if (hideWatermark) preview.searchParams.set('preview', 'original');
-  image.src = preview.href;
-  const wmLabel = hideWatermark ? '显示水印' : '隐藏水印';
+  // 当前屏幕上是否就是带水印那版
+  const showingWm = image.src === lbWatermarkedSrc;
+  image.src = showingWm ? lbOriginalSrc(lbWatermarkedSrc) : lbWatermarkedSrc;
+  saveLbWatermarkHidden(showingWm);
+  const wmLabel = showingWm ? '显示水印' : '隐藏水印';
   const wmBtn = $('#lb-watermark');
   wmBtn.title = wmLabel;
   wmBtn.setAttribute('aria-label', wmLabel);
 });
 $('#lb-download').addEventListener('click', () => {
   const image = $('#lb-img'), video = $('#lb-video');
-  const src = (!video.hidden && (video.currentSrc || video.src)) || lbWatermarkedSrc || image.currentSrc || image.src;
+  // 下载跟屏幕上看到的一致：隐藏了水印就下原件，否则下带水印版本。
+  // 不能用 lbWatermarkedSrc 优先——那样即使你刚关掉水印，下回来的仍是带水印图。
+  // （实测教训：用户把带水印的下载图当参考图回传，水印就永久烤进了后续结果）
+  const src = (!video.hidden && (video.currentSrc || video.src))
+    || image.currentSrc || image.src || lbWatermarkedSrc;
   if (!src) return;
   const link = document.createElement('a');
   link.href = src;
