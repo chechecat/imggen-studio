@@ -2746,6 +2746,14 @@ def _write_prompt_meta(meta: dict) -> None:
 
 PROMPT_GENERATION_PRESETS = ("", "keep", "fast", "enhanced")
 
+# 提示词审核状态：
+#   draft    用户新建，仅本人与管理员可见
+#   pending  本人已申请公开，等管理员审
+#   approved 审核通过，其他人可见
+#   rejected 被驳回，仅本人与管理员可见（review_note 写理由）
+PROMPT_STATUSES = ("draft", "pending", "approved", "rejected")
+PROMPT_REVIEWABLE = ("draft", "rejected")   # 这两种状态可以申请公开
+
 
 def split_legacy_prompt(text: str) -> tuple[str, str]:
     label = r"(?:negative(?:[ \t]+prompts?)?|(?:负向|反向|负面)提示词)"
@@ -2776,11 +2784,56 @@ def _prompt_is_adult(m: dict, title: str = "", category: str = "") -> bool:
     return not _SAFE_PROMPT_RE.search(f"{title} {category}")
 
 
+def _prompt_status(m: dict) -> str:
+    """推断条目状态。
+
+    老数据没有 status 字段：owner_id 为空且 visibility=public 的是管理员建的公共
+    条目，直接视为 approved，不能因为升级把现有 20 条提示词全部“下架”。
+    """
+    status = m.get("status")
+    if status in PROMPT_STATUSES:
+        return status
+    if m.get("owner_id") is None and m.get("visibility", "public") == "public":
+        return "approved"
+    return "draft"
+
+
 def _prompt_entry_visible(m: dict) -> bool:
+    if g.user.get("role") == "admin":
+        return True
+    owner = m.get("owner_id")
+    mine = owner is not None and owner == g.user.get("id")
+    status = _prompt_status(m)
+    if mine:
+        return True                      # 自己的草稿/待审/驳回都能看
+    if status != "approved":
+        return False                     # 未过审的别人一律看不到
     return material_visible(g.user, {
-        "owner_id": m.get("owner_id"),
+        "owner_id": owner,
         "visibility": m.get("visibility", "public"),
     })
+
+
+def _require_admin():
+    if g.user.get("role") != "admin":
+        return jsonify({"error": "需要管理员权限"}), 403
+    return None
+
+
+def _prompt_review_fields(m: dict) -> dict:
+    status = _prompt_status(m)
+    owner = m.get("owner_id")
+    mine = owner is not None and owner == g.user.get("id")
+    is_admin = g.user.get("role") == "admin"
+    return {
+        "status": status,
+        "owner_id": owner,
+        "is_mine": mine,
+        "can_edit": bool(is_admin or mine),
+        "can_submit": bool(mine and status in PROMPT_REVIEWABLE),
+        "review_note": m.get("review_note") or "",
+        "submitted_at": m.get("submitted_at") or "",
+    }
 
 
 def _prompt_entry_editable(m: dict) -> bool:
@@ -2817,6 +2870,7 @@ def api_prompts():
                     **_prompt_preset_fields(m, title, category),
                     "description": m.get("description") or "",
                     "preview": preview,
+                    **_prompt_review_fields(m),
                     "example": (f"api/prompts/example/{p.stem}.webp?v={int(ex.stat().st_mtime)}"
                                 if ex.is_file() else ""),
                 })
@@ -2860,6 +2914,13 @@ def api_prompt_save():
         if not old_entry:
             entry["owner_id"] = g.user["id"]
             entry["visibility"] = "private"
+            entry["status"] = "draft"
+        elif (g.user.get("role") != "admin" and _prompt_status(old_entry) == "approved"
+              and old_entry.get("owner_id") is not None):
+            # 本人改已过审的公共条目 → 退回待审，否则等于绕过了审核
+            entry["status"] = "pending"
+            entry["submitted_at"] = datetime.now().isoformat(timespec="seconds")
+            entry["review_note"] = ""
         if negative is None:
             text, legacy_negative = split_legacy_prompt(text)
             negative = legacy_negative or entry.get("negative", "")
@@ -2871,7 +2932,8 @@ def api_prompt_save():
         _write_prompt_meta(meta)
     return jsonify({"ok": True, "name": name, "title": title, "category": category,
                     "description": description, "text": text, "negative": negative,
-                    **_prompt_preset_fields(entry, title, category)})
+                    **_prompt_preset_fields(entry, title, category),
+                    **_prompt_review_fields(entry)})
 
 
 @app.get("/api/prompts/<name>")
@@ -2895,7 +2957,131 @@ def api_prompt(name: str):
     title = meta.get("title") or p.stem.replace("_", " ")
     category = meta.get("category") or "其他"
     return jsonify({"name": name, "text": text, "negative": negative,
-                    **_prompt_preset_fields(meta, title, category)})
+                    **_prompt_preset_fields(meta, title, category),
+                    **_prompt_review_fields(meta)})
+
+
+@app.post("/api/prompts/submit")
+def api_prompt_submit():
+    """本人把草稿/驳回的提示词提交审核。"""
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "提示词名不合法"}), 400
+    if not (PROMPT_DIR / name).is_file():
+        return jsonify({"error": "提示词不存在"}), 404
+    with PROMPT_META_LOCK:
+        meta = _read_prompt_meta()
+        entry = meta.get(name, {})
+        if entry.get("owner_id") is None or entry.get("owner_id") != g.user.get("id"):
+            if g.user.get("role") != "admin":
+                return jsonify({"error": "只能提交自己的提示词"}), 403
+        status = _prompt_status(entry)
+        if status not in PROMPT_REVIEWABLE:
+            return jsonify({"error": f"当前状态（{status}）不能提交审核"}), 409
+        entry["status"] = "pending"
+        entry["submitted_at"] = datetime.now().isoformat(timespec="seconds")
+        entry["review_note"] = ""
+        meta[name] = entry
+        _write_prompt_meta(meta)
+    return jsonify({"ok": True, "name": name, "status": "pending"})
+
+
+@app.post("/api/prompts/withdraw")
+def api_prompt_withdraw():
+    """本人撤回待审的申请，退回草稿。"""
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "提示词名不合法"}), 400
+    with PROMPT_META_LOCK:
+        meta = _read_prompt_meta()
+        entry = meta.get(name, {})
+        if not entry:
+            return jsonify({"error": "提示词不存在"}), 404
+        if entry.get("owner_id") != g.user.get("id") and g.user.get("role") != "admin":
+            return jsonify({"error": "只能撤回自己的申请"}), 403
+        if _prompt_status(entry) != "pending":
+            return jsonify({"error": "只有待审核状态才能撤回"}), 409
+        entry["status"] = "draft"
+        meta[name] = entry
+        _write_prompt_meta(meta)
+    return jsonify({"ok": True, "name": name, "status": "draft"})
+
+
+@app.get("/api/prompt-review/pending")
+def api_prompt_review_pending():
+    """管理员：待审核列表。"""
+    denied = _require_admin()
+    if denied:
+        return denied
+    meta = _read_prompt_meta()
+    rows = []
+    for name, m in meta.items():
+        if not isinstance(m, dict) or _prompt_status(m) != "pending":
+            continue
+        if not (PROMPT_DIR / name).is_file():
+            continue
+        owner = m.get("owner_id")
+        owner_label = ""
+        if owner is not None:
+            try:
+                info = USER_STORE.get_user(int(owner)) or {}
+                owner_label = info.get("name") or info.get("email") or f"#{owner}"
+            except Exception:  # noqa: BLE001
+                owner_label = f"#{owner}"
+        try:
+            raw = (PROMPT_DIR / name).read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        rows.append({
+            "name": name,
+            "title": m.get("title") or Path(name).stem,
+            "category": m.get("category") or "其他",
+            "description": m.get("description") or "",
+            "preview": re.sub(r"\s+", " ", raw).strip()[:180],
+            "owner": owner_label,
+            "submitted_at": m.get("submitted_at") or "",
+            "review_note": m.get("review_note") or "",
+        })
+    rows.sort(key=lambda r: r.get("submitted_at") or "")
+    return jsonify({"pending": rows, "count": len(rows)})
+
+
+@app.post("/api/prompt-review/decide")
+def api_prompt_review_decide():
+    """管理员：通过或驳回。通过后 visibility 置 public。"""
+    denied = _require_admin()
+    if denied:
+        return denied
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    action = str(data.get("action") or "").strip()
+    note = str(data.get("note") or "").strip()[:300]
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.txt", name):
+        return jsonify({"error": "提示词名不合法"}), 400
+    if action not in ("approve", "reject"):
+        return jsonify({"error": "未知操作"}), 400
+    with PROMPT_META_LOCK:
+        meta = _read_prompt_meta()
+        entry = meta.get(name, {})
+        if not entry:
+            return jsonify({"error": "提示词不存在"}), 404
+        if action == "approve":
+            entry["status"] = "approved"
+            entry["visibility"] = "public"
+            entry["review_note"] = ""
+            entry["reviewed_at"] = datetime.now().isoformat(timespec="seconds")
+            entry["reviewed_by"] = g.user.get("id")
+        else:
+            entry["status"] = "rejected"
+            entry["visibility"] = "private"
+            entry["review_note"] = note
+            entry["reviewed_at"] = datetime.now().isoformat(timespec="seconds")
+            entry["reviewed_by"] = g.user.get("id")
+        meta[name] = entry
+        _write_prompt_meta(meta)
+    return jsonify({"ok": True, "name": name, "status": entry["status"]})
 
 
 @app.get("/api/prompts/example/<name>")

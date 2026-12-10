@@ -1002,6 +1002,16 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
 .pd-action-row > .generate{flex:1 1 0%;width:auto;min-width:0;margin-inline-start:0}
 .pd-footer .hint{margin:0 0 8px}
 .pd-editor{padding-top:0}
+/* 审核状态条 */
+.pd-review-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 10px}
+.pd-review-bar[hidden]{display:none!important}
+.pd-review-state{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:650;background:#eee8f8;color:#5a4390}
+.pd-review-state[data-state="pending"]{background:#fff2d6;color:#8a5a00}
+.pd-review-state[data-state="approved"]{background:#dcf3e4;color:#1f6b3c}
+.pd-review-state[data-state="rejected"]{background:#fde4e4;color:#a32626}
+.pd-review-note{font-size:12px;color:#a32626;background:#fdeaea;border-radius:8px;padding:4px 9px;overflow-wrap:anywhere}
+.pd-review-note[hidden]{display:none!important}
+.pd-card-badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:650;background:#fff2d6;color:#8a5a00;vertical-align:middle}
 .pd-editor h3{margin:0 0 11px;font-size:18px}
 #avatar-meta-form fieldset{min-width:0;padding:0;margin:0;border:0}
 #avatar-meta-form .pd-edit-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -2391,6 +2401,7 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       <p class="pd-destination" id="prompt-drawer-destination">应用到 <strong id="prompt-drawer-target"></strong></p>
     </div>
     <div class="pd-header-actions">
+      <button type="button" class="mini" id="prompt-drawer-review" hidden>待审核 <span id="prompt-drawer-review-count">0</span></button>
       <button type="button" class="pd-add" id="prompt-drawer-add" aria-controls="prompt-drawer-editor" hidden>＋ 新增</button>
       <button type="button" class="pd-close" id="prompt-drawer-close" aria-label="关闭提示词库"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
     </div>
@@ -2426,6 +2437,10 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
         <figcaption>示例效果</figcaption>
       </figure>
       <h3 id="prompt-drawer-name" tabindex="-1"></h3>
+      <div class="pd-review-bar" id="prompt-drawer-review-bar" hidden>
+        <span class="pd-review-state" id="prompt-drawer-review-state"></span>
+        <span class="pd-review-note" id="prompt-drawer-review-note" hidden></span>
+      </div>
       <p class="pd-description" id="prompt-drawer-description" hidden></p>
       <p class="pd-description" id="prompt-drawer-generation-preset" hidden></p>
       <h4>正向提示词</h4>
@@ -2472,6 +2487,10 @@ body:not(.nsfw-on) .pd-reveal,.pd-picture:has(.revealed) .pd-reveal{display:none
       <p id="pd-edit-status" class="hint" role="status" hidden></p>
       <div class="pd-action-row" id="pd-preview-actions">
         <button type="button" class="mini" id="prompt-drawer-edit" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg>编辑提示词</button>
+        <button type="button" class="mini" id="prompt-drawer-submit" hidden>申请公开</button>
+        <button type="button" class="mini" id="prompt-drawer-withdraw" hidden>撤回申请</button>
+        <button type="button" class="mini" id="prompt-review-approve" hidden>通过并公开</button>
+        <button type="button" class="mini danger" id="prompt-review-reject" hidden>驳回</button>
         <button type="button" class="generate" id="prompt-drawer-apply" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>应用提示词</button>
       </div>
       <div class="pd-action-row" id="pd-edit-actions" hidden>
@@ -6917,6 +6936,7 @@ let promptDrawerSelection = null;
 let promptDrawerLastCard = null;
 let promptDrawerRequest = null;
 let promptDrawerCatalogReady = false;
+let promptDrawerReviewMode = false;
 
 function promptMatchesSearch(prompt, term) {
   return [prompt.title, prompt.category, prompt.description, prompt.preview]
@@ -6981,6 +7001,12 @@ async function loadPromptDrawerCatalog() {
   if (!promptDrawer.open) return;
   $('#prompt-drawer-add').disabled = false;
   promptDrawerCatalogReady = ready;
+  if (currentUser?.role === 'admin') {
+    $('#prompt-drawer-review').hidden = false;
+    loadPromptReviewCount();
+  } else {
+    $('#prompt-drawer-review').hidden = true;
+  }
   if (ready) {
     const preferred = promptDrawerModeCategories[promptDrawerMode] || [];
     promptDrawerCategory = preferred.find(category => state.promptCategories.includes(category)) || '';
@@ -6998,6 +7024,7 @@ async function loadPromptDrawerCatalog() {
 function showPromptDrawerList() {
   promptDrawerRequest?.abort();
   promptDrawerSelection = null;
+  promptDrawerReviewMode = false;
   $('#prompt-drawer-detail').hidden = true;
   $('#prompt-drawer-list').hidden = false;
   $('#prompt-drawer-add').hidden = false;
@@ -7012,8 +7039,35 @@ function setDrawerExample(p, imageId, frameId) {
   $(frameId).hidden = !p.example;
 }
 
+const PROMPT_STATUS_LABELS = {
+  draft: '仅自己可见',
+  pending: '待审核',
+  approved: '已公开',
+  rejected: '已驳回',
+};
+
+function paintPromptReviewState(p) {
+  const bar = $('#prompt-drawer-review-bar');
+  const state = $('#prompt-drawer-review-state');
+  const note = $('#prompt-drawer-review-note');
+  const status = p?.status;
+  // 管理员的公共条目（owner_id 为空）没有审核流程，不显示状态条
+  const show = Boolean(p?.name) && Boolean(status) && (p.owner_id != null || status === 'pending');
+  bar.hidden = !show;
+  if (!show) {
+    note.hidden = true;
+    return;
+  }
+  state.textContent = PROMPT_STATUS_LABELS[status] || status;
+  state.dataset.state = status;
+  const text = (p.review_note || '').trim();
+  note.hidden = !text;
+  note.textContent = text ? '驳回理由：' + text : '';
+}
+
 function updatePromptDrawerHeader(p) {
   $('#prompt-drawer-name').textContent = p.title;
+  paintPromptReviewState(p);
   $('#prompt-drawer-tag').textContent = p.category;
   const description = $('#prompt-drawer-description');
   description.textContent = (p.description || '').trim();
@@ -7059,6 +7113,57 @@ function setPromptDrawerText(p, text, negative) {
   promptDrawerSelection = { prompt: p, text, negative };
   $('#prompt-drawer-apply').disabled = false;
   $('#prompt-drawer-edit').hidden = !p.name;
+  // 只有本人或管理员才能编辑；普通用户看别人的公开条目不该看到这个按钮
+  const canEdit = Boolean(p.name) && (p.can_edit === true ||
+    (p.can_edit === undefined && currentUser?.role === 'admin'));
+  $('#prompt-drawer-edit').hidden = !canEdit;
+  $('#prompt-drawer-submit').hidden = !(p.can_submit === true);
+  $('#prompt-drawer-withdraw').hidden = !(p.can_submit === undefined ? false : p.status === 'pending' && p.is_mine === true);
+  const reviewing = Boolean(promptDrawerReviewMode) && Boolean(p.name);
+  $('#prompt-review-approve').hidden = !reviewing;
+  $('#prompt-review-reject').hidden = !reviewing;
+}
+
+function setPromptReviewBusy(busy) {
+  for (const id of ['#prompt-drawer-submit', '#prompt-drawer-withdraw',
+                    '#prompt-review-approve', '#prompt-review-reject', '#prompt-drawer-edit']) {
+    const el = $(id);
+    if (el) el.disabled = busy;
+  }
+}
+
+async function submitPromptForReview(name, withdraw) {
+  setPromptReviewBusy(true);
+  try {
+    await api('api/prompts/' + (withdraw ? 'withdraw' : 'submit'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    toast(withdraw ? '已撤回申请，退回草稿' : '已提交审核，等待管理员处理');
+    await refreshPromptAfterReviewChange(name);
+  } catch (error) {
+    toast((withdraw ? '撤回失败：' : '提交失败：') + error.message, 'warn');
+  } finally {
+    setPromptReviewBusy(false);
+  }
+}
+
+async function refreshPromptAfterReviewChange(name) {
+  loadPrompts();
+  promptCatalogRequest = null;
+  if (promptDrawerReviewMode) {
+    await loadPromptReviewQueue();
+    showPromptDrawerList();
+    return;
+  }
+  const all = await ensurePromptsLoaded();
+  const fresh = all && visiblePrompts().find(p => p.name === name);
+  if (fresh) {
+    await previewPromptInDrawer(fresh);
+  } else {
+    showPromptDrawerList();
+    renderPromptDrawerCards();
+  }
 }
 
 async function previewPromptInDrawer(p, card) {
@@ -7199,6 +7304,120 @@ function openDrawerPromptEditor(p = null, text = '', negative = '') {
 }
 
 $('#prompt-drawer-add').addEventListener('click', () => openDrawerPromptEditor());
+
+/* ---- 管理员审核队列 ---- */
+let promptReviewRows = [];
+
+async function loadPromptReviewCount() {
+  try {
+    const data = await api('api/prompt-review/pending');
+    const count = (data.pending || []).length;
+    $('#prompt-drawer-review-count').textContent = String(count);
+    $('#prompt-drawer-review').hidden = count === 0;
+  } catch (error) {
+    $('#prompt-drawer-review').hidden = true;
+  }
+}
+
+async function loadPromptReviewQueue() {
+  const grid = $('#prompt-drawer-grid');
+  $('#prompt-drawer-count').textContent = '正在加载待审核…';
+  $('#prompt-drawer-empty').hidden = true;
+  grid.replaceChildren();
+  try {
+    const data = await api('api/prompt-review/pending');
+    promptReviewRows = data.pending || [];
+    $('#prompt-drawer-review-count').textContent = String(promptReviewRows.length);
+    const cards = promptReviewRows.map(row => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'pd-template';
+      card.dataset.promptName = row.name;
+      card.innerHTML = '<span class="pd-card-media"><svg class="studio-icon" aria-hidden="true">' +
+        '<use href="#studio-book"></use></svg></span>' +
+        '<span class="pd-card-body"><span class="pd-card-title">' + esc(row.title) +
+        '<span class="pd-card-badge">待审</span></span>' +
+        '<span class="pd-card-category">' + esc(row.category) +
+        (row.owner ? ' · ' + esc(row.owner) : '') + '</span></span>';
+      card.addEventListener('click', () => previewReviewItem(row, card));
+      return card;
+    });
+    grid.replaceChildren(...cards);
+    $('#prompt-drawer-count').textContent = promptReviewRows.length + ' 条待审核';
+    $('#prompt-drawer-message').textContent = '暂时没有待审核的提示词';
+    $('#prompt-drawer-empty').hidden = promptReviewRows.length > 0;
+  } catch (error) {
+    $('#prompt-drawer-count').textContent = '';
+    $('#prompt-drawer-message').textContent = '待审核列表加载失败：' + error.message;
+    $('#prompt-drawer-empty').hidden = false;
+  }
+}
+
+async function previewReviewItem(row, card) {
+  showPromptDrawerDetail({ ...row, name: row.name }, card);
+  $('#prompt-drawer-apply').disabled = true;
+  $('#prompt-drawer-body').textContent = row.preview || '（空）';
+  $('#prompt-drawer-negative').hidden = true;
+  $('#prompt-drawer-edit').hidden = false;   // 管理员可先改再批
+  $('#prompt-drawer-submit').hidden = true;
+  $('#prompt-drawer-withdraw').hidden = true;
+  $('#prompt-review-approve').hidden = false;
+  $('#prompt-review-reject').hidden = false;
+  const bar = $('#prompt-drawer-review-bar');
+  bar.hidden = false;
+  const state = $('#prompt-drawer-review-state');
+  state.textContent = '待审核' + (row.owner ? ' · 提交人 ' + row.owner : '');
+  state.dataset.state = 'pending';
+  $('#prompt-drawer-review-note').hidden = true;
+  promptDrawerSelection = { prompt: { ...row }, text: row.preview, negative: '' };
+}
+
+async function decidePromptReview(action) {
+  const row = promptDrawerSelection?.prompt;
+  if (!row?.name) return;
+  let note = '';
+  if (action === 'reject') {
+    note = (prompt('驳回理由（可选，会展示给作者）：') || '').trim();
+    if (note === null) return;
+  } else if (!confirm('确认通过并公开「' + (row.title || row.name) + '」？所有用户都能看到。')) {
+    return;
+  }
+  setPromptReviewBusy(true);
+  try {
+    await api('api/prompt-review/decide', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: row.name, action, note }),
+    });
+    toast(action === 'approve' ? '已通过并公开' : '已驳回');
+    loadPrompts();
+    await loadPromptReviewQueue();
+    showPromptDrawerList();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'warn');
+  } finally {
+    setPromptReviewBusy(false);
+  }
+}
+
+$('#prompt-review-approve').addEventListener('click', () => decidePromptReview('approve'));
+$('#prompt-review-reject').addEventListener('click', () => decidePromptReview('reject'));
+$('#prompt-drawer-submit').addEventListener('click', () => {
+  const p = promptDrawerSelection?.prompt;
+  if (p?.name) submitPromptForReview(p.name, false);
+});
+$('#prompt-drawer-withdraw').addEventListener('click', () => {
+  const p = promptDrawerSelection?.prompt;
+  if (p?.name) submitPromptForReview(p.name, true);
+});
+$('#prompt-drawer-review').addEventListener('click', async () => {
+  promptDrawerReviewMode = true;
+  promptDrawerCategory = '';
+  promptDrawerLastCard = null;
+  $('#prompt-drawer-search').value = '';
+  $('#prompt-drawer-detail').hidden = true;
+  $('#prompt-drawer-list').hidden = false;
+  await loadPromptReviewQueue();
+});
 $('#prompt-new').addEventListener('click', () => {
   showPromptDrawer(state.mode, true);
   openDrawerPromptEditor();
