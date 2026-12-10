@@ -130,7 +130,7 @@ LORA_PRESETS = [
     {"file": "qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors", "manual": False,
      "label": "人像 v1.3 · 轻量 L22-31", "strength": 1.0, "cfg": 2.5,
      "width": 1184, "height": 1776, "steps": 20},
-    {"file": "thesealpacas-nsfw-v2.safetensors",
+    {"file": "thesealpacas-nsfw-v2.safetensors", "manual": False,
      "label": "人像 v2 · 风格脸", "strength": 0.8, "cfg": 4.0,
      "width": 1152, "height": 1728, "steps": 20},
     {"file": "Qwen21-Cameltoe.safetensors", "manual": False,
