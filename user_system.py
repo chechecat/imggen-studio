@@ -5,6 +5,7 @@ without starting the generation workers.
 """
 from __future__ import annotations
 
+import math
 import hashlib
 import json
 import os
@@ -396,6 +397,15 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   link_user_id INTEGER,
   link_session_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS verification_sends (
+  request_id TEXT PRIMARY KEY,
+  address_key TEXT NOT NULL,
+  ip_key TEXT NOT NULL,
+  sent_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS verification_time ON verification_sends(sent_at);
+CREATE INDEX IF NOT EXISTS verification_address ON verification_sends(address_key, sent_at);
+CREATE INDEX IF NOT EXISTS verification_ip ON verification_sends(ip_key, sent_at);
 CREATE TABLE IF NOT EXISTS account_email_tokens (
   token_hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('register', 'verify', 'reset')),
@@ -599,6 +609,47 @@ class UserStore:
             return 0
         self._ledger(con, int(user_id), EMAIL_VERIFY_WELCOME_CREDITS, "email_verify_bonus")
         return EMAIL_VERIFY_WELCOME_CREDITS
+
+    @staticmethod
+    def verification_wait(con, address_key, ip_key, now):
+        def times(column, value):
+            return [r[0] for r in con.execute(
+                f"SELECT sent_at FROM verification_sends WHERE {column}=? AND sent_at>? ORDER BY sent_at",
+                (value, now - 3600))]
+        address = times("address_key", address_key)
+        network = times("ip_key", ip_key)
+        hourly = max((hits[-10] + 3600 for hits in (address, network) if len(hits) >= 10), default=0)
+        deadline = max(hourly, address[-1] + 60 if address else 0)
+        return {"retry_after": max(0, math.ceil(deadline - now)), "hourly": hourly > now}
+
+    def verification_status(self, email, ip):
+        with self.connect() as con:
+            return self.verification_wait(con, _token_hash(email), _token_hash(ip), time.time())
+
+    def dispatch_verification(self, config, user, ip):
+        email = user["email"]
+        address_key, ip_key = _token_hash(email), _token_hash(ip)
+        token = secrets.token_urlsafe(32)
+        request_id = _token_hash(token)
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            wait = self.verification_wait(con, address_key, ip_key, now)
+            if wait["retry_after"]:
+                return False, wait
+            con.execute("DELETE FROM verification_sends WHERE sent_at<=?", (now - 3600,))
+            con.execute("INSERT INTO verification_sends VALUES (?, ?, ?, ?)",
+                        (request_id, address_key, ip_key, now))
+            con.execute("DELETE FROM account_email_tokens WHERE expires_at<=?", (now,))
+            con.execute("INSERT INTO account_email_tokens VALUES (?, 'verify', ?, ?, ?)",
+                        (request_id, email, user["id"], now + account_mail.ACTION_TTL["verify"]))
+            wait = self.verification_wait(con, address_key, ip_key, now)
+        if account_mail.dispatch(config, "verify", email, token):
+            return True, wait
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM verification_sends WHERE request_id=?", (request_id,))
+            con.execute("DELETE FROM account_email_tokens WHERE token_hash=?", (request_id,))
+        return False, None
 
     def issue_email_token(self, kind, email, user_id=None):
         token = secrets.token_urlsafe(32)
@@ -1747,6 +1798,8 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
     @login_required
     def security_settings():
         return jsonify({"email_enabled": account_mail.enabled(),
+                        "verification_wait": None if g.user["email_verified_at"] else
+                            store.verification_status(g.user["email"], client_ip()),
                         "providers": oauth_enabled_providers(),
                         "linked": [row["provider"] for row in store.list_oauth_identities(g.user["id"])]})
 
@@ -1762,12 +1815,12 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             return jsonify({"error": "当前账号无法验证邮箱"}), 403
         if user["email_verified_at"]:
             return jsonify({"message": "邮箱已验证"})
-        if not mail_rate("verify", user["email"]):
-            return jsonify({"error": "发送过于频繁，请稍后再试"}), 429
-        token = store.issue_email_token("verify", user["email"], user["id"])
-        if not account_mail.dispatch(config, "verify", user["email"], token):
+        sent, wait = store.dispatch_verification(config, user, client_ip())
+        if not wait:
             return unavailable()
-        return jsonify({"message": "验证邮件已提交发送，请打开邮件中的链接确认。"}), 202
+        if not sent:
+            return jsonify({"error": "请等待倒计时结束后重发", **wait}), 429, {"Retry-After": str(wait["retry_after"])}
+        return jsonify({"message": "验证邮件已提交发送，请打开邮件中的链接确认。", **wait}), 202
 
     @bp.post("/verify-email/confirm")
     @login_required
@@ -1878,11 +1931,8 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         verification_email_sent = False
         if user.get("status") == "pending" and not user.get("email_verified_at"):
             config = mail_config()
-            if config and mail_rate("verify", user["email"]):
-                verify_token = store.issue_email_token("verify", user["email"], user["id"])
-                verification_email_sent = account_mail.dispatch(
-                    config, "verify", user["email"], verify_token
-                )
+            if config:
+                verification_email_sent, _ = store.dispatch_verification(config, user, ip)
         response = {"user": _public_user(user)}
         if invite_needs_verification:
             response["invite_requires_email_verification"] = True

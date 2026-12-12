@@ -7,7 +7,7 @@
 <script>window.__earlyAuthPromise = fetch('api/auth/me', { cache: 'no-store' }).catch(() => null);</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGE2Y2ZmIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiNiMDZhYjMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjhmYzgiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHJ4PSIxMiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yMCA5LjVjLTYuNiAwLTExLjUgNC4zLTExLjUgOS44IDAgNC45IDMuNSA3LjcgNy4yIDcuNyAxLjUgMCAyLjQtLjggMi40LTIgMC0uNy0uMy0xLjItLjMtMS45IDAtMSAuOC0xLjggMi0xLjhoMi41YzQuNSAwIDguMi0yLjkgOC4yLTYuNyAwLTMuMS0zLjktNS4xLTEwLjUtNS4xeiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PGNpcmNsZSBjeD0iMTQuOCIgY3k9IjE0LjkiIHI9IjEuMiIgZmlsbD0iI2ZmZiIvPjxjaXJjbGUgY3g9IjE5LjkiIGN5PSIxMy4yIiByPSIxLjIiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIyNC42IiBjeT0iMTUuNSIgcj0iMS4yIiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTI5LjQgMjMuOGwuOSAyLjEgMi4xLjktMi4xLjktLjkgMi4xLS45LTIuMS0yLjEtLjkgMi4xLS45eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==">
 
-<link rel="stylesheet" href="/static/app.css?v=503a13e071">
+<link rel="stylesheet" href="/static/app.css?v=6817a3cd14">
 </head>
 <body>
 <div class="app">
@@ -53,12 +53,12 @@
       <symbol id="studio-chart" viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></symbol>
       <symbol id="studio-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6L12 3Z"/></symbol>
       <symbol id="studio-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
-      <symbol id="studio-more" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="6.5" cy="12" r="1.35"/><circle cx="12" cy="12" r="1.35"/><circle cx="17.5" cy="12" r="1.35"/></symbol>
       <symbol id="studio-logout" viewBox="0 0 24 24"><path d="M14 4H5v16h9M10 12h11m-4-4 4 4-4 4"/></symbol>
+      <symbol id="studio-crown" viewBox="0 0 24 24"><path d="m3 6 4 4 5-7 5 7 4-4-2 13H5L3 6Z"/><path d="M6 22h12"/></symbol>
     </defs>
   </svg>
   <nav class="studio-sidebar" aria-label="创作工作台导航">
-    <button type="button" class="sidebar-brand on" data-view="workbench" title="创作工作台" aria-current="page"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg><span class="sidebar-label">创作工作台</span></button>
+    <button type="button" class="sidebar-brand on" aria-label="ArtCat 创作工作台" data-view="workbench" title="创作工作台" aria-current="page"><svg class="studio-icon" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 15L5 4Q6 2 11 9Q16 8 21 9Q27 2 27 5L29 15Q33 28 16 28T3 15Z"/><path d="M10 16v1m12-1v1m-8 3q2 2 4 0"/></svg><span class="sidebar-label">ArtCat</span></button>
     <div class="sidebar-group" role="group" aria-label="创作">
       <p class="sidebar-heading" aria-hidden="true"><span class="sidebar-heading-icon"><svg class="studio-icon"><use href="#studio-sparkles"></use></svg></span>创作</p>
       <button type="button" data-mode="edit" title="智能换衣" aria-pressed="false"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg><span class="sidebar-label">智能换衣</span></button>
@@ -80,8 +80,16 @@
       <button type="button" data-view="history" title="生成记录"><svg class="studio-icon" aria-hidden="true"><use href="#studio-clock"></use></svg><span class="sidebar-label">生成记录</span></button>
       <button type="button" data-view="favorites" title="我的收藏"><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg><span class="sidebar-label">我的收藏</span></button>
       <button type="button" data-view="settings" title="个人设置"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg><span class="sidebar-label">个人设置</span></button>
-      <button type="button" data-view="admin" id="admin-nav" title="管理后台" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span class="sidebar-label">管理后台</span><i class="nav-badge" id="admin-nav-badge" hidden></i></button>
+
     </div>
+    <section class="sidebar-member-card" id="sidebar-member-card" aria-label="普通会员" hidden>
+      <span class="sidebar-member-emblem" aria-hidden="true"><svg class="studio-icon"><use href="#studio-crown"></use></svg></span>
+      <div class="sidebar-member-heading"><svg class="studio-icon" aria-hidden="true"><use href="#studio-crown"></use></svg><strong>普通会员</strong></div>
+      <p class="sidebar-member-caption" id="sidebar-member-caption">一次性开通</p>
+      <strong class="sidebar-member-price" id="sidebar-member-price">¥9.99</strong>
+      <button type="button" id="sidebar-member-open" title="开通普通会员"><svg class="studio-icon" aria-hidden="true"><use href="#studio-crown"></use></svg><span id="sidebar-member-action">立即开通</span></button>
+    </section>
+      <button type="button" data-view="admin" id="admin-nav" title="管理后台" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span class="sidebar-label">管理后台</span><i class="nav-badge" id="admin-nav-badge" hidden></i></button>
   </nav>
   <div class="auth-gate" id="auth-gate" hidden>
     <form class="auth-card" id="auth-form">
@@ -94,17 +102,36 @@
       <a href="/login">注册账号或找回密码</a>
     </form>
   </div>
+  <dialog class="account-dialog" id="profile-fields" aria-labelledby="edit-profile-title">
+    <form class="auth-card" id="edit-profile-form">
+      <div class="chpwd-head"><h2 id="edit-profile-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg>编辑资料</h2><button type="button" class="pd-close" data-dismiss aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></div>
+      <div class="profile-fields">
+              <label class="profile-field"><span>用户名</span><input id="profile-username" value="本机用户" readonly></label>
+              <label class="profile-field"><span>邮箱</span><input id="profile-email" placeholder="未绑定" readonly></label>
+              <label class="profile-field"><span>昵称</span><input id="profile-nickname" placeholder="给自己起个名字" maxlength="40"></label>
+            </div>
+      <p class="auth-error" id="profile-edit-error" role="alert"></p>
+      <div class="chpwd-actions"><button type="button" class="mini" data-dismiss>取消</button><button type="submit" id="profile-save" class="generate">保存资料</button></div>
+    </form>
+  </dialog>
+  <dialog class="account-dialog" id="logout-dialog" aria-labelledby="logout-title" aria-describedby="logout-description">
+    <div class="auth-card">
+      <div class="chpwd-head"><h2 id="logout-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg>退出登录</h2><button type="button" class="pd-close" data-dismiss aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></div>
+      <p class="hint" id="logout-description">确定退出当前账号吗？退出后需要重新登录，作品和积分会保留。</p>
+      <p class="auth-error" id="logout-error" role="alert"></p>
+      <div class="chpwd-actions"><button type="button" class="mini" data-dismiss>取消</button><button type="button" class="generate" id="logout-confirm">确认退出</button></div>
+    </div>
+  </dialog>
   <dialog class="account-dialog" id="change-password-dialog" aria-labelledby="chpwd-title">
     <form class="auth-card" id="chpwd-form">
       <div class="chpwd-head">
-        <h2 id="chpwd-title">修改密码</h2>
+        <h2 id="chpwd-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</h2>
         <button type="button" class="pd-close" id="chpwd-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint" id="chpwd-subtitle">修改当前账号的登录密码（至少 8 位）</p>
       <label>当前密码<input id="chpwd-old" type="password" autocomplete="current-password" required></label>
       <label>新密码<input id="chpwd-new" type="password" autocomplete="new-password" required minlength="8"></label>
       <label>确认新密码<input id="chpwd-confirm" type="password" autocomplete="new-password" required minlength="8"></label>
-      <p class="hint" style="margin:0 0 4px" id="chpwd-hint">至少 8 位，不要用常见密码或你的邮箱</p>
+      <p class="hint" style="margin:0 0 4px" id="chpwd-hint">新密码至少 8 位，请避开常见密码和邮箱地址。</p>
       <p class="auth-error" id="chpwd-error" role="alert"></p>
       <div class="chpwd-actions">
         <button type="button" class="mini" id="chpwd-cancel">取消</button>
@@ -115,26 +142,26 @@
   <dialog class="account-dialog" id="sessions-dialog" aria-labelledby="sd-title">
     <div class="auth-card">
       <div class="chpwd-head">
-        <h2 id="sd-title">登录设备</h2>
+        <h2 id="sd-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>登录设备</h2>
         <button type="button" class="pd-close" id="sd-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint">这些设备现在都能免密码进入你的账号。发现不认识的，直接退出它。</p>
+      <p class="hint">如有不认识的设备，请将它退出并修改密码。</p>
       <div class="session-list" id="sd-list"></div>
       <p class="auth-error" id="sd-error" role="alert"></p>
       <div class="chpwd-actions">
-        <button type="button" class="mini" id="sd-revoke-others">退出其他所有设备</button>
+        <button type="button" class="mini" data-dismiss>关闭</button>
+        <button type="button" class="generate" id="sd-revoke-others">退出其他所有设备</button>
       </div>
     </div>
   </dialog>
   <dialog class="account-dialog" id="adult-ack-dialog" aria-labelledby="adult-ack-title" aria-describedby="adult-ack-body">
     <div class="auth-card">
       <div class="chpwd-head">
-        <h2 id="adult-ack-title">无审查内容声明</h2>
+        <h2 id="adult-ack-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg>开启无审查内容？</h2>
         <button type="button" class="pd-close" id="adult-ack-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
       <p class="hint" id="adult-ack-body">
-        本站包含成人向内容。开启后，界面将不再对你隐藏这类素材与提示词。<br>
-        请确认：你已满 18 周岁，且在你所在地区浏览此类内容合法；你自愿开启，并自行承担浏览后果。
+        开启后将显示成人向素材和提示词。请确认你已满 18 周岁，所在地区允许浏览此类内容，且你自愿开启。
       </p>
       <p class="auth-error" id="adult-ack-error" role="alert"></p>
       <div class="chpwd-actions">
@@ -163,10 +190,10 @@
   <dialog class="account-dialog" id="delete-account-dialog" aria-labelledby="del-account-title">
     <div class="auth-card">
       <div class="chpwd-head">
-        <h2 id="del-account-title">注销账号</h2>
+        <h2 id="del-account-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-trash"></use></svg>确认注销账号？</h2>
         <button type="button" class="pd-close" id="del-account-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint">注销后不可恢复：生成记录、图片视频、上传的素材和提示词都会一起删除，剩余积分不会退回。</p>
+      <p class="hint">注销后无法恢复账号。生成记录、图片、视频、上传的素材和提示词都会删除，剩余积分不会退回。</p>
       <label id="del-account-password-row">登录密码<input id="del-account-password" type="password" autocomplete="current-password"></label>
       <label>请输入你的注册邮箱确认<input id="del-account-email" type="text" autocomplete="off" placeholder="name@example.com"></label>
       <p class="auth-error" id="del-account-error" role="alert"></p>
@@ -190,7 +217,7 @@
         <button type="button" class="hud-btn switch" id="hud-mask" role="switch" aria-checked="false" title="开启模糊遮罩"><span>遮罩</span><i aria-hidden="true"></i></button>
       </div>
       <div class="hud-group" id="hud-balance" hidden>
-        <span class="hud-group-label"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>商业服务</span>
+        <span class="hud-group-label"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>积分中心</span>
         <div class="hud-balance"><span class="hud-balance-label">积分 <b id="account-credits"></b></span>
         <button type="button" class="hud-nowpay" id="nowpay-open" aria-haspopup="dialog" aria-controls="nowpay-dialog" hidden>充值</button></div>
       </div>
@@ -203,9 +230,8 @@
             <svg class="studio-icon account-chevron" aria-hidden="true"><use href="#studio-chevron-right"></use></svg>
           </summary>
           <div class="account-menu-panel">
-            <b id="account-email"></b>
+            <div class="account-menu-identity"><b id="account-email"></b><span class="account-member-status" id="account-member-status">普通用户</span></div>
             <button type="button" id="account-profile-btn">个人设置</button>
-            <button type="button" id="hud-member" hidden><span id="hud-member-text">获取会员</span></button>
             <button type="button" id="account-logout">退出登录</button>
           </div>
         </details>
@@ -356,8 +382,10 @@
               <div class="media-actions" id="compose-identity-actions" role="group" aria-label="人物头像操作">
                 <button type="button" class="mini" id="compose-identity-library" aria-haspopup="dialog" aria-controls="material-library-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>从头像库导入</button>
                 <button type="button" class="mini compose-generic-action" id="compose-image1-poses" aria-haspopup="dialog" aria-controls="material-library-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pose"></use></svg>从姿势库导入</button>
+                <button type="button" class="mini compose-generic-action" id="compose-image1-costumes" aria-haspopup="dialog" aria-controls="smart-costume-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg>从服装库导入</button>
                 <button type="button" class="mini" data-save-kind="identity" data-save-lib="avatar" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入头像库</button>
                 <button type="button" class="mini compose-generic-action" data-save-kind="identity" data-save-lib="pose" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入姿势库</button>
+                <button type="button" class="mini compose-generic-action" data-save-kind="identity" data-save-lib="costume" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入服装库</button>
                 <button type="button" class="mini material-undo" data-undo-material="identity" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-undo"></use></svg>撤回替换</button>
               </div>
               <div class="reference-suggestions" id="compose-identity-suggestions" hidden>
@@ -389,8 +417,10 @@
               <div class="media-actions" id="compose-pose-actions" role="group" aria-label="人物姿势操作">
                 <button type="button" class="mini compose-generic-action" id="compose-image2-avatars" aria-haspopup="dialog" aria-controls="material-library-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>从头像库导入</button>
                 <button type="button" class="mini" id="compose-pose-library" aria-haspopup="dialog" aria-controls="material-library-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pose"></use></svg>从姿势库导入</button>
+                <button type="button" class="mini compose-generic-action" id="compose-image2-costumes" aria-haspopup="dialog" aria-controls="smart-costume-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg>从服装库导入</button>
                 <button type="button" class="mini compose-generic-action" data-save-kind="pose" data-save-lib="avatar" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入头像库</button>
                 <button type="button" class="mini" data-save-kind="pose" data-save-lib="pose" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入姿势库</button>
+                <button type="button" class="mini compose-generic-action" data-save-kind="pose" data-save-lib="costume" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入服装库</button>
                 <button type="button" class="mini material-undo" data-undo-material="pose" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-undo"></use></svg>撤回替换</button>
               </div>
               <div class="reference-suggestions" id="compose-pose-suggestions" hidden>
@@ -415,8 +445,10 @@
               <div class="media-actions" id="compose-image3-actions" role="group" aria-label="图3操作">
                 <button type="button" class="mini" id="compose-image3-avatars" aria-haspopup="dialog" aria-controls="material-library-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>从头像库导入</button>
                 <button type="button" class="mini" id="compose-image3-poses" aria-haspopup="dialog" aria-controls="material-library-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pose"></use></svg>从姿势库导入</button>
+                <button type="button" class="mini compose-generic-action" id="compose-image3-costumes" aria-haspopup="dialog" aria-controls="smart-costume-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg>从服装库导入</button>
                 <button type="button" class="mini" data-save-kind="composeImage3" data-save-lib="avatar" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入头像库</button>
                 <button type="button" class="mini" data-save-kind="composeImage3" data-save-lib="pose" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入姿势库</button>
+                <button type="button" class="mini compose-generic-action" data-save-kind="composeImage3" data-save-lib="costume" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>加入服装库</button>
               </div>
             </section>
             <section class="reference-material" id="smart-outfit-material" aria-labelledby="smart-outfit-title" hidden>
@@ -1046,6 +1078,31 @@
         <span class="profile-hero-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg></span>
         <div><h1>个人设置</h1><p>管理账户信息、生成偏好与使用情况</p></div>
       </div>
+      <section class="membership-showcase" id="membership-showcase" aria-labelledby="profile-member-title">
+        <div class="membership-hero">
+          <div class="membership-crown" aria-hidden="true"><svg class="studio-icon"><use href="#studio-crown"></use></svg></div>
+          <div class="membership-hero-copy"><span class="membership-eyebrow">ArtCat 会员</span><h2 id="profile-member-title" tabindex="-1">普通会员权益</h2><span class="membership-state" id="profile-member-state" hidden>✓ 已开通</span></div>
+          <div class="pref-member-apply" id="profile-member-banner" hidden><button type="button" id="profile-member-apply" aria-haspopup="dialog">查看会员权益</button></div>
+          <div class="membership-benefits">
+          <button type="button" class="membership-benefit" aria-haspopup="dialog"><span class="membership-benefit-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg></span><span class="benefit-label"><span>图片</span>水印控制</span></button>
+          <button type="button" class="membership-benefit" aria-haspopup="dialog"><span class="membership-benefit-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg></span><span class="benefit-label">内容显示<span>设置</span></span></button>
+          <button type="button" class="membership-benefit" aria-haspopup="dialog"><span class="membership-benefit-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-crown"></use></svg></span><span class="benefit-label"><span>会员</span>身份标识</span></button>
+        </div>
+        </div>
+        <div class="membership-controls">
+          <div class="membership-content-control">
+          <div class="pref-grid">
+            <div class="pref-item">
+              <label id="profile-adult-label" for="profile-adult">无审查内容</label>
+              <button type="button" class="switch" id="profile-adult" role="switch" aria-labelledby="profile-adult-label" aria-checked="false" disabled>
+                <i aria-hidden="true"></i><em id="profile-adult-text" aria-hidden="true">关</em>
+              </button>
+            </div>
+          </div>
+          </div>
+          <span class="membership-credit-note"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>生图与视频按积分计费</span>
+        </div>
+      </section>
       <div class="settings-top">
         <section class="card profile-card"><h2 class="profile-card-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>账户资料</h2>
           <div class="profile-main profile-overview">
@@ -1057,26 +1114,16 @@
             <div class="profile-overview-info">
               <div class="profile-overview-heading"><h2 id="profile-overview-name">账户资料</h2><span id="profile-overview-role" hidden></span></div>
               <span id="profile-overview-email" class="hint"></span>
-              <p class="profile-overview-balance"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>当前积分 <b id="profile-overview-credits">—</b></p>
+
               <div class="profile-summary"><span class="hint" id="profile-status">当前未登录</span><span class="hint" id="profile-user-id" hidden></span></div>
             </div>
+            <div class="profile-wallet">              <p class="profile-overview-balance"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>当前积分 <b id="profile-overview-credits">—</b></p>
             <button type="button" class="mini credit-primary" data-credit-buy disabled>充值</button>
+            </div>
           </div>
           <div class="profile-shortcuts">
-            <button type="button" class="mini" id="profile-edit" aria-expanded="false" aria-controls="profile-fields"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg>编辑资料</button>
+            <button type="button" class="mini" id="profile-edit" aria-haspopup="dialog" aria-controls="profile-fields"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg>编辑资料</button>
             <button type="button" class="mini" id="profile-password-shortcut" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</button>
-            <button type="button" class="mini" id="profile-bind-shortcut" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-copy"></use></svg>绑定账号</button>
-          </div>
-          <div class="profile-edit-panel" id="profile-fields" hidden>
-            <div class="profile-fields">
-              <label class="profile-field"><span>用户名</span><input id="profile-username" value="本机用户" readonly></label>
-              <label class="profile-field"><span>邮箱</span><input id="profile-email" placeholder="未绑定" readonly></label>
-              <label class="profile-field"><span>昵称</span><input id="profile-nickname" placeholder="给自己起个名字" maxlength="40"></label>
-            </div>
-          <div class="profile-actions">
-            <button type="button" id="profile-login" class="mini">登录 / 注册</button>
-            <button type="button" id="profile-save" class="generate profile-save-btn">保存资料</button>
-          </div>
           </div>
         </section>
         <section class="card usage-card">
@@ -1091,6 +1138,7 @@
           
         </section>
       </div>
+      <div class="settings-middle">
       <section class="card pref-card profile-preferences">
         <div class="profile-preferences-fields">
         <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>生成偏好</h2>
@@ -1107,22 +1155,7 @@
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
         </div>
         </div>
-        <section class="pref-member-content" aria-labelledby="profile-member-title">
-          <h3 id="profile-member-title">会员权益</h3>
-          <div class="pref-grid">
-            <div class="pref-item">
-              <span id="profile-adult-label">无审查内容</span>
-              <button type="button" class="switch" id="profile-adult" role="switch" aria-labelledby="profile-adult-label" aria-describedby="profile-member-hint" aria-checked="false" disabled>
-                <i aria-hidden="true"></i><em id="profile-adult-text" aria-hidden="true">关</em>
-              </button>
-            </div>
-          </div>
-          <p class="hint" id="profile-member-hint" hidden></p>
-          <div class="pref-member-apply" id="profile-member-banner" hidden>
-            <span class="hint" id="profile-member-apply-text"></span>
-            <button type="button" class="mini" id="profile-member-apply">¥9.99 开通会员</button>
-          </div>
-        </section>
+
       </section>
       <section class="card pref-card profile-redeem">
         <div class="profile-redeem-heading">
@@ -1135,22 +1168,24 @@
           <p class="hint" id="profile-invite-status" role="status"></p>
         </form>
       </section>
+      </div>
       <div class="settings-bottom">
         <section class="card" id="profile-security-card" tabindex="-1">
           <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>账户安全</h2>
-          <button type="button" class="settings-link" id="profile-verify-email" hidden>
-            <span class="settings-link-main">邮箱验证</span><em id="profile-verify-email-state">发送验证邮件</em>
+          <button type="button" class="settings-link" id="profile-verify-email" aria-describedby="profile-email-feedback" hidden>
+            <span class="settings-link-main"><svg class="studio-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱验证</span><em id="profile-verify-email-state">发送验证邮件</em>
           </button>
+          <p class="email-feedback" role="status" id="profile-email-feedback" hidden></p>
           <button type="button" class="settings-link" id="profile-bind-github" data-bind-provider="github" hidden>
-            <span class="settings-link-main">GitHub</span><em>绑定</em>
+            <span class="settings-link-main"><svg class="provider-logo" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</span><em>绑定</em>
           </button>
           <button type="button" class="settings-link" id="profile-bind-google" data-bind-provider="google" hidden>
-            <span class="settings-link-main">Google</span><em>绑定</em>
+            <span class="settings-link-main"><svg class="provider-logo" viewBox="0 0 16 16" aria-hidden="true"><path fill="#4285F4" d="M15.5 8.2c0-.5-.05-.9-.13-1.3H8v2.5h4.2c-.18 1-.73 1.8-1.55 2.4v2h2.5c1.46-1.35 2.35-3.34 2.35-5.6z"/><path fill="#34A853" d="M8 16c2.16 0 3.97-.72 5.3-1.94l-2.5-2c-.7.47-1.6.75-2.8.75-2.14 0-3.95-1.44-4.6-3.38H.9v2.06A8 8 0 0 0 8 16z"/><path fill="#FBBC05" d="M3.4 9.43A4.8 4.8 0 0 1 3.15 8c0-.5.09-.98.25-1.43V4.5H.9A8 8 0 0 0 0 8c0 1.29.31 2.5.9 3.5l2.5-2.07z"/><path fill="#EA4335" d="M8 3.2c1.2 0 2.28.42 3.13 1.23l2.2-2.2A7.9 7.9 0 0 0 8 0 8 8 0 0 0 .9 4.5l2.5 2.07C4.05 4.63 5.86 3.2 8 3.2z"/></svg>Google</span><em>绑定</em>
           </button>
           <p class="hint" id="profile-security-status" role="status" hidden></p>
           <button type="button" class="settings-link" id="profile-change-password" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</span><em><span id="profile-password-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
-          <button type="button" class="settings-link" id="profile-sessions" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>登录设备</span><em><span id="profile-sessions-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
-          <button type="button" class="settings-link danger" id="profile-delete-account" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg>注销账号</span><em><span id="profile-delete-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
+          <button type="button" class="settings-link" id="profile-sessions" disabled><span class="settings-link-main"><svg class="studio-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/></svg>登录设备</span><em><span id="profile-sessions-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
+          <button type="button" class="settings-link danger" id="profile-delete-account" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-trash"></use></svg>注销账号</span><em><span id="profile-delete-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link" id="profile-logout" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg>退出登录</span><em><span id="profile-logout-text">未登录</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
         </section>
         <section class="card credit-center" aria-labelledby="credit-center-title">
@@ -1164,6 +1199,7 @@
             <button type="button" class="mini" data-credit-history="recharge" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-queue"></use></svg>充值记录</button>
             <button type="button" class="mini" data-credit-history="all" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-chart"></use></svg>积分明细</button>
           </div>
+          <dl class="profile-rates" aria-label="生成积分消耗"><div><dt>极速</dt><dd><b data-credit-rate="turbo"></b> 积分／张</dd></div><div><dt>快速</dt><dd><b data-credit-rate="fast"></b> 积分／张</dd></div><div><dt>加强</dt><dd><b data-credit-rate="enhanced"></b> 积分／张</dd></div><div><dt>图生视频</dt><dd><b data-credit-rate="videoSecond"></b> 积分／秒</dd></div></dl>
         </section>
       </div>
       <div id="legacy-platform-settings" hidden>
@@ -1224,13 +1260,13 @@
     <aside class="lb-side" id="lb-side" hidden>
       <div class="lb-side-head"><h3>生成详情</h3><span id="lb-status" class="lb-status">生成成功</span></div>
       <nav class="lb-tabs" id="lb-tabs" role="tablist">
-        <button type="button" data-lb-tab="params" class="on">生成参数</button>
-        <button type="button" data-lb-tab="prompt">提示词</button>
-        <button type="button" data-lb-tab="refs">参考素材</button>
+        <button type="button" data-lb-tab="prompt" class="on" aria-selected="true">提示词</button>
+        <button type="button" data-lb-tab="refs" aria-selected="false">参考素材</button>
+        <button type="button" data-lb-tab="params" aria-selected="false">生成参数</button>
       </nav>
       <button id="lb-info-toggle" hidden>信息</button>
       <button id="lb-info-close" hidden>收起信息</button>
-      <div class="lb-pane" id="lb-pane-params">
+      <div class="lb-pane" id="lb-pane-params" hidden>
         <div id="lb-cap"></div>
         <div id="lb-info">
           <div class="lb-box lb-topbox">
@@ -1245,7 +1281,7 @@
           <div id="lb-task-info" class="lb-detail-body"></div>
         </div>
       </div>
-      <div class="lb-pane" id="lb-pane-prompt" hidden>
+      <div class="lb-pane" id="lb-pane-prompt">
         <div id="lb-prompt-box" class="lb-box">
           <div id="lb-template-line" class="lb-line" hidden><span class="lb-label">提示词模板：</span><span id="lb-template-val" class="lb-value"></span></div>
           <div class="lb-prompt-head" id="lb-prompt-head"><div id="lb-prompt-label" class="lb-label">正向提示词</div><button id="lb-copy-prompt" class="lb-copy" data-copy-prompt="lb-prompt">复制</button></div>
@@ -1682,6 +1718,13 @@
     <h2 id="nowpay-title-wrap"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg><span id="nowpay-title">ArtCat 积分充值</span></h2>
     <form method="dialog"><button class="mini nowpay-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></form>
   </header>
+  <section id="nowpay-verification" aria-labelledby="nowpay-verify-title" hidden>
+    <div><strong id="nowpay-verify-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-info"></use></svg>充值前请先验证邮箱</strong>
+      <p id="nowpay-verify-address"></p>
+    </div>
+    <button type="button" id="nowpay-verify-email" aria-describedby="nowpay-email-feedback">发送验证邮件</button>
+    <p id="nowpay-email-feedback" class="email-feedback" role="status" hidden></p>
+  </section>
   <p class="hint" id="nowpay-desc-count" hidden>每生成 1 张图片使用 1 次。次数仅用于图片任务。</p>
   <div class="nowpay-balance-card">
     <div class="nowpay-balance-summary">
@@ -1707,7 +1750,6 @@
     <button type="button" id="nowpay-buy" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>立即购买</button>
     <button type="button" id="nowpay-refresh" class="mini">刷新余额和档位</button>
   </div>
-  <button type="button" class="mini" id="nowpay-verify-email" hidden>发送验证邮件</button>
   <div id="nowpay-checkout" hidden>
     <img id="nowpay-qr" width="164" height="164" referrerpolicy="no-referrer" alt="支付宝付款二维码">
     <p id="nowpay-scan-label" hidden>支付宝扫码付款</p>
@@ -1716,33 +1758,65 @@
   </div>
   <p class="hint" id="nowpay-status" role="status"></p>
 </dialog>
-<dialog class="nowpay-dialog" id="member-purchase-dialog" aria-labelledby="member-purchase-title">
-  <header><h2 id="member-purchase-title">ArtCat 会员开通</h2><form method="dialog"><button class="mini" aria-label="关闭会员购买">关闭</button></form></header>
-  <div class="nowpay-balance-card"><strong>¥9.99 · 一次开通，长期有效</strong><p>会员可切换图片水印和内容遮罩。生图和视频仍按积分计费。</p></div>
-  <p id="member-purchase-status" role="status"></p>
-  <div id="member-purchase-checkout" hidden><p>支付宝扫码付款</p><img id="member-purchase-qr" referrerpolicy="no-referrer" alt="支付宝付款二维码" style="width:220px;max-width:100%"><p><a id="member-purchase-link" class="mini">打开支付宝付款</a></p></div>
-  <button type="button" class="generate" id="member-purchase-refresh">查询会员权益</button>
+<dialog class="member-benefits-dialog" id="member-benefits-dialog" aria-labelledby="member-benefits-title">
+  <header class="member-benefits-header">
+    <div class="member-benefits-heading"><span class="member-benefits-crown"><svg class="studio-icon" aria-hidden="true"><use href="#studio-crown"></use></svg></span><div><span class="member-benefits-brand">ArtCat MEMBER</span><h2 id="member-benefits-title">普通会员权益</h2><p id="member-benefits-identity">普通会员 · 已开通</p></div></div>
+    <form method="dialog"><button type="submit" class="member-benefits-close" aria-label="关闭会员权益"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></form>
+  </header>
+  <div class="member-benefits-body">
+    <p class="member-benefits-intro"></p>
+    <section class="member-benefits-item"><span class="member-benefits-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg></span><div><h3>图片水印控制</h3><p>打开生成图片，使用右上角的「水印」开关。下次查看大图时会沿用上次的选择。</p></div></section>
+    <section class="member-benefits-item"><span class="member-benefits-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg></span><div><h3>内容显示设置</h3><p>会员可在个人设置中开启「无审查内容」，每次开启都需确认已满 18 岁。顶栏「遮罩」可随时切换图片遮挡。</p></div></section>
+    <section class="member-benefits-item"><span class="member-benefits-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-crown"></use></svg></span><div><h3>会员身份标识</h3><p>开通后，头像旁会显示 VIP 标识，侧栏和个人设置会显示会员身份。</p></div></section>
+    <div class="member-benefits-credit"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg><p><strong>会员不包含生成积分</strong><span>图片按极速 / 快速 / 加强模式消耗 1 / 2 / 3 积分，视频每秒消耗 2 积分。</span></p></div>
+  </div>
+  <footer class="member-benefits-footer">
+    <form method="dialog"><button type="submit" class="mini" id="benefits-dismiss">我知道了</button></form>
+    <button type="button" class="generate" id="benefits-buy" hidden>¥9.99 开通普通会员</button>
+  </footer>
+</dialog>
+<dialog class="member-benefits-dialog" id="member-purchase-dialog" aria-labelledby="member-purchase-title">
+  <header class="member-benefits-header">
+    <div><h2 id="member-purchase-title">ArtCat 普通会员</h2>
+      <div class="member-price"><strong>¥9.99</strong>一次性付费</div>
+    </div>
+    <button type="button" class="member-benefits-close" data-dismiss aria-label="关闭会员购买"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
+  </header>
+  <div class="member-payment-body">
+    <button type="button" id="purchase-details">查看会员权益 <span aria-hidden="true">›</span></button>
+    <div id="member-purchase-checkout" hidden>
+      <strong>支付宝扫码付款</strong>
+      <img id="member-purchase-qr" alt="支付宝付款二维码" width="196" height="196">
+      <a id="member-purchase-link" hidden>打开支付宝付款</a>
+    </div>
+    <p id="member-purchase-status" role="status"></p>
+    <button type="button" class="generate" id="member-purchase-refresh">刷新开通状态</button>
+  </div>
 </dialog>
 <dialog class="nowpay-dialog credit-history-dialog" id="credit-history-dialog" aria-labelledby="credit-history-title">
-  <header><h2 id="credit-history-title">积分明细</h2><form method="dialog"><button class="mini">关闭</button></form></header>
+  <header><h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg><span id="credit-history-title">积分明细</span></h2><button type="button" class="pd-close" data-dismiss aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></header>
   <p id="credit-history-status" class="hint" role="status"></p>
   <ul id="credit-history-list"></ul>
   <button type="button" id="credit-history-more" class="mini" hidden>加载更多</button>
 </dialog>
-<dialog class="nowpay-dialog" id="oauth-bind-dialog" aria-labelledby="oauth-bind-title">
-  <header>
-    <h2 id="oauth-bind-title">绑定第三方账号</h2>
-    <button type="button" class="mini" id="oauth-bind-close">关闭</button>
-  </header>
-  <form id="oauth-bind-form">
-    <p class="hint">请选择使用相同邮箱的第三方账号。</p>
-    <label id="oauth-bind-password-field">当前密码
-      <input type="password" id="oauth-bind-password" autocomplete="current-password">
+<dialog class="account-dialog" id="oauth-bind-dialog" aria-labelledby="oauth-bind-title">
+  <form id="oauth-bind-form" class="auth-card">
+    <div class="chpwd-head"><h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg><span id="oauth-bind-title">绑定第三方账号</span></h2><button type="button" class="pd-close" data-dismiss id="oauth-bind-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></div>
+    <p class="hint" id="oauth-bind-description"></p>
+    <label id="oauth-bind-password-field">ArtCat 登录密码
+      <input type="password" id="oauth-bind-password" autocomplete="current-password" placeholder="输入当前 ArtCat 密码">
     </label>
-    <p id="oauth-bind-status" class="hint" role="status"></p>
-    <button type="submit" class="mini" id="oauth-bind-submit">继续授权</button>
+    <p id="oauth-bind-status" class="auth-error" role="alert"></p>
+    <div class="chpwd-actions"><button type="button" class="mini" data-dismiss>取消</button><button type="submit" class="generate" id="oauth-bind-submit">继续授权</button></div>
   </form>
 </dialog>
-<script src="/static/app.js?v=7ccc132c65"></script>
+<dialog class="account-dialog" id="session-confirm" aria-labelledby="session-confirm-title">
+  <form class="auth-card" method="dialog">
+    <div class="chpwd-head"><h2 id="session-confirm-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg>退出登录设备</h2><button type="button" class="pd-close" data-dismiss id="session-confirm-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></div>
+    <p class="hint" id="session-confirm-body"></p>
+    <div class="chpwd-actions"><button class="mini" value="cancel" autofocus>取消</button><button class="generate" value="confirm">确认退出</button></div>
+  </form>
+</dialog>
+<script src="/static/app.js?v=663e2c31f2"></script>
 </body>
 </html>

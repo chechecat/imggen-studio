@@ -14,7 +14,7 @@ const api = async (path, opts) => {
   const r = await fetch(path, opts);
   const body = await r.json().catch(() => ({}));
   if (r.status === 401) showAuthGate();
-  if (!r.ok) throw Object.assign(new Error(body.error || body.detail || r.statusText), { code: body.code });
+  if (!r.ok) throw Object.assign(new Error(body.error || body.detail || r.statusText), { code: body.code, retry_after: body.retry_after, hourly: body.hourly });
   return body;
 };
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -460,7 +460,7 @@ function openLightbox(url, cap, ctx, expand, nav) {
   $$('#lb-prompt-box .lb-prompt').forEach(prompt => prompt.classList.add('expanded'));
   updateLightboxInfo();
   updateLightboxResolution();
-  setLbTab('params');
+  setLbTab('prompt');
   $('#lightbox').hidden = false;
   updateLbNav();
 }
@@ -573,7 +573,7 @@ function setLbTab(name) {
     button.classList.toggle('on', active);
     button.setAttribute('aria-selected', String(active));
   });
-  for (const tab of ['params', 'prompt', 'refs']) {
+  for (const tab of ['prompt', 'refs', 'params']) {
     const pane = $('#lb-pane-' + tab);
     if (pane) pane.hidden = tab !== name;
   }
@@ -1453,6 +1453,7 @@ const costumeFacetRules = {
   ],
 };
 const costumeFacetFilters = { color: '', style: '', material: '', season: '' };
+
 // 内置服装默认标注（对照 sprite 原图与文案逐项校对；服务端 metadata.json 有改动时会被覆盖）。
 const builtinCostumeAttributes = {
   'builtin-0': { color: ['蓝色', '白色', '灰色', '黑色'], style: ['通勤', '简约'], material: ['羊毛', '棉质', '皮革'], season: ['春季', '秋季'] },
@@ -1619,6 +1620,7 @@ let savedOutfits = new Map();
 let costumeFromCatalog = false;
 let costumeCatalogMarker = null;
 let costumeTarget = 'smart_pose';
+let composeCostumeSlot = null;
 let costumeMetadata = {};
 let activeCostume = null;
 
@@ -1799,7 +1801,9 @@ function paintCostumeDetails() {
   $('#smart-costume-edit-outfit').hidden = !canEdit || !outfit || !costumeFromCatalog;
   $('#smart-costume-apply').hidden = Boolean(activeCostume.slot);
   $('#smart-costume-apply-label').textContent = textOnly ? '应用提示词' : '应用服装';
-  $('#smart-costume-apply').disabled = Boolean(textOnly && !prompt);
+  const missingComposeImage = textOnly && !costumeFromCatalog && costumeTarget === 'compose';
+  if (missingComposeImage) $('#smart-costume-apply-label').textContent = '此素材没有参考图';
+  $('#smart-costume-apply').disabled = Boolean(missingComposeImage || (textOnly && !prompt));
   showCostumeEditor(false);
 }
 
@@ -1930,12 +1934,13 @@ function addLibraryCardActions(card, kind, key, actions) {
     event.stopPropagation();
     if (use.disabled) return;
     use.disabled = true;
-    try { await actions.apply(); } catch (error) { toast(error.message, 'warn'); } finally { use.disabled = false; }
+    try { await actions.apply(); } catch (error) { toast(error.message, 'warn'); }
+    finally { use.disabled = false; }
   };
   const menu = document.createElement('details');
   menu.className = 'library-card-menu';
   const summary = document.createElement('summary');
-  summary.innerHTML = '<svg class="studio-icon" aria-hidden="true"><use href="#studio-more"></use></svg>';
+  summary.title = '素材操作';
   summary.setAttribute('aria-label', '素材操作');
   const options = document.createElement('div');
   for (const [label, action] of [['查看详情', actions.detail], ['编辑信息', actions.edit], ['删除素材', actions.remove]]) {
@@ -1960,16 +1965,21 @@ function addLibraryCardActions(card, kind, key, actions) {
   card.append(scope, heart, row);
 }
 
-function closeCardMenusExcept(target) {
+function closeCardMenus(except) {
   document.querySelectorAll('.library-card-menu[open], .history-tile-menu[open]').forEach(menu => {
-    if (!target || !menu.contains(target)) menu.open = false;
+    if (!menu.contains(except)) menu.open = false;
   });
 }
-document.addEventListener('pointerdown', event => closeCardMenusExcept(event.target), true);
-document.addEventListener('click', event => closeCardMenusExcept(event.target), true);
+document.addEventListener('click', event => closeCardMenus(event.target), true);
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') closeCardMenusExcept(null);
+  if (event.key === 'Escape') closeCardMenus(null);
 });
+
+function openMaterialRecipe() {
+  showView('workbench');
+  if (state.mode !== 'compose') setMode('compose');
+  window.scrollTo(0, 0);
+}
 
 for (const [kind, view] of Object.entries({ avatar: 'avatars', pose: 'poses', costume: 'costumes', prompt: 'prompts' })) {
   const tabs = document.createElement('div');
@@ -2083,13 +2093,26 @@ function makeCostumeCard(index) {
   addLibraryCardActions(card, 'costume', costumeId(index, costume), {
     scope: costumeAccess(index).library_scope,
     detail: () => card.click(),
-    apply: () => applyCostumeSelection({ index, id: costumeId(index, costume), costume }, !costumeCatalogMarker, photo),
+    apply: async () => {
+      if (costumeCatalogMarker) {
+        card.click();
+        const apply = $('#smart-costume-apply');
+        if (apply.disabled) toast('请选择带参考图的服装素材', 'warn');
+        else apply.click();
+        return;
+      }
+      if (textOnly && !costume[1]) throw new Error('这件服装暂无可用的参考图或提示词');
+      const file = textOnly ? null : await costumeFile(index, photo, costume);
+      if (state.view !== 'costumes') return;
+      applyCatalogCostume(costume, costumeId(index, costume), file);
+    },
     edit: costumeAccess(index).can_edit ? () => { card.click(); (savedOutfits.has(costumeId(index, costume)) ? $('#smart-costume-edit-outfit') : $('#smart-costume-edit')).click(); } : null,
   });
   return card;
 }
 
 function renderCostumeCatalog() {
+  // 切到个人/公共库时，若当前分类已无可见素材，回到「全部」避免停在空列表。
   if (costumeCategory && !smartCostumes.some((_, index) =>
     costumeCategories[index] === costumeCategory
     && (costumeKinds[index] === costumeKind || (costumeKind === 'part' && costumeKinds[index] === 'personal'))
@@ -2145,9 +2168,10 @@ $$('#costume-kinds button').forEach(button => button.addEventListener('click', (
 $('#costume-search').addEventListener('input', renderCostumeCatalog);
 renderCostumeCatalog();
 
-function openCostumePicker(mode) {
+function openCostumePicker(mode, slot = null) {
   if (smartCostumeDrawer.open) return;
   costumeTarget = mode;
+  composeCostumeSlot = mode === 'compose' ? slot : null;
   costumeFromCatalog = false;
   const catalog = $('#view-costumes');
   costumeCatalogMarker = document.createComment('costume catalog position');
@@ -2155,13 +2179,17 @@ function openCostumePicker(mode) {
   $('#smart-costume-list').appendChild(catalog);
   catalog.hidden = false;
   $('#smart-costume-destination').hidden = false;
-  $('#smart-costume-destination strong').textContent = '服装参考图';
+  $('#smart-costume-destination strong').textContent = mode === 'compose'
+    ? ({ identity: '图1', pose: '图2', composeImage3: '图3' }[slot]) : '服装参考图';
   smartCostumeDrawer.showModal();
   $('#smart-costume-title').focus();
   loadSavedCostumes();
 }
 $('#smart-costume-open').addEventListener('click', () => openCostumePicker('smart_pose'));
 $('#edit-costume-open').addEventListener('click', () => openCostumePicker('edit'));
+for (const [number, slot] of [[1, 'identity'], [2, 'pose'], [3, 'composeImage3']]) {
+  $('#compose-image' + number + '-costumes').addEventListener('click', () => openCostumePicker('compose', slot));
+}
 smartCostumeDrawer.addEventListener('close', () => {
   if (!costumeCatalogMarker) return;
   const catalog = $('#view-costumes');
@@ -2270,9 +2298,7 @@ async function costumeFile(index, photo, costume = smartCostumes[index]) {
   const [label, , custom, sprite] = costume;
   if (custom) return fetchMaterialFile(custom, label + '.webp');
   const sheet = new Image();
-  const cssBg = photo ? getComputedStyle(photo).backgroundImage : '';
-  const match = cssBg && cssBg !== 'none' ? cssBg.slice(5, -2) : '';
-  sheet.src = sprite?.[0] || match || '/static/img/costume-placeholder.jpg';
+  sheet.src = sprite?.[0] || getComputedStyle(photo).backgroundImage.slice(5, -2);
   await sheet.decode();
   const canvas = document.createElement('canvas');
   const columns = sprite ? 4 : 3, rows = sprite ? 4 : 2, cell = sprite ? sprite[1] : index;
@@ -2602,11 +2628,21 @@ function renderCostumeSuggestions(rotate = false) {
   }
 }
 
+function costumeSaveDisabled(material) {
+  return Boolean(costumeSaveBusy || !material || (!material.file && !material.fullUrl)
+    || material.libraryRef?.library === 'costume' || material.library === 'costume'
+    || savedCostumeFiles.has(material) || (material.file && savedCostumeFiles.has(material.file)));
+}
+
 function updateCostumeSave() {
   for (const [button, slot] of [['#smart-costume-save', 'smartOutfitImage'], ['#edit-costume-save', 'editOutfit1']]) {
     const file = state[slot]?.file;
     $(button).disabled = costumeSaveBusy || !file || state[slot]?.libraryRef?.library === 'costume' || savedCostumeFiles.has(file);
   }
+  $$('[data-save-lib="costume"]').forEach(button => {
+    const material = state[button.dataset.saveKind];
+    button.disabled = costumeSaveDisabled(material);
+  });
 }
 
 async function uploadCostumeToLibrary(file) {
@@ -2663,48 +2699,68 @@ for (const [prefix, slot] of [['smart-costume', 'smartOutfitImage'], ['edit-cost
   });
 }
 
-async function applyCostumeSelection(detail, fromCatalog, photo, { fromDialog = false } = {}) {
-  if (!detail) return false;
-  const { index, costume } = detail;
-  const textOnly = Boolean(costume[4]);
-  if (textOnly && !costume[1]) {
-    toast('该服装暂无可用描述或参考图', 'warn');
-    return false;
+function applyCatalogCostume(costume, id, file) {
+  openMaterialRecipe();
+  if (costume[4]) {
+    const input = modePromptInput('compose');
+    const line = costume[1].trim();
+    if (!input.value.trimEnd().endsWith(line)) {
+      input.value = [input.value.trimEnd(), line].filter(Boolean).join('\n');
+      savePromptInput('compose');
+      updateHint();
+    }
+    toast('服装提示词已加入自由组合');
+    return;
   }
-  const targetMode = fromCatalog ? (state.mode === 'edit' ? 'edit' : 'smart_pose') : costumeTarget;
-  const file = textOnly ? null : await costumeFile(index, photo, costume);
-  if (fromDialog && (!smartCostumeDialog.open || activeCostume !== detail)) return false;
-  if (fromCatalog) { showView('workbench'); setMode(targetMode); window.scrollTo(0, 0); }
-  if (state.mode !== targetMode) return false;
-  if (textOnly && targetMode === 'edit') {
-    saveMaterialSelection('editOutfit1', null);
-    setEditCostumePrompt(costume[1]);
-  } else if (textOnly) {
-    saveMaterialSelection('smartOutfitImage', null);
-    saveSmartOutfit({ costumePrompt: costume[1] });
-  } else {
-    applyCostumeReference(targetMode, file, costume[1], detail.id, costume[0]);
-  }
+  savedCostumeFiles.add(file);
+  setUpload('composeImage3', file, { library: 'costume', name: id, label: costume[0] });
   renderPreviews();
-  if (fromDialog && smartCostumeDialog.open) smartCostumeDialog.close();
-  if (smartCostumeDrawer.open) smartCostumeDrawer.close();
-  toast(textOnly ? '已应用服装提示词' : '已应用服装参考图');
-  return true;
+  toast('服装已加入自由组合 · 图3');
 }
 
 $('#smart-costume-apply').addEventListener('click', async event => {
   const detail = activeCostume;
   if (!detail) return;
   const fromCatalog = costumeFromCatalog;
-  const { costume } = detail;
+  const { index, costume } = detail;
+  const targetMode = fromCatalog ? 'compose' : costumeTarget;
+  const targetSlot = composeCostumeSlot;
   const button = event.currentTarget;
   button.disabled = true;
   try {
-    await applyCostumeSelection(detail, fromCatalog, $('#smart-costume-photo'), { fromDialog: true });
+    const textOnly = costume[4];
+    const file = textOnly ? null : await costumeFile(index, $('#smart-costume-photo'), costume);
+    if (!smartCostumeDialog.open || activeCostume !== detail) return;
+    if (fromCatalog) {
+      applyCatalogCostume(costume, detail.id, file);
+      smartCostumeDialog.close();
+      return;
+    }
+    if (state.mode !== targetMode) return;
+    if (targetMode === 'compose') {
+      if (textOnly || !['identity', 'pose', 'composeImage3'].includes(targetSlot)) {
+        throw new Error('请选择带参考图的服装素材');
+      }
+      savedCostumeFiles.add(file);
+      setUpload(targetSlot, file, { library: 'costume', name: detail.id, label: costume[0] });
+      renderPicks();
+    } else if (textOnly && targetMode === 'edit') {
+      saveMaterialSelection('editOutfit1', null);
+      setEditCostumePrompt(costume[1]);
+    } else if (textOnly) {
+      saveMaterialSelection('smartOutfitImage', null);
+      saveSmartOutfit({ costumePrompt: costume[1] });
+    } else {
+      applyCostumeReference(targetMode, file, costume[1], detail.id, costume[0]);
+    }
+    renderPreviews();
+    smartCostumeDialog.close();
+    if (smartCostumeDrawer.open) smartCostumeDrawer.close();
+    toast(textOnly ? '已应用服装提示词' : '已应用服装参考图');
   } catch (error) {
     toast('服装导入失败：' + error.message);
   } finally {
-    button.disabled = Boolean(costume[4] && !costume[1]);
+    button.disabled = Boolean(costume[4] && ((!fromCatalog && targetMode === 'compose') || !costume[1]));
   }
 });
 renderCostumeSuggestions();
@@ -3010,6 +3066,10 @@ function renderMaterialSlot(prefix, current, actionsId = prefix + '-actions') {
   $('#' + prefix + '-drop').hidden = hasImage;
   $('#' + prefix + '-preview-actions').hidden = !hasImage;
   $$('#' + actionsId + ' button[data-save-kind]').forEach(button => {
+    if (button.dataset.saveLib === 'costume') {
+      button.disabled = costumeSaveDisabled(current);
+      return;
+    }
     const crossLibrary = state.mode === 'compose' && ['identity', 'pose'].includes(button.dataset.saveKind)
       && current?.type === 'ref' && current.library !== button.dataset.saveLib;
     button.disabled = (!current?.file && !crossLibrary) || current?.libraryRef?.library === button.dataset.saveLib;
@@ -3063,6 +3123,26 @@ function renderPreviews() {
       e.stopPropagation();
       const cur = state[b.dataset.saveKind];
       if (!cur || b.disabled) return;
+      if (b.dataset.saveLib === 'costume') {
+        if (costumeSaveBusy || savedCostumeFiles.has(cur) || (cur.file && savedCostumeFiles.has(cur.file))) return;
+        costumeSaveBusy = true;
+        updateCostumeSave();
+        try {
+          const file = cur.file || await fetchMaterialFile(cur.fullUrl, cur.name || 'costume.webp');
+          await uploadCostumeToLibrary(file);
+          savedCostumeFiles.add(file);
+          savedCostumeFiles.add(cur);
+          toast('已加入个人服装库');
+        } catch (error) {
+          toast('保存服装失败：' + error.message);
+        } finally {
+          costumeSaveBusy = false;
+          renderPicks();
+          renderPreviews();
+          updateCostumeSave();
+        }
+        return;
+      }
       if (cur.file) { await uploadLibrary(b.dataset.saveLib, cur.file); return; }
       b.disabled = true;
       try {
@@ -3641,8 +3721,8 @@ async function loadPortraits() {
     state.portraitsFailed = state.portraits.length === 0;
     state.faceswapSuggest = [];
     state.identitySuggest = [];
+    renderAvatarTabs();
   }
-  renderAvatarTabs();
   renderPortraits($('#avatar-search').value || '');
 }
 
@@ -3757,16 +3837,10 @@ function renderPortraits(filter) {
       `<button class="use">+ 加入配方</button>`;
     const pick = () => {
       if (materialPicker?.view === 'avatars') { selectMaterial(p, 'avatars'); return; }
-      if (state.mode === 'faceswap') {
-        setFsIdentityRef(p);
-      } else {
-        if (state.mode !== 'compose' && state.mode !== 'smart_pose') setMode('compose');
-        setIdentityRef(p);
-      }
+      openMaterialRecipe();
+      setIdentityRef(p);
       renderPicks();
-      showView('workbench');
-      window.scrollTo(0, 0);
-      toast('已将「' + p.label + '」加入配方');
+      toast('头像已加入自由组合 · 图1');
     };
     const image = d.querySelector('img');
     enableMaterialZoomKey(image, p.label);
@@ -3807,7 +3881,6 @@ function renderPager(box, total, page, pageSize, go) {
 }
 $('#avatar-search').addEventListener('input', e => { state.avatarPage = 1; renderPortraits(e.target.value); });
 $('#avatar-hairstyle').addEventListener('change', () => { state.avatarPage = 1; renderPortraits($('#avatar-search').value || ''); });
-
 let avatarResizeTimer = null;
 window.addEventListener('resize', () => {
   if (state.view !== 'avatars' && materialPicker?.view !== 'avatars') return;
@@ -4217,13 +4290,10 @@ function renderPosesScr(filter) {
         selectMaterial({ ...r, label: title, view: currentViewLabel() }, 'poses');
         return;
       }
-      const label = description();
-      if (state.mode !== 'compose' && state.mode !== 'smart_pose') setMode('compose');
-      setPoseRef({ name: r.name, label, view: currentViewLabel(), category: r.category });
+      openMaterialRecipe();
+      setPoseRef({ name: r.name, label: description(), view: currentViewLabel(), category: r.category });
+      toast('姿势已加入自由组合 · 图2');
       renderPicks();
-      showView('workbench');
-      window.scrollTo(0, 0);
-      toast('已将「' + label + '」加入配方');
     };
     use.onclick = (e) => { e.stopPropagation(); pick(); };
     enableMaterialZoomKey(img, title);
@@ -4281,7 +4351,7 @@ async function loadVnccsPoses() {
     state.vnccsRepo = prefer ? prefer.key : '';
   }
   if (!state.vnccsGroups.length) {
-    box.innerHTML = '<div class="empty">VNCCS 姿势库加载失败（服务器 data/vnccs_poses 为空或不可读）</div>';
+    box.innerHTML = '<div class="empty">VNCCS 姿势库加载失败（需要 AutoDL 实例在线）</div>';
     return;
   }
   renderVnccsRepoButtons();
@@ -4349,14 +4419,13 @@ async function useVnccsPose(it) {
   }
   try {
     toast('正在取回姿势…');
-    const imported = await importVnccsRef(it);
-    if (state.mode !== 'compose' && state.mode !== 'smart_pose') setMode('compose');
-    setPoseRef(imported);
+    const ref = await importVnccsRef(it);
+    if (state.view !== 'poses') return;
+    openMaterialRecipe();
+    setPoseRef(ref);
     renderPicks();
-    showView('workbench');
-    window.scrollTo(0, 0);
-    toast('已将「' + imported.label + '」加入配方');
-  } catch (e) { toast('选择失败：' + e.message, 'warn'); }
+    toast('姿势已加入自由组合 · 图2');
+  } catch (e) { toast('选择失败：' + e.message); }
 }
 function applyPoseSource() {
   const vn = state.poseSource === 'vnccs';
@@ -4933,7 +5002,6 @@ async function applyLoadedPrompt(p, text, targetMode = null, negative) {
   if (mode !== state.mode) setMode(mode, p.generation_preset !== 'keep');
   const preset = await applyPromptGenerationPreset(p, mode);
   showView('workbench');
-  window.scrollTo(0, 0);
   revealGenerateButton();
   toast('已载入：' + p.title + preset);
 }
@@ -5023,9 +5091,9 @@ function createPromptCard(p, onOpen, withActions = false) {
     addLibraryCardActions(card, 'prompt', p.name, {
       scope: p.library_scope,
       detail: () => onOpen(card),
-      apply: () => loadPrompt(p),
-      edit: canEdit ? async () => { await onOpen(card); if (promptDrawerSelection) $('#prompt-drawer-edit').click(); } : null,
-      remove: canEdit ? async () => { await onOpen(card); if (promptDrawerSelection) { $('#prompt-drawer-edit').click(); $('#pd-edit-delete').click(); } } : null,
+      apply: () => loadPrompt(p, 'compose'),
+      edit: canEdit ? async () => { await onOpen(card); $('#prompt-drawer-edit').click(); } : null,
+      remove: canEdit ? async () => { await onOpen(card); $('#prompt-drawer-edit').click(); $('#pd-edit-delete').click(); } : null,
     });
   }
   return card;
@@ -5737,7 +5805,7 @@ $('#prompt-drawer-apply').addEventListener('click', async () => {
   const { prompt, text, negative } = promptDrawerSelection;
   if (promptDrawerFromCatalog) {
     promptDrawer.close();
-    await applyLoadedPrompt(prompt, text, null, negative);
+    await applyLoadedPrompt(prompt, text, 'compose', negative);
     return;
   }
   const mode = promptDrawerMode;
@@ -7730,7 +7798,7 @@ function historyTile(row, navList, navIndex) {
     '<div class="history-tile-info"><div class="history-tile-heading"><b class="history-title"></b></div><div class="history-tile-footer">' +
       '<span class="history-time"><svg class="studio-icon" aria-hidden="true"><use href="#studio-clock"></use></svg></span>' +
       '<button type="button" class="history-heart" aria-label="收藏" title="收藏"><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg></button>' +
-      '<details class="history-tile-menu"><summary aria-label="作品操作" title="作品操作">···</summary>' +
+      '<details class="history-tile-menu"><summary aria-label="作品操作" title="作品操作"></summary>' +
       '<div><button type="button" data-meta>查看详情</button><button type="button" data-delete>删除作品</button></div></details></div></div>';
   const preview = tile.querySelector('.history-photo-open');
   preview.querySelector('img').src = outputThumbUrl(row.file);
@@ -7776,13 +7844,7 @@ function historyTile(row, navList, navIndex) {
     syncSelected();
     updateHistoryBatch();
   };
-  const menu = tile.querySelector('.history-tile-menu');
-  menu.addEventListener('toggle', () => {
-    if (!menu.open) return;
-    document.querySelectorAll('.history-tile-menu[open]').forEach(other => {
-      if (other !== menu) other.open = false;
-    });
-  });
+  const menu = tile.querySelector('details');
   tile.querySelector('[data-meta]').onclick = () => { menu.open = false; open(); };
   tile.querySelector('[data-delete]').onclick = async () => {
     menu.open = false;
@@ -8329,7 +8391,7 @@ function loadProfile() {
   const loggedIn = Boolean(currentUser);
   const shortName = loggedIn ? shortAccountName(currentUser) : '';
   const nickname = String(profile.nickname || (loggedIn ? shortName : ''));
-  $('#profile-nickname').value = nickname;
+  if (!$('#profile-fields').open) $('#profile-nickname').value = nickname;
   $('#profile-username').value = loggedIn ? (currentUser.display_name || shortName) : (profile.username || '本机用户');
   $('#profile-email').value = loggedIn ? (currentUser.email || '') : (profile.email || '');
   $('#profile-email').placeholder = ($('#profile-email').value) ? '' : '未绑定';
@@ -8340,21 +8402,16 @@ function loadProfile() {
   role.hidden = !roleText;
   role.textContent = roleText;
   $('#profile-password-shortcut').disabled = !loggedIn;
-  $('#profile-bind-shortcut').disabled = !loggedIn;
   const fallbackChar = (nickname || shortName || '未').slice(0, 1).toUpperCase();
   applyAvatarView($('#profile-avatar'), profile.avatar, fallbackChar);
   const statusText = !loggedIn ? '未登录'
     : currentUser.status === 'active' ? '已登录'
-    : currentUser.status === 'pending'
-      ? (!currentUser.email_verified ? '待验证邮箱（验证后自动开通并送 10 积分）' : '待审核')
-      : '已封禁';
+    : currentUser.status === 'pending' ? '待验证邮箱' : '已封禁';
   $('#profile-user-id').textContent = loggedIn
     ? `#${currentUser.id}${currentUser.role === 'admin' ? ' · 管理员' : ''}`
     : '—';
   $('#profile-user-id').hidden = !loggedIn;
   $('#profile-status').textContent = statusText;
-  const loginBtn = $('#profile-login');
-  if (loginBtn) loginBtn.hidden = loggedIn;
   const chpwdBtn = $('#profile-change-password');
   if (chpwdBtn) chpwdBtn.disabled = !loggedIn;
   const chpwdText = $('#profile-password-text');
@@ -8377,16 +8434,13 @@ function loadProfile() {
 function renderMemberRows() {
   const member = isMember();
   const adultBtn = $('#profile-adult');
-  const hint = $('#profile-member-hint');
   if (!adultBtn) return;
   const adultOn = member && adultAccessAllowed() && adultUnlocked;
-  adultBtn.disabled = !member;
+  adultBtn.disabled = !currentUser;
+  if (member) adultBtn.removeAttribute('aria-haspopup');
+  else adultBtn.setAttribute('aria-haspopup', 'dialog');
   adultBtn.setAttribute('aria-checked', String(adultOn));
   $('#profile-adult-text').textContent = adultOn ? '开' : '关';
-  if (hint) {
-    hint.hidden = !member || adultAccessAllowed();
-    hint.textContent = hint.hidden ? '' : '首次开启需确认年满 18 岁。';
-  }
   renderMemberApply();
   renderInviteRow();
 }
@@ -8396,15 +8450,12 @@ function renderMemberApply() {
   if (!banner || !btn) return;
   const loggedIn = Boolean(currentUser);
   const member = isMember();
-  const state = currentUser?.member_request || {};
-  const pending = state.status === 'pending';
-  banner.hidden = !loggedIn || member;
+  $('#membership-showcase').dataset.member = String(member);
+  $('#profile-member-title').textContent = member ? 'ArtCat 普通会员' : '普通会员权益';
+  $('#profile-member-state').hidden = !member;
+  banner.hidden = !loggedIn;
   btn.disabled = false;
-  btn.textContent = '¥9.99 开通会员';
-  const text = $('#profile-member-apply-text');
-  if (text) {
-    text.textContent = '一次开通，长期有效 · 生图和视频按积分计费';
-  }
+  btn.textContent = member ? '查看会员权益' : '查看权益详情';
   renderHudMember();
 }
 function focusMemberApplication() {
@@ -8415,19 +8466,18 @@ function focusMemberApplication() {
   if (applyButton && !applyButton.disabled) applyButton.focus({ preventScroll: true });
 }
 function renderHudMember() {
-  const btn = $('#hud-member');
-  if (!btn) return;
-  $('#hud-vip').hidden = !currentUser?.is_member;
   const loggedIn = Boolean(currentUser);
   const member = isMember();
-  const pending = currentUser?.member_request?.status === 'pending';
-  btn.hidden = !loggedIn || member;
-  btn.disabled = pending;
-  const text = $('#hud-member-text');
-  if (text) text.textContent = pending ? '会员审核中' : '获取会员';
-  btn.title = member ? '你已经是会员'
-    : pending ? '申请已提交，等管理员通过'
-    : '查看会员权益并购买开通';
+  $('#hud-vip').hidden = !member;
+  $('#account-member-status').textContent = currentUser?.role === 'admin' ? '管理员' : member ? '普通会员' : '普通用户';
+  const card = $('#sidebar-member-card');
+  card.hidden = !loggedIn;
+  card.dataset.member = String(member);
+  $('#sidebar-member-caption').textContent = member ? '当前已开通' : '一次性开通';
+  $('#sidebar-member-price').hidden = member;
+  $('#sidebar-member-action').textContent = member ? '查看会员权益' : '了解会员权益';
+  $('#sidebar-member-open').title = '查看普通会员权益';
+  $('#sidebar-member-open').setAttribute('aria-label', $('#sidebar-member-open').title);
 }
 // 兑换码仅用于赠送积分；账号通过邮箱验证激活。
 function renderInviteRow() {
@@ -8508,7 +8558,9 @@ function loadSettings(includeUsage = true) {
   const iid = localStorage.getItem('studio.instance');
   if (iid) $('#set-instance').value = iid;
 }
-$('#profile-save').addEventListener('click', () => {
+const profileDialog = $('#profile-fields');
+$('#edit-profile-form').addEventListener('submit', event => {
+  event.preventDefault();
   const nickname = $('#profile-nickname').value.trim().slice(0, 40);
   const profile = readLocalProfile();
   profile.nickname = nickname;
@@ -8516,25 +8568,18 @@ $('#profile-save').addEventListener('click', () => {
     localStorage.setItem(profileStorageKey(), JSON.stringify(profile));
     loadProfile();
     renderAccount();
-    $('#profile-fields').hidden = true;
-    $('#profile-edit').setAttribute('aria-expanded', 'false');
-    $('#profile-edit').focus({ preventScroll: true });
+    profileDialog.close();
     toast('个人资料已保存');
-  } catch (e) { toast('保存失败：' + e.message); }
+  } catch (e) { $('#profile-edit-error').textContent = '保存失败，请稍后重试。'; }
 });
-$('#profile-edit').addEventListener('click', event => {
-  const fields = $('#profile-fields');
-  fields.hidden = !fields.hidden;
-  event.currentTarget.setAttribute('aria-expanded', String(!fields.hidden));
-  if (!fields.hidden) $('#profile-nickname').focus();
+$('#profile-edit').addEventListener('click', () => {
+  if (!currentUser) return showAuthGate();
+  $('#profile-edit-error').textContent = '';
+  $('#profile-nickname').value = $('#profile-overview-name').textContent;
+  profileDialog.showModal();
+  $('#profile-nickname').focus();
 });
 $('#profile-password-shortcut').addEventListener('click', () => $('#profile-change-password').click());
-$('#profile-bind-shortcut').addEventListener('click', () => {
-  const security = $('#profile-security-card');
-  security.scrollIntoView({ block: 'start' });
-  (security.querySelector('[data-bind-provider]:not([hidden]):enabled') || security).focus({ preventScroll: true });
-});
-$('#profile-login').addEventListener('click', () => showAuthGate());
 $('#profile-avatar-pick').addEventListener('click', () => $('#profile-avatar-file').click());
 $('#profile-avatar-file').addEventListener('change', () => {
   const file = $('#profile-avatar-file').files[0];
@@ -8730,6 +8775,9 @@ $('#set-env-go').addEventListener('click', startEnv);
 
 
 function renderCreditCenter() {
+  for (const item of $$('.profile-rates [data-credit-rate]')) {
+    item.textContent = generationCreditRates[item.dataset.creditRate];
+  }
   const credits = currentUser ? currentUser.credits.toLocaleString('zh-CN') : '—';
   $('#profile-credits').textContent = credits;
   $('#profile-overview-credits').textContent = credits;
@@ -8868,6 +8916,17 @@ async function refreshNowPayBalance() {
     return balanceStatus;
 }
 
+function showRechargeVerification(required) {
+  const panel = $('#nowpay-verification');
+  panel.hidden = !required;
+  if (!required) {
+    $('#nowpay-email-feedback').hidden = true;
+    return;
+  }
+  $('#nowpay-verify-address').textContent = currentUser?.email || '请先确认当前账号的邮箱地址。';
+  $('#nowpay-checkout').hidden = true;
+}
+
 async function refreshNowPay() {
   if (nowpayLoading || nowpayCreatingPurchase) return;
   nowpayLoading = true;
@@ -8901,8 +8960,8 @@ async function refreshNowPay() {
     }
     $('#nowpay-packages').disabled = result.requires_email_verification;
     $('#nowpay-buy').disabled = result.requires_email_verification || !chosen;
-    $('#nowpay-verify-email').hidden = !result.requires_email_verification;
-    status.textContent = result.requires_email_verification ? '购买前请验证当前账号的邮箱。' :
+    showRechargeVerification(result.requires_email_verification);
+    status.textContent = result.requires_email_verification ? '' :
       result.catalog_stale ? '暂时显示上次确认的档位，购买时会重新校验。' :
       result.options.length ? '' : '暂无可购买的档位。';
   }).catch(error => { status.textContent = error.message; });
@@ -8927,6 +8986,7 @@ function openNowPay() {
   }
   const dialog = $('#nowpay-dialog');
   if (!dialog.open) {
+    showRechargeVerification(currentUser?.email_verified === false);
     $('#nowpay-balance-label').textContent = nowpayPoints ? '可用积分' : '可用次数';
     $('#nowpay-balance-unit').textContent = nowpayPoints ? '积分' : '次';
     setNowPayBalance(nowpayPoints ? currentUser?.credits : null);
@@ -8974,7 +9034,10 @@ async function createNowPayPurchase(skuId) {
   } catch (error) {
     if (error.code === 'NOW_PAY_PURCHASE_LINK_INVALID') nowpayPurchases.delete(skuId);
     emailRequired = error.code === 'email_unverified';
-    if (emailRequired) $('#nowpay-verify-email').hidden = false;
+    if (emailRequired) {
+      showRechargeVerification(true);
+      $('#nowpay-verify-email').focus();
+    }
     status.textContent = error.message;
   } finally {
     nowpayCreatingPurchase = false;
@@ -9004,17 +9067,49 @@ async function initNowPay() {
   }
 }
 
+let verificationUntil = 0;
+let verificationHourly = false;
+let verificationPending = false;
+let verificationTimer;
+function renderVerificationWait() {
+  clearTimeout(verificationTimer);
+  const seconds = Math.max(0, Math.ceil((verificationUntil - Date.now()) / 1000));
+  const countdown = seconds > 60 ? Math.floor(seconds / 60) + '分' + seconds % 60 + '秒' : seconds + '秒';
+  const label = verificationPending ? '发送中…' : !seconds ? '发送验证邮件' :
+    (verificationHourly ? '已达上限 · ' : '') + countdown + '后重发';
+  for (const id of ['profile-verify-email', 'nowpay-verify-email', 'invite-redeem-verify']) {
+    const button = document.getElementById(id);
+    const verified = Boolean(currentUser?.email_verified);
+    button.disabled = verified || verificationPending || seconds > 0;
+    (id === 'profile-verify-email' ? $('#profile-verify-email-state') : button).textContent = verified ? '已验证' : label;
+  }
+  if (seconds) verificationTimer = setTimeout(renderVerificationWait, 1000);
+}
+function setVerificationWait(wait) {
+  if (!wait?.retry_after) return;
+  verificationUntil = Date.now() + wait.retry_after * 1000;
+  verificationHourly = wait.hourly;
+  renderVerificationWait();
+}
 async function sendEmailVerification(button, status) {
-  button.disabled = true;
+  if (button.disabled || verificationPending || Date.now() < verificationUntil) return;
+  verificationPending = true;
+  renderVerificationWait();
   status.hidden = false;
+  status.dataset.state = 'sending';
   status.textContent = '正在发送验证邮件…';
   try {
     const result = await api('/api/auth/verify-email/send', { method: 'POST' });
-    status.textContent = result.message;
+    setVerificationWait(result);
+    status.dataset.state = 'sent';
+    status.textContent = result.message || '请打开邮件中的链接完成验证。';
   } catch (error) {
-    status.textContent = error.message;
+    setVerificationWait(error);
+    status.dataset.state = 'error';
+    status.textContent = error.hourly ? '已达每小时发送上限，请先查看收件箱和垃圾邮件。' : error.message;
   } finally {
-    button.disabled = false;
+    verificationPending = false;
+    renderVerificationWait();
   }
 }
 
@@ -9024,13 +9119,14 @@ async function loadAccountSecurity() {
     const emailButton = $('#profile-verify-email');
     emailButton.hidden = !settings.email_enabled;
     emailButton.disabled = currentUser.email_verified;
-    $('#profile-verify-email-state').textContent = currentUser.email_verified
-      ? '已验证'
-      : (currentUser.status === 'pending' ? '验证并领 10 积分' : '发送验证邮件');
+    emailButton.classList.toggle('security-confirmed', Boolean(currentUser.email_verified));
+    if (settings.verification_wait?.retry_after) setVerificationWait(settings.verification_wait);
+    else renderVerificationWait();
     for (const button of $$('[data-bind-provider]')) {
       const provider = button.dataset.bindProvider;
       button.hidden = !settings.providers.includes(provider) && !settings.linked.includes(provider);
       button.disabled = settings.linked.includes(provider);
+      button.classList.toggle('security-confirmed', button.disabled);
       button.querySelector('em').textContent = button.disabled ? '已绑定' : '绑定';
     }
   } catch {
@@ -9040,11 +9136,15 @@ async function loadAccountSecurity() {
 
 const bindingDialog = $('#oauth-bind-dialog');
 const bindingStatus = $('#oauth-bind-status');
-$('#oauth-bind-close').addEventListener('click', () => bindingDialog.close());
+bindingDialog.addEventListener('close', () => $('#oauth-bind-form').reset());
 for (const button of $$('[data-bind-provider]')) {
   button.addEventListener('click', () => {
     bindingDialog.dataset.provider = button.dataset.bindProvider;
-    $('#oauth-bind-title').textContent = '绑定 ' + button.querySelector('span').textContent;
+    const name = button.querySelector('.settings-link-main').textContent.trim();
+    $('#oauth-bind-title').textContent = '绑定 ' + name;
+    $('#oauth-bind-description').textContent = (currentUser.has_password
+      ? '绑定后可用 ' + name + ' 登录 ArtCat。请先用 ArtCat 密码确认身份，再前往 ' + name + ' 授权。'
+      : '请在登录 ArtCat 后 10 分钟内发起绑定。') + '两个账号的邮箱须一致。';
     $('#oauth-bind-form').reset();
     $('#oauth-bind-password-field').hidden = !currentUser.has_password;
     $('#oauth-bind-password').required = currentUser.has_password;
@@ -9055,6 +9155,7 @@ for (const button of $$('[data-bind-provider]')) {
 $('#oauth-bind-form').addEventListener('submit', async event => {
   event.preventDefault();
   const button = $('#oauth-bind-submit');
+  bindingDialog.setAttribute('aria-busy', 'true');
   button.disabled = true;
   bindingStatus.textContent = '';
   try {
@@ -9068,6 +9169,7 @@ $('#oauth-bind-form').addEventListener('submit', async event => {
   } catch (error) {
     bindingStatus.textContent = error.message;
   } finally {
+    bindingDialog.removeAttribute('aria-busy');
     button.disabled = false;
   }
 });
@@ -9075,8 +9177,7 @@ $('#oauth-bind-form').addEventListener('submit', async event => {
 function showAccountSecurityResult() {
   const url = new URL(location.href);
   const binding = url.searchParams.get('oauth_bind');
-  const verifyPrompt = url.searchParams.get('verify_email_prompt');
-  if (!binding && !url.searchParams.has('email_verified') && !verifyPrompt) return;
+  if (!binding && !url.searchParams.has('email_verified')) return;
   const messages = {
     linked: '第三方账号绑定成功。',
     denied: '已取消绑定。',
@@ -9086,41 +9187,42 @@ function showAccountSecurityResult() {
   };
   url.searchParams.delete('email_verified');
   url.searchParams.delete('oauth_bind');
-  url.searchParams.delete('verify_email_prompt');
   history.replaceState(history.state, '', url);
   showView('settings');
-  const status = $('#profile-security-status');
+  const status = binding ? $('#profile-security-status') : $('#profile-email-feedback');
+  status.dataset.state = !binding || binding === 'linked' ? 'sent' : 'error';
   status.hidden = false;
-  if (verifyPrompt) {
-    status.textContent = verifyPrompt === 'sent'
-      ? '验证邮件已发送到你的邮箱，打开邮件中的链接确认即可自动开通账号并获赠 10 积分。'
-      : '请点击上方「邮箱验证」发送验证邮件，确认后即可自动开通账号并获赠 10 积分。';
-    $('#profile-security-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    return;
-  }
-  status.textContent = binding ? (messages[binding] || '暂未完成绑定，请重试。')
-    : (currentUser?.status === 'active'
-      ? `邮箱验证成功，账号已开通，当前可用 ${currentUser.credits} 积分。`
-      : '邮箱验证成功。');
+  status.textContent = binding ? (messages[binding] || '暂未完成绑定，请重试。') : '邮箱验证成功。';
 }
 
 $('#nowpay-open').addEventListener('click', openNowPay);
-const nowpayDialog = $('#nowpay-dialog');
-let nowpayBackdropPressed = false;
-function isNowPayBackdrop(event) {
-  if (event.target !== nowpayDialog) return false;
-  const rect = nowpayDialog.getBoundingClientRect();
-  return event.clientX < rect.left || event.clientX >= rect.right
-    || event.clientY < rect.top || event.clientY >= rect.bottom;
+function enableDialogDismiss(dialog) {
+  let pressedOutside = false;
+  const pending = () => dialog.getAttribute('aria-busy') === 'true';
+  dialog.addEventListener('click', event => {
+    if (pending()) event.stopImmediatePropagation();
+  }, true);
+  dialog.addEventListener('cancel', event => { if (pending()) event.preventDefault(); });
+  function outside(event) {
+    if (event.target !== dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX >= rect.right ||
+      event.clientY < rect.top || event.clientY >= rect.bottom;
+  }
+  dialog.addEventListener('pointerdown', event => {
+    pressedOutside = event.button === 0 && outside(event);
+  });
+  dialog.addEventListener('pointercancel', () => { pressedOutside = false; });
+  dialog.addEventListener('click', event => {
+    if ((pressedOutside && outside(event)) || event.target.closest('[data-dismiss]')) dialog.close();
+    pressedOutside = false;
+  });
 }
-nowpayDialog.addEventListener('pointerdown', event => {
-  nowpayBackdropPressed = event.button === 0 && isNowPayBackdrop(event);
-});
-nowpayDialog.addEventListener('pointercancel', () => { nowpayBackdropPressed = false; });
-nowpayDialog.addEventListener('click', event => {
-  if (nowpayBackdropPressed && isNowPayBackdrop(event)) nowpayDialog.close();
-  nowpayBackdropPressed = false;
-});
+for (const id of ['nowpay-dialog', 'credit-history-dialog', 'profile-fields', 'logout-dialog',
+                  'adult-ack-dialog', 'delete-account-dialog', 'oauth-bind-dialog',
+                  'change-password-dialog', 'sessions-dialog', 'session-confirm', 'member-benefits-dialog', 'member-purchase-dialog']) {
+  enableDialogDismiss(document.getElementById(id));
+}
 $('#nowpay-refresh').addEventListener('click', refreshNowPay);
 $('#nowpay-buy').addEventListener('click', () => {
   const option = $('#nowpay-options input:checked');
@@ -9136,11 +9238,12 @@ $('#nowpay-qr').addEventListener('error', event => {
   $('#nowpay-scan-label').textContent = '二维码加载失败，请重新获取。';
 });
 $('#nowpay-verify-email').addEventListener('click', event =>
-  sendEmailVerification(event.currentTarget, $('#nowpay-status')));
+  sendEmailVerification(event.currentTarget, $('#nowpay-email-feedback')));
 $('#profile-verify-email').addEventListener('click', event =>
-  sendEmailVerification(event.currentTarget, $('#profile-security-status')));
+  sendEmailVerification(event.currentTarget, $('#profile-email-feedback')));
 window.addEventListener('focus', () => {
-  if (nowpayEnabled && $('#nowpay-dialog').open && !$('#nowpay-checkout').hidden) refreshNowPay();
+  if (nowpayEnabled && $('#nowpay-dialog').open &&
+      (!$('#nowpay-checkout').hidden || !$('#nowpay-verification').hidden)) refreshNowPay();
 });
 
 function showAuthGate() {
@@ -9162,7 +9265,7 @@ function renderAccount() {
   const shownName = String(profile.nickname || shortAccountName(currentUser) || currentUser.email);
   const creditsText =
     currentUser.status === 'active' ? String(currentUser.credits) :
-    currentUser.status === 'pending' ? (currentUser.email_verified ? '待审核' : '待验证邮箱') : '已封禁';
+    currentUser.status === 'pending' ? '请验证邮箱激活账号' : '已封禁';
   $('#account-email').textContent = shownName;
   $('#hud-account-name').textContent = shownName;
   const creditsEl = $('#account-credits');
@@ -9227,12 +9330,29 @@ $('#auth-form').addEventListener('submit', async event => {
   }
 });
 
-async function logoutAccount() {
-  await fetch('api/auth/logout', { method: 'POST' });
-  window.location.reload();
+const logoutDialog = $('#logout-dialog');
+function requestLogout() {
+  $('#account-card').open = false;
+  $('#logout-error').textContent = '';
+  logoutDialog.showModal();
+  logoutDialog.querySelector('.mini').focus();
 }
-$('#account-logout').addEventListener('click', logoutAccount);
-$('#profile-logout').addEventListener('click', logoutAccount);
+$('#account-logout').addEventListener('click', requestLogout);
+$('#profile-logout').addEventListener('click', requestLogout);
+$('#logout-confirm').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  logoutDialog.setAttribute('aria-busy', 'true');
+  try {
+    const response = await fetch('api/auth/logout', { method: 'POST' });
+    if (!response.ok) throw new Error();
+    window.location.reload();
+  } catch {
+    logoutDialog.removeAttribute('aria-busy');
+    $('#logout-error').textContent = '退出失败，请稍后重试。';
+    button.disabled = false;
+  }
+});
 
 /* ---------- 注销账号 ---------- */
 // 两步确认：密码 + 把自己的邮箱打一遍。删除不可恢复，误点代价太大。
@@ -9254,6 +9374,8 @@ function openDeleteAccountDialog() {
 function closeDeleteAccountDialog() {
   const dlg = $('#delete-account-dialog');
   if (dlg?.open) dlg.close();
+}
+function clearDeletionFields() {
   if ($('#del-account-password')) $('#del-account-password').value = '';
   if ($('#del-account-email')) $('#del-account-email').value = '';
   if ($('#del-account-error')) $('#del-account-error').textContent = '';
@@ -9261,9 +9383,7 @@ function closeDeleteAccountDialog() {
 $('#profile-delete-account').addEventListener('click', openDeleteAccountDialog);
 $('#del-account-close').addEventListener('click', closeDeleteAccountDialog);
 $('#del-account-cancel').addEventListener('click', closeDeleteAccountDialog);
-$('#delete-account-dialog').addEventListener('click', event => {
-  if (event.target === $('#delete-account-dialog')) closeDeleteAccountDialog();
-});
+$('#delete-account-dialog').addEventListener('close', clearDeletionFields);
 $('#del-account-confirm').addEventListener('click', async () => {
   const btn = $('#del-account-confirm');
   const errEl = $('#del-account-error');
@@ -9274,6 +9394,7 @@ $('#del-account-confirm').addEventListener('click', async () => {
     return;
   }
   btn.disabled = true;
+  document.getElementById('delete-account-dialog').setAttribute('aria-busy', 'true');
   try {
     await api('api/auth/delete-account', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -9285,6 +9406,7 @@ $('#del-account-confirm').addEventListener('click', async () => {
   } catch (e) {
     errEl.textContent = e.message;
   } finally {
+    document.getElementById('delete-account-dialog').removeAttribute('aria-busy');
     btn.disabled = false;
   }
 });
@@ -9322,9 +9444,7 @@ $('#profile-change-password').addEventListener('click', () => {
 });
 $('#chpwd-close').addEventListener('click', closeChangePasswordDialog);
 $('#chpwd-cancel').addEventListener('click', closeChangePasswordDialog);
-$('#change-password-dialog').addEventListener('click', event => {
-  if (event.target === $('#change-password-dialog')) closeChangePasswordDialog();
-});
+$('#change-password-dialog').addEventListener('close', () => $('#chpwd-form').reset());
 /* 密码强度预检：与后端 password_problem 同规则。前端只负责给提示，后端才是门。 */
 const PWD_MIN = 8;
 const WEAK_PASSWORDS = new Set([
@@ -9527,6 +9647,7 @@ async function loadSessions() {
       btn.addEventListener('click', async () => {
         btn.disabled = true;
         try {
+          if (!await confirmSessionExit('确定退出 ' + deviceLabel(row.user_agent) + ' 吗？该设备需要重新登录。')) { btn.disabled = false; return; }
           await api('api/auth/sessions/revoke', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -9559,10 +9680,14 @@ async function submitAdultAck() {
   const err = $('#adult-ack-error');
   err.textContent = '';
   btn.disabled = true;
+  document.getElementById('adult-ack-dialog').setAttribute('aria-busy', 'true');
   try {
-    const res = await api('api/adult/ack', { method: 'POST' });
-    if (!res.adult_access) throw new Error('暂时无法开启无审查内容。');
-    currentUser.adult_access = true;
+    if (!isMember()) return;
+    if (!adultAccessAllowed()) {
+      const res = await api('api/adult/ack', { method: 'POST' });
+      if (!res.adult_access) throw new Error('暂时无法开启无审查内容。');
+      currentUser.adult_access = true;
+    }
     $('#adult-ack-dialog').close();
     setAdultVisibility(true);
     refreshAdultCatalogs().catch(() => {});
@@ -9570,26 +9695,24 @@ async function submitAdultAck() {
   } catch (e) {
     err.textContent = e.message || '确认失败，请稍后重试';
   } finally {
+    document.getElementById('adult-ack-dialog').removeAttribute('aria-busy');
     btn.disabled = false;
   }
 }
 
 $('#profile-adult').addEventListener('click', () => {
-  if (!isMember()) return;
-  if (!adultAccessAllowed()) {
-    // 资格齐了但还没确认过 18+：先过声明，服务端才会放行
+  if (!isMember()) return showBenefits(1, true);
+  if (!adultUnlocked) {
     $('#adult-ack-error').textContent = '';
     $('#adult-ack-dialog').showModal();
+    $('#adult-ack-cancel').focus();
     return;
   }
-  setAdultVisibility(!adultUnlocked);
-  toast(adultUnlocked ? '已开启无审查内容' : '已隐藏无审查内容', 'ok');
+  setAdultVisibility(false);
+  toast('已隐藏无审查内容', 'ok');
 });
 $('#adult-ack-close').addEventListener('click', () => $('#adult-ack-dialog').close());
 $('#adult-ack-cancel').addEventListener('click', () => $('#adult-ack-dialog').close());
-$('#adult-ack-dialog').addEventListener('click', event => {
-  if (event.target === $('#adult-ack-dialog')) $('#adult-ack-dialog').close();
-});
 $('#adult-ack-confirm').addEventListener('click', submitAdultAck);
 
 /* ---------- 兑换码：领取赠送积分 ---------- */
@@ -9702,16 +9825,18 @@ async function refreshMemberPurchase() {
   memberQueryBusy = true;
   const status = $('#member-purchase-status');
   $('#member-purchase-refresh').disabled = true;
-  status.textContent = '正在查询会员权益…';
+  const refresh = $('#member-purchase-refresh');
+  refresh.textContent = '刷新开通状态';
+  status.textContent = '正在查询开通状态…';
   $('#member-purchase-checkout').hidden = true;
   try {
     const result = await api('api/nowpay/member', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     if (result.is_member) {
       status.textContent = '会员已开通';
       currentUser.is_member = true;
-      if (result.adult_access !== undefined) currentUser.adult_access = Boolean(result.adult_access);
-      renderMemberApply();
-      renderMemberRows();
+      renderAccount();
+      loadProfile();
+      refresh.textContent = '完成';
       $('#member-purchase-qr').removeAttribute('src');
       return;
     }
@@ -9722,33 +9847,67 @@ async function refreshMemberPurchase() {
       if (mobile) $('#member-purchase-link').href = result.purchase_url;
       else $('#member-purchase-link').removeAttribute('href');
       $('#member-purchase-checkout').hidden = false;
-      status.textContent = '付款后点击「查询会员权益」确认开通。';
+      status.textContent = '生图和视频仍按积分计费。';
+      refresh.textContent = '我已付款，确认开通';
     } else status.textContent = '当前暂不可购买，请稍后重试。';
   } catch (error) { status.textContent = error.message; }
   finally { memberQueryBusy = false; $('#member-purchase-refresh').disabled = false; }
 }
-$('#profile-member-apply').addEventListener('click', () => {
-  if (!currentUser) { toast('请先登录账号。', 'warn'); return; }
-  if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
-  $('#member-purchase-dialog').showModal();
+function showBenefits(index = -1, locked = false) {
+  $('#account-card').open = false;
+  if (!currentUser) return toast('请先登录账号。', 'warn');
+  const member = isMember();
+  const dialog = $('#member-benefits-dialog');
+  $('#member-benefits-identity').textContent = currentUser.role === 'admin' ? '管理员 · 享有会员权益'
+    : member ? '普通会员 · 已开通' : '一次性付费 · 不自动续费';
+  const intro = dialog.querySelector('.member-benefits-intro');
+  intro.hidden = !locked;
+  intro.textContent = locked ? '开通普通会员后才能使用「无审查内容」。' : '';
+  const items = dialog.querySelectorAll('.member-benefits-item');
+  items.forEach((item, i) => item.classList.toggle('selected', i === index));
+  $('#benefits-buy').hidden = member;
+  $('#benefits-dismiss').textContent = member ? '我知道了' : '暂不开通';
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+  if (!locked && items[index]) items[index].scrollIntoView({block:'nearest'});
+}
+function openMemberEntry() { showBenefits(); }
+$('#profile-member-apply').addEventListener('click', openMemberEntry);
+$('#sidebar-member-open').addEventListener('click', openMemberEntry);
+document.querySelectorAll('.membership-benefit').forEach((button, index) => {
+  button.addEventListener('click', () => showBenefits(index));
+});
+const purchaseDialog = $('#member-purchase-dialog');
+$('#benefits-buy').addEventListener('click', () => {
+  if (!currentUser || isMember()) return;
+  $('#member-benefits-dialog').close();
+  purchaseDialog.showModal();
   refreshMemberPurchase();
 });
-$('#member-purchase-refresh').addEventListener('click', refreshMemberPurchase);
-window.addEventListener('focus', () => {
-  if ($('#member-purchase-dialog')?.open) refreshMemberPurchase();
+$('#purchase-details').addEventListener('click', () => {
+  purchaseDialog.close();
+  showBenefits();
 });
-$('#hud-member').addEventListener('click', () => {
-  if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
-  showView('settings');
-  focusMemberApplication();
+$('#member-purchase-refresh').addEventListener('click', () => {
+  if (isMember()) purchaseDialog.close();
+  else refreshMemberPurchase();
+});
+window.addEventListener('focus', () => {
+  if (purchaseDialog.open && !isMember()) refreshMemberPurchase();
 });
 $('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
-$('#sessions-dialog').addEventListener('click', event => {
-  if (event.target === $('#sessions-dialog')) $('#sessions-dialog').close();
-});
+function confirmSessionExit(message) {
+  const dialog = $('#session-confirm');
+  $('#session-confirm-body').textContent = message;
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+    dialog.showModal();
+  });
+}
 $('#sd-revoke-others').addEventListener('click', async () => {
   const btn = $('#sd-revoke-others');
-  if (!confirm('确定退出其他所有设备？它们需要重新登录。')) return;
+  if (!await confirmSessionExit('退出其他所有设备后，它们需要重新登录。当前设备将保持登录。')) return;
   btn.disabled = true;
   try {
     const r = await api('api/auth/sessions/revoke-others', { method: 'POST' });
