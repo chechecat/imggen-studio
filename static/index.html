@@ -7,7 +7,7 @@
 <script>window.__earlyAuthPromise = fetch('api/auth/me', { cache: 'no-store' }).catch(() => null);</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGE2Y2ZmIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiNiMDZhYjMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjhmYzgiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHJ4PSIxMiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yMCA5LjVjLTYuNiAwLTExLjUgNC4zLTExLjUgOS44IDAgNC45IDMuNSA3LjcgNy4yIDcuNyAxLjUgMCAyLjQtLjggMi40LTIgMC0uNy0uMy0xLjItLjMtMS45IDAtMSAuOC0xLjggMi0xLjhoMi41YzQuNSAwIDguMi0yLjkgOC4yLTYuNyAwLTMuMS0zLjktNS4xLTEwLjUtNS4xeiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PGNpcmNsZSBjeD0iMTQuOCIgY3k9IjE0LjkiIHI9IjEuMiIgZmlsbD0iI2ZmZiIvPjxjaXJjbGUgY3g9IjE5LjkiIGN5PSIxMy4yIiByPSIxLjIiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIyNC42IiBjeT0iMTUuNSIgcj0iMS4yIiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTI5LjQgMjMuOGwuOSAyLjEgMi4xLjktMi4xLjktLjkgMi4xLS45LTIuMS0yLjEtLjkgMi4xLS45eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==">
 
-<link rel="stylesheet" href="/static/app.css?v=b4b20a357e">
+<link rel="stylesheet" href="/static/app.css?v=dd4ff06d69">
 </head>
 <body>
 <div class="app">
@@ -793,7 +793,7 @@
         <div class="pose-filter-row">
         <div class="pd-categories" id="pose-tabs" role="group" aria-label="姿势分类和人数"></div>
         <div class="library-catalog-selects">
-          <select id="pose-repo" aria-label="姿势分组" hidden></select>
+          <div class="pd-categories" id="pose-repo" role="group" aria-label="姿势分组" hidden></div>
           <select id="pose-view" aria-label="筛选视角" hidden>
             <option value="">全部视角</option>
             <option>正面</option>
@@ -1739,6 +1739,6 @@
     <button type="submit" class="mini" id="oauth-bind-submit">继续授权</button>
   </form>
 </dialog>
-<script src="/static/app.js?v=86aa164267"></script>
+<script src="/static/app.js?v=a310c23fea"></script>
 </body>
 </html>

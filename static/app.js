@@ -4084,6 +4084,23 @@ function renderPosesScr(filter) {
     renderPosesScr(filter);
   });
 }
+function renderVnccsRepoButtons() {
+  const box = $('#pose-repo');
+  box.replaceChildren(...state.vnccsGroups.map(group => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `${group.label} (${(group.items || []).length})`;
+    button.dataset.repo = group.key;
+    button.setAttribute('aria-pressed', String(state.vnccsRepo === group.key));
+    button.onclick = () => {
+      state.vnccsRepo = group.key;
+      state.vnccsPage = 1;
+      for (const item of box.children) item.setAttribute('aria-pressed', String(item === button));
+      renderVnccsPoses($('#pose-search').value || '');
+    };
+    return button;
+  }));
+}
 async function loadVnccsPoses() {
   const box = $('#pose-grid');
   if (!state.vnccsGroups.length) {
@@ -4093,24 +4110,14 @@ async function loadVnccsPoses() {
       state.vnccsGroups = (r.groups || []).filter(g =>
         g.key.includes('General_Poses') || g.key.includes('local_user_poses'));
     } catch (e) { state.vnccsGroups = []; }
-    const sel = $('#pose-repo');
-    sel.innerHTML = '';
-    state.vnccsGroups.forEach(g => {
-      const o = document.createElement('option');
-      o.value = g.key;
-      o.textContent = `${g.label} (${(g.items || []).length})`;
-      sel.appendChild(o);
-    });
     const prefer = state.vnccsGroups.find(g => /General_Poses/i.test(g.key)) || state.vnccsGroups[0];
-    if (prefer) sel.value = prefer.key;
-    state.vnccsRepo = sel.value || '';
-  } else if ($('#pose-repo').value) {
-    state.vnccsRepo = $('#pose-repo').value;
+    state.vnccsRepo = prefer ? prefer.key : '';
   }
   if (!state.vnccsGroups.length) {
     box.innerHTML = '<div class="empty">VNCCS 姿势库加载失败（服务器 data/vnccs_poses 为空或不可读）</div>';
     return;
   }
+  renderVnccsRepoButtons();
   renderVnccsPoses($('#pose-search').value || '');
 }
 function renderVnccsPoses(filter) {
@@ -4200,11 +4207,6 @@ document.querySelectorAll('#pose-source-tabs button').forEach(b => b.addEventLis
   state.poseSource = b.dataset.poseSource;
   applyPoseSource();
 }));
-$('#pose-repo').addEventListener('change', () => {
-  state.vnccsRepo = $('#pose-repo').value;
-  state.vnccsPage = 1;
-  renderVnccsPoses($('#pose-search').value || '');
-});
 $('#pose-search').addEventListener('input', e => {
   if (state.poseSource === 'vnccs') { state.vnccsPage = 1; renderVnccsPoses(e.target.value); }
   else { state.posePage = 1; renderPosesScr(e.target.value); }

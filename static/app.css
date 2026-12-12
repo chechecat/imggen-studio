@@ -1768,7 +1768,7 @@ select:not([multiple]):not([size]):disabled{color:var(--muted);background:var(--
 .pose-filter-row #pose-view-buttons .pose-tab-group { margin:0 0 1px; }
 .pose-filter-row #pose-view-buttons button { padding:8px 10px; }
 .pose-filter-row.animation-filters { grid-template-columns:minmax(0,1fr); }
-.pose-filter-row #pose-repo { max-width:100%; min-width:180px; }
+.pose-filter-row #pose-repo { max-width:100%; min-width:180px; margin:0; }
 .facet-label { display:block; color:#61477e; font-size:14px; font-weight:650; line-height:1.5; }
 .costume-facets { display:grid; grid-template-columns:minmax(240px,1.8fr) repeat(3,minmax(120px,1fr)); gap:16px; align-items:start; margin-top:18px; padding-top:16px; border-top:1px solid #eee6f6; }
 .costume-facet { display:flex; flex-direction:column; gap:8px; min-width:0; margin:0; color:#61477e; font-size:14px; font-weight:650; }
