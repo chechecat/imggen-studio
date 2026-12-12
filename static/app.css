@@ -1737,12 +1737,14 @@ select:not([multiple]):not([size]):disabled{color:var(--muted);background:var(--
 .library-heart:disabled { opacity:.5; cursor:wait; }
 .library-card-actions { position:relative; display:flex; align-items:stretch; gap:6px; padding:0 8px 9px; margin-top:auto; }
 .material-catalog .library-card-actions .use { flex:1; width:auto; min-width:0; margin:0; min-height:38px; padding:7px 5px; border:1px solid #dfcff4; border-radius:10px; background:#f8f3ff; color:#6234a0; font-family:inherit; font-size:13px; font-weight:650; line-height:1.4; box-shadow:none; }
-.library-card-menu { flex:none; align-self:stretch; }
-.library-card-menu summary { display:grid; place-items:center; width:33px; height:100%; min-height:38px; padding:0; border:1px solid #e1d3f2; border-radius:10px; background:#faf7ff; color:#653d94; font-size:20px; font-weight:700; cursor:pointer; list-style:none; }
+.library-card-menu { position:relative; flex:none; align-self:stretch; }
+.library-card-menu summary { display:grid; place-items:center; width:33px; height:100%; min-height:38px; padding:0; border:1px solid #e1d3f2; border-radius:10px; background:#faf7ff; color:#6e4b99; cursor:pointer; list-style:none; transition:background .15s,border-color .15s,color .15s; }
+.library-card-menu summary .studio-icon { width:16px; height:16px; }
+.library-card-menu summary:hover, .library-card-menu[open] summary { background:#f0e7fc; border-color:#cbb3eb; color:#5a328e; }
 .library-card-menu summary::-webkit-details-marker { display:none; }
-.library-card-menu > div { position:absolute; z-index:6; bottom:calc(100% + 4px); right:8px; display:grid; gap:3px; min-width:138px; padding:5px; border:1px solid #e4d5f3; border-radius:12px; background:#fff; box-shadow:0 8px 25px #3820482b; }
+.library-card-menu > div { position:absolute; z-index:6; bottom:calc(100% + 4px); right:0; display:grid; gap:2px; width:max-content; min-width:0; padding:4px; border:1px solid #e4d5f3; border-radius:11px; background:#fff; box-shadow:0 8px 25px #3820482b; }
 .library-card-menu:not([open]) > div { display:none; }
-.library-card-menu button { min-height:36px; padding:8px 12px; border:0; border-radius:8px; background:#fff; color:#5e3b83; font-family:inherit; font-size:13px; line-height:1.4; text-align:left; }
+.library-card-menu button { min-height:34px; padding:6px 11px; border:0; border-radius:8px; background:#fff; color:#5e3b83; font-family:inherit; font-size:13px; line-height:1.4; text-align:left; white-space:nowrap; }
 .library-card-menu button:hover { background:#f1e6fd; }
 .library-card-menu button.danger { color:#b44660; }
 .library-card-menu summary:focus-visible { outline:2px solid #9868d3; outline-offset:2px; }

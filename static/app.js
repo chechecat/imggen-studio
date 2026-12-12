@@ -1928,15 +1928,17 @@ function addLibraryCardActions(card, kind, key, actions) {
   use.textContent = kind === 'prompt' ? '应用提示词' : '+ 加入配方';
   use.onclick = async event => {
     event.stopPropagation();
-    try { await actions.apply(); } catch (error) { toast(error.message, 'warn'); }
+    if (use.disabled) return;
+    use.disabled = true;
+    try { await actions.apply(); } catch (error) { toast(error.message, 'warn'); } finally { use.disabled = false; }
   };
   const menu = document.createElement('details');
   menu.className = 'library-card-menu';
   const summary = document.createElement('summary');
-  summary.textContent = '···';
+  summary.innerHTML = '<svg class="studio-icon" aria-hidden="true"><use href="#studio-more"></use></svg>';
   summary.setAttribute('aria-label', '素材操作');
   const options = document.createElement('div');
-  for (const [label, action] of [['查看详情', actions.detail], ['应用素材', actions.apply], ['编辑信息', actions.edit], ['删除素材', actions.remove]]) {
+  for (const [label, action] of [['查看详情', actions.detail], ['编辑信息', actions.edit], ['删除素材', actions.remove]]) {
     if (!action) continue;
     const button = document.createElement('button');
     button.type = 'button';
@@ -2074,7 +2076,7 @@ function makeCostumeCard(index) {
   addLibraryCardActions(card, 'costume', costumeId(index, costume), {
     scope: costumeAccess(index).library_scope,
     detail: () => card.click(),
-    apply: () => { card.click(); $('#smart-costume-apply').click(); },
+    apply: () => applyCostumeSelection({ index, id: costumeId(index, costume), costume }, !costumeCatalogMarker, photo),
     edit: costumeAccess(index).can_edit ? () => { card.click(); (savedOutfits.has(costumeId(index, costume)) ? $('#smart-costume-edit-outfit') : $('#smart-costume-edit')).click(); } : null,
   });
   return card;
@@ -2261,7 +2263,9 @@ async function costumeFile(index, photo, costume = smartCostumes[index]) {
   const [label, , custom, sprite] = costume;
   if (custom) return fetchMaterialFile(custom, label + '.webp');
   const sheet = new Image();
-  sheet.src = sprite?.[0] || getComputedStyle(photo).backgroundImage.slice(5, -2);
+  const cssBg = photo ? getComputedStyle(photo).backgroundImage : '';
+  const match = cssBg && cssBg !== 'none' ? cssBg.slice(5, -2) : '';
+  sheet.src = sprite?.[0] || match || '/static/img/costume-placeholder.jpg';
   await sheet.decode();
   const canvas = document.createElement('canvas');
   const columns = sprite ? 4 : 3, rows = sprite ? 4 : 2, cell = sprite ? sprite[1] : index;
@@ -2652,33 +2656,44 @@ for (const [prefix, slot] of [['smart-costume', 'smartOutfitImage'], ['edit-cost
   });
 }
 
+async function applyCostumeSelection(detail, fromCatalog, photo, { fromDialog = false } = {}) {
+  if (!detail) return false;
+  const { index, costume } = detail;
+  const textOnly = Boolean(costume[4]);
+  if (textOnly && !costume[1]) {
+    toast('该服装暂无可用描述或参考图', 'warn');
+    return false;
+  }
+  const targetMode = fromCatalog ? (state.mode === 'edit' ? 'edit' : 'smart_pose') : costumeTarget;
+  const file = textOnly ? null : await costumeFile(index, photo, costume);
+  if (fromDialog && (!smartCostumeDialog.open || activeCostume !== detail)) return false;
+  if (fromCatalog) { showView('workbench'); setMode(targetMode); window.scrollTo(0, 0); }
+  if (state.mode !== targetMode) return false;
+  if (textOnly && targetMode === 'edit') {
+    saveMaterialSelection('editOutfit1', null);
+    setEditCostumePrompt(costume[1]);
+  } else if (textOnly) {
+    saveMaterialSelection('smartOutfitImage', null);
+    saveSmartOutfit({ costumePrompt: costume[1] });
+  } else {
+    applyCostumeReference(targetMode, file, costume[1], detail.id, costume[0]);
+  }
+  renderPreviews();
+  if (fromDialog && smartCostumeDialog.open) smartCostumeDialog.close();
+  if (smartCostumeDrawer.open) smartCostumeDrawer.close();
+  toast(textOnly ? '已应用服装提示词' : '已应用服装参考图');
+  return true;
+}
+
 $('#smart-costume-apply').addEventListener('click', async event => {
   const detail = activeCostume;
   if (!detail) return;
   const fromCatalog = costumeFromCatalog;
-  const { index, costume } = detail;
-  const targetMode = fromCatalog ? 'smart_pose' : costumeTarget;
+  const { costume } = detail;
   const button = event.currentTarget;
   button.disabled = true;
   try {
-    const textOnly = costume[4];
-    const file = textOnly ? null : await costumeFile(index, $('#smart-costume-photo'), costume);
-    if (!smartCostumeDialog.open || activeCostume !== detail) return;
-    if (fromCatalog) { showView('workbench'); setMode('smart_pose'); }
-    if (state.mode !== targetMode) return;
-    if (textOnly && targetMode === 'edit') {
-      saveMaterialSelection('editOutfit1', null);
-      setEditCostumePrompt(costume[1]);
-    } else if (textOnly) {
-      saveMaterialSelection('smartOutfitImage', null);
-      saveSmartOutfit({ costumePrompt: costume[1] });
-    } else {
-      applyCostumeReference(targetMode, file, costume[1], detail.id, costume[0]);
-    }
-    renderPreviews();
-    smartCostumeDialog.close();
-    if (smartCostumeDrawer.open) smartCostumeDrawer.close();
-    toast(textOnly ? '已应用服装提示词' : '已应用服装参考图');
+    await applyCostumeSelection(detail, fromCatalog, $('#smart-costume-photo'), { fromDialog: true });
   } catch (error) {
     toast('服装导入失败：' + error.message);
   } finally {
@@ -3735,8 +3750,16 @@ function renderPortraits(filter) {
       `<button class="use">+ 加入配方</button>`;
     const pick = () => {
       if (materialPicker?.view === 'avatars') { selectMaterial(p, 'avatars'); return; }
-      setIdentityRef(p);
+      if (state.mode === 'faceswap') {
+        setFsIdentityRef(p);
+      } else {
+        if (state.mode !== 'compose' && state.mode !== 'smart_pose') setMode('compose');
+        setIdentityRef(p);
+      }
       renderPicks();
+      showView('workbench');
+      window.scrollTo(0, 0);
+      toast('已将「' + p.label + '」加入配方');
     };
     const image = d.querySelector('img');
     enableMaterialZoomKey(image, p.label);
@@ -4187,8 +4210,13 @@ function renderPosesScr(filter) {
         selectMaterial({ ...r, label: title, view: currentViewLabel() }, 'poses');
         return;
       }
-      setPoseRef({ name: r.name, label: description(), view: currentViewLabel(), category: r.category });
+      const label = description();
+      if (state.mode !== 'compose' && state.mode !== 'smart_pose') setMode('compose');
+      setPoseRef({ name: r.name, label, view: currentViewLabel(), category: r.category });
       renderPicks();
+      showView('workbench');
+      window.scrollTo(0, 0);
+      toast('已将「' + label + '」加入配方');
     };
     use.onclick = (e) => { e.stopPropagation(); pick(); };
     enableMaterialZoomKey(img, title);
@@ -4314,10 +4342,14 @@ async function useVnccsPose(it) {
   }
   try {
     toast('正在取回姿势…');
-    setPoseRef(await importVnccsRef(it));
+    const imported = await importVnccsRef(it);
+    if (state.mode !== 'compose' && state.mode !== 'smart_pose') setMode('compose');
+    setPoseRef(imported);
     renderPicks();
-    toast('已选为人物姿势');
-  } catch (e) { toast('选择失败：' + e.message); }
+    showView('workbench');
+    window.scrollTo(0, 0);
+    toast('已将「' + imported.label + '」加入配方');
+  } catch (e) { toast('选择失败：' + e.message, 'warn'); }
 }
 function applyPoseSource() {
   const vn = state.poseSource === 'vnccs';
@@ -4894,6 +4926,7 @@ async function applyLoadedPrompt(p, text, targetMode = null, negative) {
   if (mode !== state.mode) setMode(mode, p.generation_preset !== 'keep');
   const preset = await applyPromptGenerationPreset(p, mode);
   showView('workbench');
+  window.scrollTo(0, 0);
   revealGenerateButton();
   toast('已载入：' + p.title + preset);
 }
@@ -4983,9 +5016,9 @@ function createPromptCard(p, onOpen, withActions = false) {
     addLibraryCardActions(card, 'prompt', p.name, {
       scope: p.library_scope,
       detail: () => onOpen(card),
-      apply: async () => { await onOpen(card); $('#prompt-drawer-apply').click(); },
-      edit: canEdit ? async () => { await onOpen(card); $('#prompt-drawer-edit').click(); } : null,
-      remove: canEdit ? async () => { await onOpen(card); $('#prompt-drawer-edit').click(); $('#pd-edit-delete').click(); } : null,
+      apply: () => loadPrompt(p),
+      edit: canEdit ? async () => { await onOpen(card); if (promptDrawerSelection) $('#prompt-drawer-edit').click(); } : null,
+      remove: canEdit ? async () => { await onOpen(card); if (promptDrawerSelection) { $('#prompt-drawer-edit').click(); $('#pd-edit-delete').click(); } } : null,
     });
   }
   return card;
