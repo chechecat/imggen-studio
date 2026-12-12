@@ -331,3 +331,40 @@ GPU 服务器状态灯。
 
 **守住它的测试**：`tests/test_hud_status.py`（21 条）—— 结构、位置、不遮挡、灯色映射、
 15 秒缓存只 SSH 一次、`force` 绕过缓存、抢不到锁时不排队、不泄露 host/port、遮罩单一状态源。
+
+## VNCCS 姿势库（前端「动画库」）放在本机（2026-12-12）
+
+以前列表和缩略图都从 AutoDL 的
+`/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary` 拉：
+GPU 关机时「动画库」打不开，缩略图还要逐张 `scp` 回本地缓存。
+
+现在整库只有 15MB（314 个 `.webp`），直接常驻 VPS：
+
+```
+/srv/imggen/data/vnccs_poses/        # 真实路径 /var/lib/imggen/data/vnccs_poses
+```
+
+`app.py` 的行为：
+
+- `VNCCS_LOCAL_LIB`（默认 `data/vnccs_poses`，可用环境变量覆盖）存在时，
+  `/api/poses?platform=autodl` 直接扫描本地目录，不再 SSH；
+- `/api/pose_thumb` 先读本地库，再读旧的 `data/pose_thumbs` 缓存，最后才回源；
+- `/api/pose_import` 直接从本地库复制到 `data/ref_poses`，不再 `scp`；
+- 本地目录为空时才退回 GPU，所以删掉目录仍能工作，只是恢复成旧行为。
+
+GPU 上新增姿势后，用脚本同步：
+
+```bash
+/srv/imggen/scripts/sync_vnccs_poses.sh
+systemctl restart imggen      # 后端列表缓存 5 分钟；想立刻看到就重启
+```
+
+脚本读 `data/autodl.json` 的 host/port，用 `data/.ssh/autodl_ed25519` 登录；
+`rsync --delete` 保证本地和 GPU 一致（GPU 是唯一写入方）。
+
+查看现状：
+
+```bash
+find /srv/imggen/data/vnccs_poses -name '*.webp' | wc -l   # 应为 314
+du -sh /srv/imggen/data/vnccs_poses
+```

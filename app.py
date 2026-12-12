@@ -118,6 +118,10 @@ REMOTE_VNCCS_LIB = "/workspace/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibr
 POSE_LIB = Path("/root/pose-skill/pose_library")
 POSE_LABELS_FILE = APP_DIR / "pose_labels.json"
 POSE_THUMBS = APP_DIR / "data" / "pose_thumbs"
+# VNCCS 姿势库（前端「动画库」）常驻本机：列表、缩略图、选取都不再依赖 GPU 在线。
+VNCCS_LOCAL_LIB = Path(
+    os.environ.get("VNCCS_LOCAL_LIB") or (APP_DIR / "data" / "vnccs_poses")
+)
 PROMPT_DIR = APP_DIR / "data" / "prompts"
 PROMPT_META_FILE = APP_DIR / "data" / "prompt_meta.json"
 PROMPT_EXAMPLE_DIR = APP_DIR / "data" / "prompts" / "examples"
@@ -4095,21 +4099,44 @@ def _seg_slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(s).lower()).strip("_")
 
 
-def autodl_pose_groups() -> list[dict]:
-    """从后端实例的 VNCCS 节点拉全部姿势（带缩略图参数），缓存 5 分钟。"""
-    now = time.time()
-    with _AUTODL_POSES_LOCK:
-        if _AUTODL_POSES_CACHE["groups"] and now - _AUTODL_POSES_CACHE["at"] < 300:
-            return _AUTODL_POSES_CACHE["groups"]
-    cfg = autodl_config()
-    rc, out, err = _ssh(
-        cfg["host"], cfg["port"],
-        "curl -s -m 20 http://127.0.0.1:8188/vnccs/pose_library/list",
-        timeout=60,
-    )
-    if rc != 0 or not out.strip():
-        raise RuntimeError(f"读取实例姿势库失败: {(err or out).strip()[:150]}")
-    poses = json.loads(out).get("poses") or []
+def _vnccs_repo_titles(root: Path) -> dict[str, str]:
+    """目录名 -> 仓库显示名（MIUProject__X -> MIUProject/X）。"""
+    titles: dict[str, str] = {}
+    try:
+        data = json.loads((root / "repositories.user.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return titles
+    for repo in data.get("repositories") or []:
+        repo_id = str(repo.get("repo_id") or "").strip()
+        if repo_id:
+            titles[repo_id.replace("/", "__")] = repo_id
+    return titles
+
+
+def vnccs_local_poses() -> list[dict]:
+    """扫描本机 VNCCS 姿势库，返回与 GPU list 接口同形的记录。"""
+    root = VNCCS_LOCAL_LIB
+    if not root.is_dir():
+        return []
+    titles = _vnccs_repo_titles(root)
+    poses: list[dict] = []
+    for repo_dir in sorted(p for p in root.iterdir()
+                           if p.is_dir() and not p.name.startswith(".")):
+        repo = titles.get(repo_dir.name) or repo_dir.name.replace("__", "/")
+        base = repo_dir / "poses" if (repo_dir / "poses").is_dir() else repo_dir
+        for cat_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+            for f in sorted(cat_dir.glob("*.webp")):
+                poses.append({
+                    "repository": repo,
+                    "repository_path": repo_dir.name,
+                    "category": cat_dir.name,
+                    "category_path": cat_dir.name,
+                    "name": f.stem,
+                })
+    return poses
+
+
+def _pose_groups_from_records(poses: list[dict]) -> list[dict]:
     buckets: dict[str, dict] = {}
     for p in poses:
         repo = p.get("repository") or "其他"
@@ -4126,7 +4153,31 @@ def autodl_pose_groups() -> list[dict]:
             "thumb": {"repo": rp, "cat": cp, "name": name,
                       "local": repo == "local_user_poses"},
         })
-    groups = list(buckets.values())
+    return list(buckets.values())
+
+
+def autodl_pose_groups() -> list[dict]:
+    """读取 VNCCS 姿势库，缓存 5 分钟。
+
+    优先本机 ``data/vnccs_poses``，只有本机副本缺失时才回源实例，
+    所以 GPU 关机也能浏览和选取姿势。
+    """
+    now = time.time()
+    with _AUTODL_POSES_LOCK:
+        if _AUTODL_POSES_CACHE["groups"] and now - _AUTODL_POSES_CACHE["at"] < 300:
+            return _AUTODL_POSES_CACHE["groups"]
+    poses = vnccs_local_poses()
+    if not poses:
+        cfg = autodl_config()
+        rc, out, err = _ssh(
+            cfg["host"], cfg["port"],
+            "curl -s -m 20 http://127.0.0.1:8188/vnccs/pose_library/list",
+            timeout=60,
+        )
+        if rc != 0 or not out.strip():
+            raise RuntimeError(f"读取实例姿势库失败: {(err or out).strip()[:150]}")
+        poses = json.loads(out).get("poses") or []
+    groups = _pose_groups_from_records(poses)
     with _AUTODL_POSES_LOCK:
         _AUTODL_POSES_CACHE.update(at=now, groups=groups)
     return groups
@@ -4144,8 +4195,9 @@ def api_pose_thumb():
         if part in (".", "..") or "/" in part or "\\" in part:
             abort(400)
     rel = f"{repo}/{cat}/{name}.webp" if local else f"{repo}/poses/{cat}/{name}.webp"
-    if (POSE_THUMBS / rel).is_file():
-        return send_from_directory(POSE_THUMBS, rel, mimetype="image/webp")
+    for base in (VNCCS_LOCAL_LIB, POSE_THUMBS):
+        if (base / rel).is_file():
+            return send_from_directory(base, rel, mimetype="image/webp")
     cfg = autodl_config()
     dst = POSE_THUMBS / rel
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -4177,11 +4229,15 @@ def api_pose_import():
     REF_POSE_DIR.mkdir(parents=True, exist_ok=True)
     REF_POSE_THUMB_DIR.mkdir(parents=True, exist_ok=True)
     if not dest.is_file():
-        cfg = autodl_config()
-        try:
-            _scp_down(cfg["host"], cfg["port"], f"{AUTODL_POSELIB_DIR}/{rel}", str(dest), timeout=120)
-        except Exception as exc:  # noqa: BLE001
-            return jsonify({"error": f"取回姿势失败: {str(exc)[:150]}"}), 502
+        src = VNCCS_LOCAL_LIB / rel
+        if src.is_file():
+            shutil.copy2(src, dest)
+        else:
+            cfg = autodl_config()
+            try:
+                _scp_down(cfg["host"], cfg["port"], f"{AUTODL_POSELIB_DIR}/{rel}", str(dest), timeout=120)
+            except Exception as exc:  # noqa: BLE001
+                return jsonify({"error": f"取回姿势失败: {str(exc)[:150]}"}), 502
     if not thumb.is_file():
         try:
             from PIL import Image

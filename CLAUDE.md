@@ -64,6 +64,8 @@ python app.py                      # 本地启动，默认 127.0.0.1:18700
 - artcat 已包含会员、OAuth、邮件验证/找回、NowPay、HUD、前端拆分、水印、任务热冷存储等。
 - **本地 `tests/` 仍是旧版测试**：同步后 30 failed / 397 passed，测试预期与 artcat 新行为不一致，需要按新代码更新，不能当回归结论。
 - 线上：`/srv/imggen` + gunicorn + 用户 `imggen`；数据在 `/var/lib/imggen/data`。
+- VNCCS 姿势库（「动画库」）已常驻 VPS `data/vnccs_poses`（15MB / 314 个 webp），
+  列表与缩略图不再依赖 GPU 在线；GPU 更新后用 `scripts/sync_vnccs_poses.sh` 同步。
 - 测试：本地 427 passed，但可能不覆盖 artcat 新增的邮件/支付模块。
 - 静态 `docs/` 是旧演示，不是新前端，也不是真实后端。
 - 部署前必读 `docs/deploy-and-ops.md`，不要按旧京东云流程操作。

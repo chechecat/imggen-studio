@@ -4108,7 +4108,7 @@ async function loadVnccsPoses() {
     state.vnccsRepo = $('#pose-repo').value;
   }
   if (!state.vnccsGroups.length) {
-    box.innerHTML = '<div class="empty">VNCCS 姿势库加载失败（需要 AutoDL 实例在线）</div>';
+    box.innerHTML = '<div class="empty">VNCCS 姿势库加载失败（服务器 data/vnccs_poses 为空或不可读）</div>';
     return;
   }
   renderVnccsPoses($('#pose-search').value || '');
