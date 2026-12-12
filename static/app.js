@@ -1478,13 +1478,13 @@ function renderCostumeFacetControls() {
       ? [costumeFacetValues(index)] : []);
   for (const [key, name] of [['style', '风格'], ['material', '材质'], ['season', '季节']]) {
     const options = new Set(values.flatMap(row => row[key]));
-    if (costumeFacetFilters[key]) options.add(costumeFacetFilters[key]);
+    if (costumeFacetFilters[key] && !options.has(costumeFacetFilters[key])) costumeFacetFilters[key] = '';
     const select = $('#costume-' + key);
     select.replaceChildren(new Option('全部' + name, ''), ...[...options].sort((a, b) => a.localeCompare(b, 'zh')).map(value => new Option(value, value)));
     select.value = costumeFacetFilters[key];
   }
   const availableColors = new Set(values.flatMap(row => row.color));
-  if (costumeFacetFilters.color) availableColors.add(costumeFacetFilters.color);
+  if (costumeFacetFilters.color && !availableColors.has(costumeFacetFilters.color)) costumeFacetFilters.color = '';
   const colors = $('#costume-colors');
   colors.replaceChildren();
   const palette = costumeFacetRules.color.filter(([label]) => availableColors.has(label)).map(([label, , swatch]) => [label, swatch]);
@@ -1772,10 +1772,12 @@ const libraryItemVisible = (kind, key, scope = 'public', mine = false) =>
   (!libraryFavoriteOnly[kind] || libraryFavorites.has(libraryFavoriteKey(kind, key)));
 
 function refreshLibraryCards() {
+  renderAvatarTabs();
   renderPortraits($('#avatar-search').value);
   if (state.poseSource === 'vnccs') renderVnccsPoses($('#pose-search').value);
-  else renderPosesScr($('#pose-search').value);
+  else { renderPoseTabs(); renderPosesScr($('#pose-search').value); }
   renderCostumeCatalog();
+  renderPromptTabs();
   renderPrompts($('#prompt-search').value);
 }
 
@@ -1977,6 +1979,12 @@ function makeCostumeCard(index) {
 }
 
 function renderCostumeCatalog() {
+  if (costumeCategory && !smartCostumes.some((_, index) =>
+    costumeCategories[index] === costumeCategory
+    && (costumeKinds[index] === costumeKind || (costumeKind === 'part' && costumeKinds[index] === 'personal'))
+    && libraryItemVisible('costume', costumeId(index), costumeAccess(index).library_scope, costumeAccess(index).is_mine))) {
+    costumeCategory = '';
+  }
   renderCostumeFacetControls();
   const grid = $('#costume-grid');
   const query = $('#costume-search').value.trim().toLowerCase();
@@ -2000,6 +2008,7 @@ function renderCostumeTabs() {
   const tabs = $('#costume-tabs');
   tabs.replaceChildren();
   const visibleCategories = costumeCategories.filter((_, index) => (adultUnlocked || !costumeIsAdult(index))
+    && libraryItemVisible('costume', costumeId(index), costumeAccess(index).library_scope, costumeAccess(index).is_mine)
     && (costumeKinds[index] === costumeKind || (costumeKind === 'part' && costumeKinds[index] === 'personal')));
   for (const value of ['', ...new Set(visibleCategories)]) {
     const button = document.createElement('button');
@@ -3508,18 +3517,32 @@ async function loadPortraits() {
     state.portraitsFailed = state.portraits.length === 0;
     state.faceswapSuggest = [];
     state.identitySuggest = [];
-    renderAvatarTabs();
-    const sel = $('#avatar-hairstyle');
-    sel.innerHTML = '<option value="">全部发型</option>';
-    (state.avatarMeta.hairstyles || []).forEach(h => {
-      const o = document.createElement('option'); o.value = h; o.textContent = h; sel.appendChild(o);
-    });
   }
+  renderAvatarTabs();
   renderPortraits($('#avatar-search').value || '');
+}
+
+function avatarScopedPortraits() {
+  return state.portraits.filter(p => libraryItemVisible('avatar', p.name, p.library_scope, p.is_mine));
+}
+
+function renderAvatarHairstyleOptions() {
+  const sel = $('#avatar-hairstyle');
+  if (!sel) return;
+  const styles = [...new Set(avatarScopedPortraits().map(p => p.hairstyle).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'zh'));
+  const current = sel.value;
+  sel.replaceChildren(new Option('全部发型', ''), ...styles.map(style => new Option(style, style)));
+  sel.value = styles.includes(current) ? current : '';
 }
 
 function renderAvatarTabs() {
   const box = $('#avatar-tabs');
+  const scoped = avatarScopedPortraits();
+  const categories = new Set(scoped.map(p => p.category).filter(Boolean));
+  if (state.avatarTab.startsWith('cat:') && !categories.has(state.avatarTab.slice(4))) state.avatarTab = 'all';
+  const hairs = state.avatarMeta.hairs || [];
+  if (state.avatarHair && !scoped.some(p => p.hair === state.avatarHair)) state.avatarHair = '';
   box.innerHTML = '';
   const add = (label, value) => {
     const b = document.createElement('button');
@@ -3534,18 +3557,19 @@ function renderAvatarTabs() {
     };
     box.appendChild(b);
   };
-  add(`全部 (${state.portraits.length})`, 'all');
+  add(`全部 (${scoped.length})`, 'all');
   (state.avatarMeta.categories || []).forEach(c => {
-    const n = state.portraits.filter(p => p.category === c).length;
-    add(`${c} (${n})`, 'cat:' + c);
+    const n = scoped.filter(p => p.category === c).length;
+    if (n) add(`${c} (${n})`, 'cat:' + c);
   });
+  renderAvatarHairstyleOptions();
   const hairBox = $('#avatar-hair-length');
   if (hairBox) {
-    const hairs = state.avatarMeta.hairs || [];
-    const buttons = [['全部长度', '']].concat(hairs.map(hair => {
-      const count = state.portraits.filter(p => p.hair === hair).length;
-      return [`${hair} (${count})`, hair];
-    }));
+    const buttons = [['全部长度', '']];
+    for (const hair of hairs) {
+      const count = scoped.filter(p => p.hair === hair).length;
+      if (count) buttons.push([`${hair} (${count})`, hair]);
+    }
     hairBox.replaceChildren(...buttons.map(([label, value]) => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -3910,7 +3934,13 @@ function renderPoseTabs() {
   box.replaceChildren();
   if (!adultUnlocked) return;
   const groups = new Map();
-  for (const pose of state.poses) groups.set(pose.family + '|' + pose.code, pose);
+  for (const pose of state.poses) {
+    if (!libraryItemVisible('pose', pose.family + '|' + pose.code, pose.library_scope, pose.is_mine)) continue;
+    groups.set(pose.family + '|' + pose.code, pose);
+  }
+  for (const people of [...state.posePeopleFilter]) {
+    if (![...groups.values()].some(pose => pose.people === people)) state.posePeopleFilter.delete(people);
+  }
   const categories = new Map();
   for (const pose of groups.values()) {
     const category = poseCategory(pose);
@@ -4258,8 +4288,10 @@ async function loadPrompts() {
 }
 function renderPromptTabs() {
   const box = $('#prompt-tabs');
-  const categories = state.promptCategories;
-  if (state.promptTab !== 'all' && !categories.includes(state.promptTab.slice(4))) state.promptTab = 'all';
+  const scoped = visiblePrompts().filter(p => libraryItemVisible('prompt', p.name, p.library_scope, p.is_mine));
+  const available = new Set(scoped.map(p => p.category));
+  const categories = state.promptCategories.filter(category => available.has(category));
+  if (state.promptTab !== 'all' && !available.has(state.promptTab.slice(4))) state.promptTab = 'all';
   const add = (label, value) => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -4272,9 +4304,8 @@ function renderPromptTabs() {
     });
     return button;
   };
-  const visible = visiblePrompts();
-  box.replaceChildren(add('全部 (' + visible.length + ')', 'all'), ...categories.map(category => {
-    const count = visible.filter(p => p.category === category).length;
+  box.replaceChildren(add('全部 (' + scoped.length + ')', 'all'), ...categories.map(category => {
+    const count = scoped.filter(p => p.category === category).length;
     return add(category + ' (' + count + ')', 'cat:' + category);
   }));
 }
