@@ -603,7 +603,7 @@ $('#lb-watermark').addEventListener('click', () => {
   // 真正的门禁在服务端（out_file 对 preview=original 返 403），
   // 这里只是把“为什么点不动”告诉用户。
   if (!isMember()) {
-    toast('去除水印是会员权益，请联系管理员开通会员。', 'warn');
+    toast('去除水印是会员权益，可在个人设置购买开通。', 'warn');
     return;
   }
   const image = $('#lb-img');
@@ -8386,13 +8386,11 @@ function renderMemberApply() {
   const state = currentUser?.member_request || {};
   const pending = state.status === 'pending';
   banner.hidden = !loggedIn || member;
-  btn.disabled = pending;
-  btn.textContent = pending ? '已发送' : '申请开通';
+  btn.disabled = false;
+  btn.textContent = '¥9.99 开通会员';
   const text = $('#profile-member-apply-text');
   if (text) {
-    text.textContent = pending
-      ? '等待管理员审核'
-      : '开通后可隐藏大图水印，并开启无审查内容';
+    text.textContent = '一次开通，长期有效 · 生图和视频按积分计费';
   }
   renderHudMember();
 }
@@ -8416,9 +8414,9 @@ function renderHudMember() {
   if (text) text.textContent = pending ? '会员审核中' : '获取会员';
   btn.title = member ? '你已经是会员'
     : pending ? '申请已提交，等管理员通过'
-    : '查看会员权益并申请开通';
+    : '查看会员权益并购买开通';
 }
-// 兑换码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
+// 兑换码仅用于赠送积分；账号通过邮箱验证激活。
 function renderInviteRow() {
   const btn = $('#profile-invite');
   if (!btn) return;
@@ -8429,11 +8427,11 @@ function renderInviteRow() {
   const hint = $('#profile-invite-hint');
   const pending = loggedIn && currentUser.status === 'pending';
   if (text) {
-    text.textContent = pending ? '激活账号' : '立即兑换';
+    text.textContent = '立即兑换';
   }
   if (hint) {
     hint.textContent = !loggedIn ? '登录后可输入兑换码。'
-      : pending ? '账号待审核，可用兑换码激活。带赠送积分的兑换码需要先验证邮箱。'
+      : pending ? '请先验证邮箱激活账号，再兑换赠送积分。'
       : '领取兑换码赠送积分前需验证邮箱。每个兑换码可使用一次。';
   }
 }
@@ -9164,7 +9162,6 @@ function renderAccount() {
   const admin = currentUser.role === 'admin';
   const adminNav = $('#admin-nav');
   if (adminNav) adminNav.hidden = !admin;
-  if (admin) { refreshAdminBadge(); startAdminBadgePolling(); }
   // 登录/刷新后立刻把「获取会员」和 GPU 灯的显示对齐，不等用户进设置页
   renderHudMember();
   startGpuStatusPolling();
@@ -9582,7 +9579,7 @@ $('#adult-ack-dialog').addEventListener('click', event => {
 });
 $('#adult-ack-confirm').addEventListener('click', submitAdultAck);
 
-/* ---------- 兑换码：登录后自助激活 ---------- */
+/* ---------- 兑换码：领取赠送积分 ---------- */
 let inviteRedeeming = false;
 async function submitInviteRedeem(inline = false) {
   if (inviteRedeeming || !currentUser) return;
@@ -9597,7 +9594,6 @@ async function submitInviteRedeem(inline = false) {
   if (!code) { err.textContent = '请输入兑换码'; return; }
   inviteRedeeming = true;
   btn.disabled = true;
-  const wasPending = currentUser?.status === 'pending';
   try {
     const res = await api('api/auth/redeem-invite', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -9613,7 +9609,6 @@ async function submitInviteRedeem(inline = false) {
     loadProfile();
     const added = Number(res.credits_added || 0);
     const rewards = [];
-    if (wasPending && currentUser?.status === 'active') rewards.push('账号已激活');
     if (added > 0) rewards.push(`到账 ${added} 积分`);
     toast(rewards.length ? rewards.join('，') : '兑换成功', 'ok');
   } catch (e) {
@@ -9687,26 +9682,47 @@ function startGpuStatusPolling() {
   });
 }
 
-/* ---------- 会员申请：发请求给管理员 ---------- */
-$('#profile-member-apply').addEventListener('click', async () => {
+/* ---------- 一次性会员购买 ---------- */
+let memberQueryBusy = false;
+async function refreshMemberPurchase() {
+  if (memberQueryBusy) return;
+  memberQueryBusy = true;
+  const status = $('#member-purchase-status');
+  $('#member-purchase-refresh').disabled = true;
+  status.textContent = '正在查询会员权益…';
+  $('#member-purchase-checkout').hidden = true;
+  try {
+    const result = await api('api/nowpay/member', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (result.is_member) {
+      status.textContent = '会员已开通';
+      currentUser.is_member = true;
+      if (result.adult_access !== undefined) currentUser.adult_access = Boolean(result.adult_access);
+      renderMemberApply();
+      renderMemberRows();
+      $('#member-purchase-qr').removeAttribute('src');
+      return;
+    }
+    if (result.decision === 'PURCHASE_REQUIRED' && result.purchase_qr_code) {
+      $('#member-purchase-qr').src = result.purchase_qr_code;
+      const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      $('#member-purchase-link').hidden = !mobile;
+      if (mobile) $('#member-purchase-link').href = result.purchase_url;
+      else $('#member-purchase-link').removeAttribute('href');
+      $('#member-purchase-checkout').hidden = false;
+      status.textContent = '付款后点击「查询会员权益」确认开通。';
+    } else status.textContent = '当前暂不可购买，请稍后重试。';
+  } catch (error) { status.textContent = error.message; }
+  finally { memberQueryBusy = false; $('#member-purchase-refresh').disabled = false; }
+}
+$('#profile-member-apply').addEventListener('click', () => {
   if (!currentUser) { toast('请先登录账号。', 'warn'); return; }
   if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
-  const btn = $('#profile-member-apply');
-  btn.disabled = true;
-  try {
-    const res = await api('api/auth/member-request', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    currentUser.member_request = { status: 'pending', can_request: false,
-      requested_at: res.requested_at };
-    renderMemberApply();
-    renderMemberRows();
-    toast('申请已发送，管理员通过后即可使用这两项权益', 'ok');
-  } catch (e) {
-    toast(e.message || '提交失败，请稍后重试', 'warn');
-    btn.disabled = false;
-  }
+  $('#member-purchase-dialog').showModal();
+  refreshMemberPurchase();
+});
+$('#member-purchase-refresh').addEventListener('click', refreshMemberPurchase);
+window.addEventListener('focus', () => {
+  if ($('#member-purchase-dialog')?.open) refreshMemberPurchase();
 });
 $('#hud-member').addEventListener('click', () => {
   if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
@@ -9843,7 +9859,7 @@ async function loadAdmin() {
         } catch (e) { toast(e.message, 'warn'); }
       });
       mk('作废', async () => {
-        if (!confirm('作废这个兑换码？已经用它注册的账号不受影响。')) return;
+        if (!confirm('作废这个兑换码？已经到账的积分不受影响。')) return;
         try {
           await api(`api/admin/invites/${encodeURIComponent(item.code)}/revoke`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
@@ -9856,77 +9872,8 @@ async function loadAdmin() {
       return row;
     }));
     if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无兑换码</p>';
-    loadMemberRequests();
   } catch (e) { toast(e.message, 'warn'); }
   loadAudit();
-}
-
-// 待处理会员申请的红点：侧栏「管理后台」+ 区块标题上的数字。
-// 后台不是常开页面，所以进站查一次、之后每 60 秒查一次；查不到就静默，
-// 不能因为一个装饰性数字弹错误提示。
-let adminBadgeTimer = null;
-async function refreshAdminBadge() {
-  if (!currentUser || currentUser.role !== 'admin') return;
-  try {
-    const data = await api('api/admin/member-requests?status=pending');
-    const n = (data.requests || []).length;
-    const badge = $('#admin-nav-badge');
-    const pill = $('#admin-member-req-count');
-    if (badge) { badge.textContent = n > 9 ? '9+' : String(n); badge.hidden = !n; }
-    if (pill) { pill.textContent = String(n); pill.hidden = !n; }
-    const nav = $('#admin-nav');
-    if (nav) nav.title = n ? `管理后台 · ${n} 条会员申请待处理` : '管理后台';
-  } catch (e) { /* 静默 */ }
-}
-function startAdminBadgePolling() {
-  if (adminBadgeTimer) return;
-  adminBadgeTimer = setInterval(refreshAdminBadge, 60000);
-}
-
-// 会员申请待审列表：同意就直接开通，拒绝只改状态
-async function loadMemberRequests() {
-  if (!currentUser || currentUser.role !== 'admin') return;
-  const box = $('#admin-member-reqs');
-  if (!box) return;
-  try {
-    const data = await api('api/admin/member-requests?status=pending');
-    const reqs = data.requests || [];
-    const pill = $('#admin-member-req-count');
-    if (pill) { pill.textContent = String(reqs.length); pill.hidden = !reqs.length; }
-    if (!reqs.length) { box.innerHTML = '<p class="hint">暂无待处理的会员申请</p>'; return; }
-    box.replaceChildren(...reqs.map(item => {
-      const row = document.createElement('div');
-      row.className = 'admin-row';
-      const when = String(item.created_at || '').replace('T', ' ').slice(0, 19);
-      row.innerHTML = `<div class="grow"><b>${esc(item.user_email || ('#' + item.user_id))}</b>` +
-        `<span>#${esc(item.user_uid || '')} · 申请于 ${esc(when)}` +
-        (item.note ? ` · 留言：${esc(item.note)}` : '') + `</span></div>`;
-      const acts = document.createElement('div');
-      acts.className = 'actions';
-      const mk = (label, fn) => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'mini'; b.textContent = label;
-        b.onclick = fn; acts.appendChild(b);
-      };
-      const resolve = (approve) => async () => {
-        try {
-          await api(`api/admin/member-requests/${item.id}/resolve`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ approve }),
-          });
-          await loadMemberRequests();
-          await loadAdmin();
-          toast(approve ? '已开通会员' : '已拒绝申请', 'ok');
-        } catch (e) { toast(e.message, 'warn'); }
-      };
-      mk('同意并开通', resolve(true));
-      mk('拒绝', resolve(false));
-      row.appendChild(acts);
-      return row;
-    }));
-  } catch (e) {
-    box.innerHTML = '<p class="hint">加载失败：' + esc(e.message) + '</p>';
-  }
 }
 
 // 操作日志：只展示，不提供删改 —— 审计能被管理员改就失去意义了。
@@ -9946,7 +9893,7 @@ const AUDIT_LABELS = {
   'invite.create': '生成兑换码',
   'invite.revoke': '作废兑换码',
   'invite.update': '修改兑换码',
-  'invite.redeem': '用兑换码激活',
+  'invite.redeem': '兑换赠送积分',
   'invite.redeem_fail': '兑换码无效',
   'user.member': '会员开通/取消',
   'auth.oauth_login': 'GitHub/Google 登录',
@@ -9983,11 +9930,10 @@ async function loadAudit() {
 
 $('#admin-users-refresh').addEventListener('click', loadAdmin);
 $('#admin-audit-refresh').addEventListener('click', loadAudit);
-$('#admin-member-req-refresh').addEventListener('click', loadMemberRequests);
 $('#admin-invite-create').addEventListener('click', async () => {
   // 一个码只能用一次。要给多个人就多生成几个，各自独立叠加。
   const bonusRaw = prompt(
-    '这个兑换码送多少积分？（0 = 只激活不给积分）\n\n一个码只能用一次；要给多个人，请分别生成。',
+    '这个兑换码送多少积分？（必须大于 0）\n\n一个码只能用一次；要给多个人，请分别生成。',
     '500');
   if (bonusRaw === null) return;
   try {

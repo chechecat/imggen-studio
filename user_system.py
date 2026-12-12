@@ -481,6 +481,8 @@ class UserStore:
             # 确认过 18+ 声明。adult_allowed 是旧规则留下的列，已不参与判断。
             if "is_member" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN is_member INTEGER NOT NULL DEFAULT 0")
+            if "paid_member" not in cols:
+                con.execute("ALTER TABLE users ADD COLUMN paid_member INTEGER NOT NULL DEFAULT 0")
             if "adult_ack_at" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN adult_ack_at TEXT")
                 con.execute("ALTER TABLE users ADD COLUMN adult_ack_ip TEXT")
@@ -506,7 +508,17 @@ class UserStore:
 
     @staticmethod
     def _row(row) -> dict | None:
-        return dict(row) if row else None
+        result = dict(row) if row else None
+        if result is not None and "is_member" in result:
+            result["is_member"] = bool(result["is_member"] or result.get("paid_member"))
+        return result
+
+    def set_paid_member(self, user_id: int, allowed: bool) -> None:
+        with self.lock, self.connect() as con:
+            con.execute("UPDATE users SET paid_member=? WHERE id=?", (int(allowed), user_id))
+            if not allowed:
+                con.execute("UPDATE sessions SET adult_unlocked=0 WHERE user_id=? AND NOT EXISTS "
+                            "(SELECT 1 FROM users WHERE id=? AND is_member=1)", (user_id, user_id))
 
     @staticmethod
     def _fill_missing_uids(con) -> None:
@@ -625,7 +637,7 @@ class UserStore:
             except InviteEmailVerificationRequired:
                 invite = None
                 invite_needs_verification = True
-            activate = bool(verified or invite)
+            activate = bool(verified)
             user = self._insert_user(con, email, password_hash, display_name, "user",
                                      "active" if activate else "pending", DEFAULT_STORAGE_QUOTA_MB,
                                      verified=verified, approved=activate)
@@ -722,9 +734,9 @@ class UserStore:
         with self.connect() as con:
             rows = con.execute(
                 "SELECT id,uid,email,display_name,role,status,adult_allowed,adult_ack_version,"
-                "is_member,credits,storage_quota_mb,created_at "
+                "is_member,paid_member,credits,storage_quota_mb,created_at "
                 "FROM users ORDER BY id").fetchall()
-        return [dict(r) for r in rows]
+        return [self._row(r) for r in rows]
 
     def set_status(self, user_id: int, status: str) -> None:
         if status not in ("pending", "active", "blocked"):
@@ -831,11 +843,7 @@ class UserStore:
         """给 /api/auth/me 用的状态汇总，前端只读这一个字段。"""
         if is_member:
             return {"status": "member", "can_request": False}
-        pending = self.pending_membership_request(user_id)
-        if pending:
-            return {"status": "pending", "can_request": False,
-                    "requested_at": pending.get("created_at")}
-        return {"status": "none", "can_request": True}
+        return {"status": "purchase_required", "can_request": False, "can_purchase": True}
 
     def set_member(self, user_id: int, member: bool) -> None:
         """开通/取消会员。
@@ -1292,7 +1300,7 @@ class UserStore:
             return None
         row = con.execute("""
             UPDATE invites SET uses_left=uses_left-1
-            WHERE code=? AND uses_left>0
+            WHERE code=? AND uses_left>0 AND credits_bonus>0
               AND (NULLIF(expires_at, '') IS NULL OR expires_at>=?) RETURNING *
         """, (code, utcnow())).fetchone()
         return dict(row) if row else None
@@ -1311,7 +1319,7 @@ class UserStore:
         return self._consume_invite(con, code)
 
     def redeem_invite(self, user_id: int, code: str) -> dict | None:
-        """Redeem the code, activate the account and grant credits in one transaction."""
+        """Redeem a credit gift without changing account status or membership."""
         with self.lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
             user = con.execute("SELECT status, email_verified_at FROM users WHERE id=?", (user_id,)).fetchone()
@@ -1321,9 +1329,6 @@ class UserStore:
             if not got:
                 return None
             bonus = int(got["credits_bonus"])
-            con.execute(
-                "UPDATE users SET status='active', approved_at=COALESCE(approved_at, ?) "
-                "WHERE id=? AND status='pending'", (utcnow(), user_id))
             if bonus > 0:
                 self._ledger(con, user_id, bonus, "invite_redeem")
             return {"code": got["code"], "credits_bonus": bonus}
@@ -1620,13 +1625,7 @@ def _member_request_state(user: dict) -> dict:
     is_member_now = bool(user.get("role") == "admin" or user.get("is_member"))
     if is_member_now:
         return {"status": "member", "can_request": False}
-    try:
-        store = current_app.extensions.get("user_store")
-        if store is None:
-            return {"status": "none", "can_request": True}
-        return store.member_request_state(int(user["id"]), False)
-    except Exception:  # noqa: BLE001
-        return {"status": "none", "can_request": True}
+    return {"status": "purchase_required", "can_request": False, "can_purchase": True}
 
 
 def _public_user(user: dict) -> dict:
@@ -1666,8 +1665,7 @@ def _duplicate_email_message(user: dict | None) -> str:
     if status == "blocked":
         return "这个邮箱的账号已被停用，请联系管理员"
     if status == "pending":
-        return ("这个邮箱已经注册过，目前还在等待管理员审核。"
-                "可以直接登录查看状态，或用兑换码立即激活")
+        return "这个邮箱已经注册过，请验证邮箱激活账号。"
     if account_mail.enabled() and (user or {}).get("email_verified_at"):
         return "这个邮箱已经注册过了，请直接登录，或在登录页找回密码。"
     return "这个邮箱已经注册过了，请直接登录；忘记密码请联系管理员重置"
@@ -1937,11 +1935,7 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
     @login_required
     @csrf_required
     def redeem_invite():
-        """登录后自助用兑换码：激活账号 + 领取兑换码额度。
-
-        GitHub 登录建出来的号是 pending，以前只能等管理员在后台点「通过」。
-        现在用户自己拿一个兑换码就能激活，不用等。
-        """
+        """登录后领取兑换码赠送积分，账号激活由邮箱验证负责。"""
         ip = client_ip()
         # 兑换码是 12 字符随机串，暴力猜不现实；限流只是防止有人拿脚本刷。
         if not _rate_allowed("redeem:" + str(g.user["id"]), limit=10, window=600):
@@ -1976,25 +1970,7 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
     @login_required
     @csrf_required
     def request_membership():
-        """用户点「申请开通会员」——给管理员留一条待审请求。
-
-        不是自助开通，只是把意愿告诉管理员。会员仍由管理员审批。
-        """
-        if g.user.get("role") == "admin" or g.user.get("is_member"):
-            return jsonify({"error": "你已经是会员了", "status": "member"}), 400
-        # 防刷：同一人十分钟内最多提交 5 次（幂等逻辑本身已挡住重复）
-        if not _rate_allowed("memberreq:%s" % g.user["id"], limit=5, window=600):
-            return jsonify({"error": "提交过于频繁，请稍后再试"}), 429
-        data = request.get_json(silent=True) or {}
-        row = store.request_membership(g.user["id"], str(data.get("note") or ""))
-        store.audit(g.user, "member.request", str(g.user.get("uid") or ""),
-                    "request_id=%s" % row.get("id"), client_ip())
-        return jsonify({
-            "ok": True,
-            "status": "pending",
-            "requested_at": row.get("created_at"),
-            "message": "申请已发送，等待管理员处理",
-        }), 201
+        return jsonify({"error": "会员已改为直接购买开通", "code": "membership_purchase_required"}), 410
 
     @bp.post("/logout")
     def logout():
@@ -2447,23 +2423,13 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @bp.get("/member-requests")
     @admin_required
     def member_requests():
-        status = str(request.args.get("status") or "pending")
-        if status not in ("pending", "approved", "rejected"):
-            return jsonify({"error": "状态不合法"}), 400
-        return jsonify({"requests": store.list_membership_requests(status)})
+        return jsonify({"requests": [], "purchase_only": True})
 
     @bp.post("/member-requests/<int:req_id>/resolve")
     @admin_required
     @csrf_required
     def resolve_member_request(req_id):
-        data = request.get_json(silent=True) or {}
-        approve = bool(data.get("approve"))
-        got = store.resolve_membership_request(req_id, approve, g.user["id"])
-        if not got:
-            return jsonify({"error": "申请不存在或已处理"}), 404
-        _audit("member.resolve", got["user_id"],
-               "request=%d %s" % (req_id, "approved" if approve else "rejected"))
-        return jsonify({"ok": True, **got})
+        return jsonify({"error": "会员申请审核已停用，请通过购买开通", "code": "membership_purchase_required"}), 410
 
     @bp.get("/invites")
     @admin_required
@@ -2483,6 +2449,8 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
             bonus = max(0, min(1000000, int(data.get("credits_bonus") or 0)))
         except (TypeError, ValueError):
             bonus = 0
+        if bonus <= 0:
+            return jsonify({"error": "兑换码赠送积分必须大于 0"}), 400
         code = store.create_invite(g.user["id"], 1, credits_bonus=bonus)
         _audit("invite.create", "", "credits=%d" % bonus)
         return jsonify({"code": code, "uses_left": 1, "credits_bonus": bonus}), 201
@@ -2539,6 +2507,8 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
                 bonus = max(0, min(1000000, int(data.get("credits_bonus") or 0)))
             except (TypeError, ValueError):
                 return jsonify({"error": "积分额度必须是数字"}), 400
+            if bonus <= 0:
+                return jsonify({"error": "兑换码赠送积分必须大于 0"}), 400
             store.set_invite_bonus(code, bonus)
             changes.append("credits=%d" % bonus)
         if "uses_left" in data:

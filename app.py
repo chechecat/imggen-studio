@@ -370,6 +370,37 @@ if _points_product_id and NOWPAY is not None:
         NOWPAY_POINTS_STORE.init_db()
 
 _STORAGE_CACHE: dict[int, tuple[float, dict]] = {}
+NOWPAY_MEMBER = None
+_member_decisions = {}
+_member_decision_lock = threading.Lock()
+try:
+    NOWPAY_MEMBER = NowPayClient.from_env(
+        product_id=os.environ.get("NOWPAY_MEMBER_PRODUCT_ID", "DIRECT_5c7a7cd338fc3649a65327a8d8e67b0b"))
+except (ImportError, OSError, KeyError, ValueError):
+    app.logger.error("Vibe Pay membership configuration could not be loaded")
+
+
+@app.post("/api/nowpay/member")
+@csrf_required
+def api_nowpay_member():
+    if NOWPAY_MEMBER is None or g.user.get("status") != "active":
+        return jsonify({"error": "会员购买暂不可用"}), 404
+    if not g.user.get("email_verified_at"):
+        return jsonify({"error": "购买前请先验证邮箱", "code": "email_unverified"}), 403
+    try:
+        catalog = NOWPAY_MEMBER.member_catalog()
+        result = NOWPAY_MEMBER.member_consult(g.user["id"])
+        USER_STORE.set_paid_member(g.user["id"], result["decision"] == "ALLOW")
+        with _member_decision_lock:
+            _member_decisions[g.user["id"]] = (time.monotonic(), result["decision"])
+        result["is_member"] = bool(USER_STORE.get_user(g.user["id"])["is_member"])
+        if catalog["status"] != "ENABLED":
+            result.pop("purchase_url", None)
+            result.pop("purchase_qr_code", None)
+        return jsonify({**result, "price": catalog["price"]})
+    except NowPayError as exc:
+        return _nowpay_error(exc)
+
 _STORAGE_CACHE_LOCK = threading.Lock()
 _STORAGE_CACHE_TTL = 30.0
 
@@ -506,6 +537,19 @@ def _require_login():
     if not user:
         return jsonify({"error": "未登录"}), 401
     g.user = user
+    if user.get("paid_member") and NOWPAY_MEMBER is not None and path != "/api/nowpay/member":
+        try:
+            with _member_decision_lock:
+                cached = _member_decisions.get(user["id"])
+                if cached is None or time.monotonic() - cached[0] >= 60:
+                    decision = NOWPAY_MEMBER.member_consult(user["id"])["decision"]
+                    _member_decisions[user["id"]] = (time.monotonic(), decision)
+                else:
+                    decision = cached[1]
+            USER_STORE.set_paid_member(user["id"], decision == "ALLOW")
+            g.user = USER_STORE.get_user(user["id"])
+        except NowPayError as exc:
+            return _nowpay_error(exc)
     return None
 
 

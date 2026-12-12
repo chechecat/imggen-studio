@@ -149,7 +149,7 @@
         <h2 id="invite-redeem-title">输入兑换码</h2>
         <button type="button" class="pd-close" id="invite-redeem-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint">兑换码可以激活待审核账号。领取赠送积分前需验证邮箱，每个兑换码只能使用一次。</p>
+      <p class="hint">兑换码仅用于领取赠送积分。兑换前需验证邮箱，每个兑换码只能使用一次。</p>
       <label>兑换码<input id="invite-redeem-code" type="text" autocomplete="off" placeholder="粘贴管理员给你的兑换码" maxlength="64"></label>
       <p class="auth-error" id="invite-redeem-error" role="alert"></p>
       <button type="button" class="mini" id="invite-redeem-verify" hidden>发送验证邮件</button>
@@ -1031,10 +1031,6 @@
         <div id="admin-invites" class="admin-list"></div>
       </section>
       <section class="card" style="margin-top:16px">
-        <div class="admin-head"><h2>会员申请<i class="count-pill" id="admin-member-req-count" hidden></i></h2><button type="button" class="mini" id="admin-member-req-refresh">刷新</button></div>
-        <div id="admin-member-reqs" class="admin-list"></div>
-      </section>
-      <section class="card" style="margin-top:16px">
         <div class="admin-head"><h2>用户</h2><button type="button" class="mini" id="admin-users-refresh">刷新</button></div>
         <div id="admin-users" class="admin-list"></div>
       </section>
@@ -1124,14 +1120,14 @@
           <p class="hint" id="profile-member-hint" hidden></p>
           <div class="pref-member-apply" id="profile-member-banner" hidden>
             <span class="hint" id="profile-member-apply-text"></span>
-            <button type="button" class="mini" id="profile-member-apply">申请开通</button>
+            <button type="button" class="mini" id="profile-member-apply">¥9.99 开通会员</button>
           </div>
         </section>
       </section>
       <section class="card pref-card profile-redeem">
         <div class="profile-redeem-heading">
           <span class="profile-gift" aria-hidden="true"><svg class="studio-icon" viewBox="0 0 24 24"><path d="M3 8h18v4H3zM5 12v8h14v-8M12 8v12m0-12H8a2.4 2.4 0 1 1 2.2-3.3L12 8Zm0 0h4a2.4 2.4 0 1 0-2.2-3.3L12 8Z"/></svg></span>
-          <div><h2>兑换码</h2><p class="hint" id="profile-invite-hint">兑换码可激活账号。领取赠送积分前需验证邮箱。</p></div>
+          <div><h2>兑换码</h2><p class="hint" id="profile-invite-hint">兑换码仅用于赠送积分。兑换前需验证邮箱。</p></div>
         </div>
         <form id="profile-invite-form" class="profile-redeem-form">
           <input id="profile-invite-code" aria-label="兑换码" placeholder="请输入兑换码" autocomplete="off" required disabled>
@@ -1720,6 +1716,13 @@
   </div>
   <p class="hint" id="nowpay-status" role="status"></p>
 </dialog>
+<dialog class="nowpay-dialog" id="member-purchase-dialog" aria-labelledby="member-purchase-title">
+  <header><h2 id="member-purchase-title">ArtCat 会员开通</h2><form method="dialog"><button class="mini" aria-label="关闭会员购买">关闭</button></form></header>
+  <div class="nowpay-balance-card"><strong>¥9.99 · 一次开通，长期有效</strong><p>会员可切换图片水印和内容遮罩。生图和视频仍按积分计费。</p></div>
+  <p id="member-purchase-status" role="status"></p>
+  <div id="member-purchase-checkout" hidden><p>支付宝扫码付款</p><img id="member-purchase-qr" referrerpolicy="no-referrer" alt="支付宝付款二维码" style="width:220px;max-width:100%"><p><a id="member-purchase-link" class="mini">打开支付宝付款</a></p></div>
+  <button type="button" class="generate" id="member-purchase-refresh">查询会员权益</button>
+</dialog>
 <dialog class="nowpay-dialog credit-history-dialog" id="credit-history-dialog" aria-labelledby="credit-history-title">
   <header><h2 id="credit-history-title">积分明细</h2><form method="dialog"><button class="mini">关闭</button></form></header>
   <p id="credit-history-status" class="hint" role="status"></p>
@@ -1740,6 +1743,6 @@
     <button type="submit" class="mini" id="oauth-bind-submit">继续授权</button>
   </form>
 </dialog>
-<script src="/static/app.js?v=bfb0a6e7f0"></script>
+<script src="/static/app.js?v=8adb702c97"></script>
 </body>
 </html>

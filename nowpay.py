@@ -179,6 +179,32 @@ class NowPayClient:
             raise NowPayError("invalid_response")
         return remaining
 
+    def member_catalog(self):
+        result = self._call("charge.query")
+        if result.get("billing_mode") != "ONE_TIME":
+            raise NowPayError("invalid_member_product", "会员商品尚未配置为买断模式", 409)
+        options = result.get("charging_options") or []
+        from decimal import Decimal, InvalidOperation
+        try:
+            if not options or any(Decimal(str(option.get("price"))) != Decimal("9.99") for option in options):
+                raise NowPayError("member_price_mismatch", "会员商品价格与 9.99 元不符，请检查商品配置", 409)
+        except (InvalidOperation, AttributeError):
+            raise NowPayError("invalid_response")
+        return {"status": result.get("capability_status"), "price": "9.99"}
+
+    def member_consult(self, user_id):
+        result = self._call("purchase.consult", external_buyer_id=str(user_id), callback_url=self.return_url)
+        decision = result.get("decision")
+        if decision not in {"ALLOW", "PURCHASE_REQUIRED", "DENY"}:
+            raise NowPayError("invalid_response")
+        if result.get("valid_until") or result.get("valid_from"):
+            raise NowPayError("invalid_member_product")
+        data = {"decision": decision}
+        if decision == "PURCHASE_REQUIRED" and result.get("capability_status") == "ENABLED":
+            data.update(purchase_url=_payment_url(result.get("purchase_url"), allow_app=True),
+                        purchase_qr_code=_payment_url(result.get("purchase_qr_code")))
+        return data
+
     def verify(self, funding):
         return self._call("quota.verify", external_buyer_id=str(funding["user_id"]),
                           out_request_no=funding["request_no"], amount=funding["amount"],
