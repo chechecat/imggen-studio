@@ -4,7 +4,7 @@
 
 ## 一句话
 
-「艺术工坊」：自托管的 AI 图片 / 视频创作工作台。Flask 单文件后端 + 原生 JS 前端，通过 SSH 把任务交给 ComfyUI GPU 后端；支持智能换衣、换脸、智能姿势、自由组合、图生视频。
+「艺术工坊」：自托管的 AI 图片 / 视频创作工作台。Flask 后端 + 原生 JS 前端（已拆分为 shell + app.css + app.js + login.html），通过 SSH 把任务交给 ComfyUI GPU 后端；支持智能换衣、换脸、智能姿势、自由组合、图生视频、会员体系与社交登录。
 
 ## 代码与线上
 
@@ -16,9 +16,12 @@
 ## 关键文件
 
 - `app.py`：Flask 主应用；生成队列、任务、素材、提示词、部署接口
-- `user_system.py`：SQLite 用户/session/邀请码/积分/18+ 权限
-- `static/index.html`：整个前端（内嵌 CSS/JS）
-- `docs/index.html`：GitHub Pages 演示副本（带 mock API / 示例图 / banner）
+- `user_system.py`：SQLite 用户/session/OAuth/邀请码/积分/会员/18+ 声明/审计/存储配额
+- `static/index.html`：前端 shell
+- `static/app.js`、`static/app.css`、`static/login.html`：主应用 / 样式 / 登录页
+- `static/costume_sheets/`、`static/img/`：服装拼图和图片资源
+- `watermark.py`、`watermark_detect.py`：水印检测/处理
+- `docs/index.html`：GitHub Pages 演示副本（旧单文件版，尚未跟新前端同步）
 - `docs/demo-api.js`、`docs/demo.js`、`docs/demo.css`：仅演示页使用
 - `docs/superpowers/specs/`、`docs/superpowers/plans/`：用户系统设计/实现计划
 - `tests/`：pytest 测试
@@ -27,31 +30,35 @@
 ## 常用命令
 
 ```bash
-python -m pytest tests -q
+python -m pytest tests -q          # 当前 427 个测试
 python app.py                      # 本地启动，默认 127.0.0.1:18700
 ```
 
 ## 用户系统
 
 - 公开注册 + 邀请码/管理员审核；`pending` 不能生成
-- 管理员：审批、封禁、积分、邀请码、开通/取消会员、删除账号
+- 管理员：审批、封禁、积分、邀请码、开通/取消会员、删除账号、会员申请审核
 - 积分预扣；系统执行失败返还；没有现金退款
 - 数据隔离：任务/结果/历史/收藏按 `owner_id`；素材分公开/私有
-- 无审查：会员 + 本人 18+ 声明（`adult_ack_version`），会员可自助开启；提示词/姿势/接口素材服务端过滤
+- 无审查：会员 + 本人 18+ 声明（`adult_ack_version`），会员可自助开启；服务端 `_adult_access()` 统一判断
 - `users.adult_allowed` / `sessions.adult_unlocked` 是旧门禁遗留字段，已不参与判断
+- 支持 GitHub / Google OAuth（环境变量开启）
 - 管理员由 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 环境变量初始化；密码文件在服务器，不在仓库
+- 前端新增 HUD 状态栏、会员 CTA、遮罩切换、账户 chip；登录页服务端渲染 OAuth 按钮
 
 ## 开发约定
 
-- 前端是单文件、无构建；改完必须检查 JS 语法。
+- 前端无构建，但已拆分为 `static/index.html` + `app.css` + `app.js` + `login.html`；改完检查 JS 语法。
 - 不要把 `data/`、`out/`、`.env`、数据库、用户素材、密钥提交到仓库。
-- 静态演示页与生产前端会分叉：生产改完 `static/index.html` 后，若需要同步 Pages，重新生成 `docs/index.html`（保留 banner、demo-api.js、demo.js）。
+- 静态演示页仍是旧单文件版，和新前端已分叉；同步 Pages 需要重新生成 `docs/`（保留 banner、demo-api.js、demo.js）。
 - 公开仓库里不要写服务器 IP、密码、Token、私钥。
 - 生产部署前先读 `../imggen/PROJECT_HANDOFF.md`，使用 gzip + sha256 校验 + 备份，不要直接覆盖。
 
-## 当前限制
+## 当前状态（2026-12-12）
 
-- 生产演示仍是 HTTP + Nginx Basic Auth，公开注册前必须上 HTTPS。
-- 静态 `docs/` 是演示，不是真实后端。
-- 成人内容权限目前保护 API 素材；内置服装数据仍嵌在前端，服装按非敏感素材处理。
+- **本地仓库领先线上**：本地有大量未部署改动（会员、OAuth、HUD、前端拆分、缓存/队列/水印等）；线上仍是无会员体系的旧版。
+- 工作区有未提交改动（`app.py`、`static/app.js`、`static/index.html`），不要覆盖或随手提交。
+- 测试：427 passed。
+- 生产仍是 HTTP + Nginx Basic Auth，公开注册前必须上 HTTPS。
+- 静态 `docs/` 是旧演示，不是新前端，也不是真实后端。
 - 没有在线支付、邮件验证/找回密码、开放 API Key。
