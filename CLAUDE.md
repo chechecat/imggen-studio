@@ -60,8 +60,9 @@ python app.py                      # 本地启动，默认 127.0.0.1:18700
 
 ## 当前状态（2026-12-12）
 
-- **artcat.uk 才是最新线上**；本地仓库落后线上，且工作区有未提交改动（`app.py`、`static/app.js`、`static/index.html`），不要覆盖或随手提交。
+- **artcat.uk 才是最新线上**；2026-12-12 已把 artcat 代码同步到本地，提交 `6b42b2a`。
 - artcat 已包含会员、OAuth、邮件验证/找回、NowPay、HUD、前端拆分、水印、任务热冷存储等。
+- **本地 `tests/` 仍是旧版测试**：同步后 30 failed / 397 passed，测试预期与 artcat 新行为不一致，需要按新代码更新，不能当回归结论。
 - 线上：`/srv/imggen` + gunicorn + 用户 `imggen`；数据在 `/var/lib/imggen/data`。
 - 测试：本地 427 passed，但可能不覆盖 artcat 新增的邮件/支付模块。
 - 静态 `docs/` 是旧演示，不是新前端，也不是真实后端。
