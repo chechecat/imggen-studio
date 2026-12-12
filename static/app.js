@@ -3539,12 +3539,28 @@ function renderAvatarTabs() {
     const n = state.portraits.filter(p => p.category === c).length;
     add(`${c} (${n})`, 'cat:' + c);
   });
-  const hairSelect = $('#avatar-hair-length');
-  hairSelect.replaceChildren(new Option('全部长度', ''), ...(state.avatarMeta.hairs || []).map(hair => {
-    const count = state.portraits.filter(p => p.hair === hair).length;
-    return new Option(`${hair} (${count})`, hair);
-  }));
-  hairSelect.value = state.avatarHair;
+  const hairBox = $('#avatar-hair-length');
+  if (hairBox) {
+    const hairs = state.avatarMeta.hairs || [];
+    const buttons = [['全部长度', '']].concat(hairs.map(hair => {
+      const count = state.portraits.filter(p => p.hair === hair).length;
+      return [`${hair} (${count})`, hair];
+    }));
+    hairBox.replaceChildren(...buttons.map(([label, value]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.dataset.hair = value;
+      button.setAttribute('aria-pressed', String(state.avatarHair === value));
+      button.onclick = () => {
+        state.avatarHair = value;
+        state.avatarPage = 1;
+        for (const item of hairBox.children) item.setAttribute('aria-pressed', String(item === button));
+        renderPortraits($('#avatar-search').value || '');
+      };
+      return button;
+    }));
+  }
 }
 function avatarPageSize() {
   const box = $('#avatar-grid');
@@ -3635,11 +3651,7 @@ function renderPager(box, total, page, pageSize, go) {
 }
 $('#avatar-search').addEventListener('input', e => { state.avatarPage = 1; renderPortraits(e.target.value); });
 $('#avatar-hairstyle').addEventListener('change', () => { state.avatarPage = 1; renderPortraits($('#avatar-search').value || ''); });
-$('#avatar-hair-length').addEventListener('change', event => {
-  state.avatarHair = event.target.value;
-  state.avatarPage = 1;
-  renderPortraits($('#avatar-search').value);
-});
+
 let avatarResizeTimer = null;
 window.addEventListener('resize', () => {
   if (state.view !== 'avatars' && materialPicker?.view !== 'avatars') return;
