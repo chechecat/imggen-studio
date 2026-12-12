@@ -4335,7 +4335,9 @@ def _stage_output_first_frame(file: str, folder: Path) -> str:
 @app.post("/api/studio/jobs")
 def api_studio_create():
     if g.user.get("status") != "active":
-        return jsonify({"error": "账号未通过审核或已被封禁"}), 403
+        if g.user.get("status") == "pending":
+            return jsonify({"error": "账号尚未开通，请先在个人设置验证邮箱（验证后自动开通并赠送 10 积分），或使用兑换码激活"}), 403
+        return jsonify({"error": "账号已被封禁"}), 403
     quota_err = _check_storage_quota(g.user)
     if quota_err:
         return quota_err
@@ -5123,7 +5125,9 @@ def api_library_upload():
 @app.post("/api/jobs")
 def api_create():
     if g.user.get("status") != "active":
-        return jsonify({"error": "账号未通过审核或已被封禁"}), 403
+        if g.user.get("status") == "pending":
+            return jsonify({"error": "账号尚未开通，请先在个人设置验证邮箱（验证后自动开通并赠送 10 积分），或使用兑换码激活"}), 403
+        return jsonify({"error": "账号已被封禁"}), 403
     if int(g.user.get("credits") or 0) <= 0:
         return jsonify({"error": "积分不足"}), 402
     quota_err = _check_storage_quota(g.user)

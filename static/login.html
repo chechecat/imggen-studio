@@ -582,7 +582,9 @@
       $('#form-title').textContent = forgot ? '找回密码' : isReg ? '创建新账号' : '欢迎回来';
       $('#form-subtitle').textContent = forgot
         ? '输入已验证的邮箱。尚未验证邮箱的账号请联系管理员。'
-        : isReg ? '注册后可用兑换码激活，或等待管理员审核' : '登录你的账号以进入创作工作台';
+        : isReg
+          ? (emailEnabled ? '注册并验证邮箱即可开通账号并获赠 10 积分' : '注册后可用兑换码激活，或等待管理员审核')
+          : '登录你的账号以进入创作工作台';
       $('#password-field').hidden = forgot;
       $('#name-field').hidden = $('#invite-field').hidden = !isReg;
       $('#forgot-row').hidden = !emailEnabled || isReg;
@@ -754,22 +756,31 @@
           throw new Error(data.error || '注册失败');
         }
 
-        if (data.user && data.user.status === 'active') {
-          showNotice('ok', '注册并激活成功，正在自动登录…');
+        if (data.user && (data.user.status === 'active' || emailEnabled)) {
+          showNotice('ok', data.user.status === 'active'
+            ? '注册并激活成功，正在自动登录…'
+            : (data.verification_email_sent
+              ? '注册成功，验证邮件已发出！正在进入工作台…'
+              : '注册成功！正在进入工作台引导验证邮箱…'));
           const lr = await fetch('api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email, password }),
           });
           if (lr.ok) {
-            window.location.replace('./');
+            const next = data.user.status === 'active'
+              ? './'
+              : './?verify_email_prompt=' + (data.verification_email_sent ? 'sent' : '1');
+            window.location.replace(next);
             return;
           }
         }
         setMode(false, { keepNotice: true });
         showNotice('ok', data.invite_requires_email_verification
-          ? '注册成功。请登录后验证邮箱，再到个人设置输入这个兑换码领取积分。'
-          : '注册成功！现在可以登录，账号已提交管理员审核。');
+          ? '注册成功。请登录后验证邮箱即可获赠 10 积分，再到个人设置输入兑换码。'
+          : emailEnabled
+            ? '注册成功！请登录并完成邮箱验证，即可开通账号并获赠 10 积分。'
+            : '注册成功！现在可以登录，账号已提交管理员审核。');
         $('#auth-password').focus();
       } catch (e) {
         showNotice('error', e.message || '操作失败');

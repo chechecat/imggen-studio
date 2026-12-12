@@ -11,8 +11,8 @@ from urllib.request import Request, urlopen
 
 ACTION_TTL = {"register": 30 * 60, "verify": 30 * 60, "reset": 20 * 60}
 _MESSAGES = {
-    "register": ("完成 ArtCat 注册", "确认邮箱后设置密码，完成注册。链接 30 分钟内有效。"),
-    "verify": ("验证 ArtCat 账号邮箱", "打开链接并确认邮箱。链接 30 分钟内有效。"),
+    "register": ("完成 ArtCat 注册", "确认邮箱后设置密码，即可完成注册开通账号并获赠 10 积分。链接 30 分钟内有效。"),
+    "verify": ("验证 ArtCat 账号邮箱", "打开链接并确认邮箱即可开通账号并获赠 10 积分。链接 30 分钟内有效。"),
     "reset": ("重置 ArtCat 密码", "打开链接设置新密码。链接 20 分钟内有效。"),
     "changed": ("ArtCat 密码已重置", "你的密码已重置，之前登录的设备已退出。若非你本人操作，请尽快联系站点管理员。"),
 }

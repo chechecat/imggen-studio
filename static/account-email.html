@@ -115,12 +115,18 @@
         field('action-form').hidden = true;
         field('action-form').reset();
         if (action === 'register') {
-          showMessage(result.user.status === 'active' ? '注册成功，可以登录了。' :
-            '注册成功，账号已提交审核。你可以登录查看状态。');
+          showMessage(result.user.status === 'active'
+            ? (Number(result.user.credits || 0) > 0
+              ? `注册成功，账号已开通并赠送 ${result.user.credits} 积分，可以登录了。`
+              : '注册成功，可以登录了。')
+            : '注册成功，账号已提交审核。你可以登录查看状态。');
         } else if (action === 'reset') {
           showMessage('密码已重置，旧设备已退出。请使用新密码登录。');
         } else {
-          showMessage('邮箱验证成功。');
+          const parts = ['邮箱验证成功'];
+          if (result.activated) parts.push('账号已开通');
+          if (Number(result.credits_added) > 0) parts.push(`已获赠 ${result.credits_added} 积分`);
+          showMessage(parts.join('，') + '。');
           field('return-link').href = '/?email_verified=1';
           field('return-link').textContent = '返回艺术工坊';
         }

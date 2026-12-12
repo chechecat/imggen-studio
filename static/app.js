@@ -8299,7 +8299,9 @@ function loadProfile() {
   applyAvatarView($('#profile-avatar'), profile.avatar, fallbackChar);
   const statusText = !loggedIn ? '未登录'
     : currentUser.status === 'active' ? '已登录'
-    : currentUser.status === 'pending' ? '待审核' : '已封禁';
+    : currentUser.status === 'pending'
+      ? (!currentUser.email_verified ? '待验证邮箱（验证后自动开通并送 10 积分）' : '待审核')
+      : '已封禁';
   $('#profile-user-id').textContent = loggedIn
     ? `#${currentUser.id}${currentUser.role === 'admin' ? ' · 管理员' : ''}`
     : '—';
@@ -8694,6 +8696,7 @@ function renderCreditCenter() {
 const creditHistoryReasons = {
   nowpay_points: '支付宝充值到账', job_reserve: '生成扣费', job_refund: '生成积分退回',
   invite_register: '兑换码赠送', invite_redeem: '兑换码赠送', admin: '积分调整',
+  email_verify_bonus: '邮箱验证开通赠送',
 };
 const creditHistoryDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -8977,7 +8980,9 @@ async function loadAccountSecurity() {
     const emailButton = $('#profile-verify-email');
     emailButton.hidden = !settings.email_enabled;
     emailButton.disabled = currentUser.email_verified;
-    $('#profile-verify-email-state').textContent = currentUser.email_verified ? '已验证' : '发送验证邮件';
+    $('#profile-verify-email-state').textContent = currentUser.email_verified
+      ? '已验证'
+      : (currentUser.status === 'pending' ? '验证并领 10 积分' : '发送验证邮件');
     for (const button of $$('[data-bind-provider]')) {
       const provider = button.dataset.bindProvider;
       button.hidden = !settings.providers.includes(provider) && !settings.linked.includes(provider);
@@ -9026,7 +9031,8 @@ $('#oauth-bind-form').addEventListener('submit', async event => {
 function showAccountSecurityResult() {
   const url = new URL(location.href);
   const binding = url.searchParams.get('oauth_bind');
-  if (!binding && !url.searchParams.has('email_verified')) return;
+  const verifyPrompt = url.searchParams.get('verify_email_prompt');
+  if (!binding && !url.searchParams.has('email_verified') && !verifyPrompt) return;
   const messages = {
     linked: '第三方账号绑定成功。',
     denied: '已取消绑定。',
@@ -9036,11 +9042,22 @@ function showAccountSecurityResult() {
   };
   url.searchParams.delete('email_verified');
   url.searchParams.delete('oauth_bind');
+  url.searchParams.delete('verify_email_prompt');
   history.replaceState(history.state, '', url);
   showView('settings');
   const status = $('#profile-security-status');
   status.hidden = false;
-  status.textContent = binding ? (messages[binding] || '暂未完成绑定，请重试。') : '邮箱验证成功。';
+  if (verifyPrompt) {
+    status.textContent = verifyPrompt === 'sent'
+      ? '验证邮件已发送到你的邮箱，打开邮件中的链接确认即可自动开通账号并获赠 10 积分。'
+      : '请点击上方「邮箱验证」发送验证邮件，确认后即可自动开通账号并获赠 10 积分。';
+    $('#profile-security-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  status.textContent = binding ? (messages[binding] || '暂未完成绑定，请重试。')
+    : (currentUser?.status === 'active'
+      ? `邮箱验证成功，账号已开通，当前可用 ${currentUser.credits} 积分。`
+      : '邮箱验证成功。');
 }
 
 $('#nowpay-open').addEventListener('click', openNowPay);
@@ -9101,7 +9118,7 @@ function renderAccount() {
   const shownName = String(profile.nickname || shortAccountName(currentUser) || currentUser.email);
   const creditsText =
     currentUser.status === 'active' ? String(currentUser.credits) :
-    currentUser.status === 'pending' ? '待管理员审核' : '已封禁';
+    currentUser.status === 'pending' ? (currentUser.email_verified ? '待审核' : '待验证邮箱') : '已封禁';
   $('#account-email').textContent = shownName;
   $('#hud-account-name').textContent = shownName;
   const creditsEl = $('#account-credits');

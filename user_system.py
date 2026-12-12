@@ -276,6 +276,7 @@ def new_uid() -> str:
 
 CREDIT_COST_IMAGE = 1
 CREDIT_COST_VIDEO_SECOND = 2
+EMAIL_VERIFY_WELCOME_CREDITS = 10
 DEFAULT_STORAGE_QUOTA_MB = 2048  # 普通用户默认 2 GB；0 表示不限
 
 # 登录锁定：前 4 次失败只计数，第 5 次起递增锁定。
@@ -565,15 +566,27 @@ class UserStore:
                                      role, status, quota_mb, adult_allowed=adult_allowed, credits=credits)
 
     def _insert_user(self, con, email, password_hash, display_name, role, status, quota_mb,
-                     *, adult_allowed=0, credits=0, verified=False):
+                     *, adult_allowed=0, credits=0, verified=False, approved=False):
         now = utcnow()
         cur = con.execute("""
             INSERT INTO users (uid, email, password_hash, display_name, role, status,
-                               adult_allowed, credits, storage_quota_mb, created_at, email_verified_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               adult_allowed, credits, storage_quota_mb, created_at,
+                               email_verified_at, approved_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (self._free_uid(con), email, password_hash, str(display_name).strip() or email, role,
-              status, int(bool(adult_allowed)), int(credits), quota_mb, now, now if verified else None))
+              status, int(bool(adult_allowed)), int(credits), quota_mb, now,
+              now if verified else None, now if approved else None))
         return dict(con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def _grant_email_verify_bonus(self, con, user_id: int) -> int:
+        """首次通过邮箱验证时送 10 积分，同一账号只送一次。"""
+        if con.execute(
+            "SELECT 1 FROM credit_ledger WHERE user_id=? AND reason='email_verify_bonus'",
+            (int(user_id),),
+        ).fetchone():
+            return 0
+        self._ledger(con, int(user_id), EMAIL_VERIFY_WELCOME_CREDITS, "email_verify_bonus")
+        return EMAIL_VERIFY_WELCOME_CREDITS
 
     def issue_email_token(self, kind, email, user_id=None):
         token = secrets.token_urlsafe(32)
@@ -612,29 +625,50 @@ class UserStore:
             except InviteEmailVerificationRequired:
                 invite = None
                 invite_needs_verification = True
+            activate = bool(verified or invite)
             user = self._insert_user(con, email, password_hash, display_name, "user",
-                                     "active" if invite else "pending", DEFAULT_STORAGE_QUOTA_MB,
-                                     verified=verified)
+                                     "active" if activate else "pending", DEFAULT_STORAGE_QUOTA_MB,
+                                     verified=verified, approved=activate)
+            if verified:
+                self._grant_email_verify_bonus(con, user["id"])
             bonus = int(invite["credits_bonus"]) if invite else 0
             if bonus > 0:
-                user["credits"] = self._ledger(con, user["id"], bonus, "invite_register")
+                self._ledger(con, user["id"], bonus, "invite_register")
             con.execute("DELETE FROM account_email_tokens WHERE kind='register' AND email=?", (email,))
+            user = dict(con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
             return user, bonus, invite_needs_verification
 
-    def confirm_account_email(self, token, user_id):
+    def confirm_email_and_reward(self, token, user_id) -> tuple[dict | None, bool, int]:
+        """验证邮箱；若仍为待审核则直接开通，首次验证赠送 10 积分。"""
         with self.lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
             row = self._email_token(con, "verify", token)
             if not row or row["user_id"] != user_id:
-                return None
-            changed = con.execute("""
-                UPDATE users SET email_verified_at=COALESCE(email_verified_at, ?)
+                return None, False, 0
+            existing = con.execute(
+                "SELECT status, email_verified_at FROM users WHERE id=? AND email=? AND status!='blocked'",
+                (row["user_id"], row["email"]),
+            ).fetchone()
+            if not existing:
+                return None, False, 0
+            now = utcnow()
+            was_unverified = existing["email_verified_at"] is None
+            was_pending = existing["status"] == "pending"
+            con.execute("""
+                UPDATE users
+                SET email_verified_at=COALESCE(email_verified_at, ?),
+                    status=CASE WHEN status='pending' THEN 'active' ELSE status END,
+                    approved_at=CASE WHEN status='pending' THEN COALESCE(approved_at, ?) ELSE approved_at END
                 WHERE id=? AND email=? AND status!='blocked'
-            """, (utcnow(), row["user_id"], row["email"]))
-            if not changed.rowcount:
-                return None
+            """, (now, now, row["user_id"], row["email"]))
             con.execute("DELETE FROM account_email_tokens WHERE kind='verify' AND user_id=?", (row["user_id"],))
-            return dict(con.execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone())
+            credits_added = self._grant_email_verify_bonus(con, row["user_id"]) if was_unverified else 0
+            fresh = dict(con.execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone())
+            return fresh, bool(was_pending and fresh["status"] == "active"), credits_added
+
+    def confirm_account_email(self, token, user_id):
+        user, _, _ = self.confirm_email_and_reward(token, user_id)
+        return user
 
     def reset_password_by_email(self, token, password):
         with self.connect() as con:
@@ -1745,11 +1779,23 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             return unavailable()
         if not _rate_allowed("email-confirm:" + client_ip(), limit=20):
             return jsonify({"error": "操作过于频繁，请稍后再试"}), 429
-        user = store.confirm_account_email(str(form_data().get("token") or ""), g.user["id"])
+        user, activated, credits_added = store.confirm_email_and_reward(
+            str(form_data().get("token") or ""), g.user["id"]
+        )
         if not user:
             return jsonify({"error": INVALID_EMAIL_LINK}), 400
-        store.audit(user, "auth.verify_email", user["uid"], "", client_ip())
-        return jsonify({"ok": True})
+        detail_parts = []
+        if activated:
+            detail_parts.append("activated=1")
+        if credits_added > 0:
+            detail_parts.append(f"+{credits_added} 积分")
+        store.audit(user, "auth.verify_email", user["uid"], " ".join(detail_parts), client_ip())
+        return jsonify({
+            "ok": True,
+            "activated": activated,
+            "credits_added": credits_added,
+            "user": _public_user(user),
+        })
 
     @bp.post("/forgot-password")
     def forgot_password():
@@ -1825,15 +1871,25 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
                 raise
             return jsonify({"error": _duplicate_email_message(duplicate)}), 409
         store.audit(user, "auth.register", str(user.get("uid") or ""),
-                    "status=%s" % user.get("status"), ip)
+                    "status=%s credits=%d" % (user.get("status"), int(user.get("credits") or 0)), ip)
         # 兑换码带的额度走账本，不直接写 credits 字段 ——
         # 否则后台的积分明细里看不到这笔钱从哪来。
         if bonus > 0:
             store.audit(user, "invite.redeem", str(user.get("uid") or ""),
                         "register +%d 积分" % bonus, ip)
+        verification_email_sent = False
+        if user.get("status") == "pending" and not user.get("email_verified_at"):
+            config = mail_config()
+            if config and mail_rate("verify", user["email"]):
+                verify_token = store.issue_email_token("verify", user["email"], user["id"])
+                verification_email_sent = account_mail.dispatch(
+                    config, "verify", user["email"], verify_token
+                )
         response = {"user": _public_user(user)}
         if invite_needs_verification:
             response["invite_requires_email_verification"] = True
+        if verification_email_sent:
+            response["verification_email_sent"] = True
         return jsonify(response), 201
 
     @bp.post("/login")
