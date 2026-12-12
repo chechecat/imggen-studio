@@ -10,7 +10,7 @@
 
 - 公开仓库：`https://github.com/chechecat/imggen-studio`（账号 `chechecat`）
 - GitHub Pages 静态预览：`https://chechecat.github.io/imggen-studio/`
-- 生产部署：京东云 `/root/imggen`，systemd `imggen`，本机 `127.0.0.1:18700`，Nginx `/gen/` + Basic Auth
+- 生产部署：**artcat.uk（RackNerd VPS，198.44.32.106）**，`/srv/imggen`，用户 `imggen`，gunicorn，`127.0.0.1:18700`，Cloudflare 前置；SSH 私钥 `~/.ssh/racknerd_ed25519`
 - GPU：AutoDL RTX 4090D 24GB，ComfyUI 8188；MiniMax 隔离 ComfyUI 8189
 
 ## 关键文件
@@ -21,6 +21,10 @@
 - `static/app.js`、`static/app.css`、`static/login.html`：主应用 / 样式 / 登录页
 - `static/costume_sheets/`、`static/img/`：服装拼图和图片资源
 - `watermark.py`、`watermark_detect.py`：水印检测/处理
+- `account_mail.py`：注册/验证/找回邮件
+- `nowpay.py`：会员支付
+- `static/account-email.html`、`static/advanced.html`：邮件确认页 / 高级页
+- `docs/deploy-and-ops.md`：artcat VPS 部署/备份/权限/缓存/事故记录
 - `docs/index.html`：GitHub Pages 演示副本（旧单文件版，尚未跟新前端同步）
 - `docs/demo-api.js`、`docs/demo.js`、`docs/demo.css`：仅演示页使用
 - `docs/superpowers/specs/`、`docs/superpowers/plans/`：用户系统设计/实现计划
@@ -56,9 +60,9 @@ python app.py                      # 本地启动，默认 127.0.0.1:18700
 
 ## 当前状态（2026-12-12）
 
-- **本地仓库领先线上**：本地有大量未部署改动（会员、OAuth、HUD、前端拆分、缓存/队列/水印等）；线上仍是无会员体系的旧版。
-- 工作区有未提交改动（`app.py`、`static/app.js`、`static/index.html`），不要覆盖或随手提交。
-- 测试：427 passed。
-- 生产仍是 HTTP + Nginx Basic Auth，公开注册前必须上 HTTPS。
+- **artcat.uk 才是最新线上**；本地仓库落后线上，且工作区有未提交改动（`app.py`、`static/app.js`、`static/index.html`），不要覆盖或随手提交。
+- artcat 已包含会员、OAuth、邮件验证/找回、NowPay、HUD、前端拆分、水印、任务热冷存储等。
+- 线上：`/srv/imggen` + gunicorn + 用户 `imggen`；数据在 `/var/lib/imggen/data`。
+- 测试：本地 427 passed，但可能不覆盖 artcat 新增的邮件/支付模块。
 - 静态 `docs/` 是旧演示，不是新前端，也不是真实后端。
-- 没有在线支付、邮件验证/找回密码、开放 API Key。
+- 部署前必读 `docs/deploy-and-ops.md`，不要按旧京东云流程操作。
