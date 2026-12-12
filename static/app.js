@@ -2,6 +2,11 @@
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 let csrfToken = '';
+let currentUser = null;
+let nowpayEnabled = false;
+let nowpayPoints = false;
+let nowpayLegacyAvailable = false;
+const generationCreditRates = { turbo: 1, fast: 2, enhanced: 3, videoSecond: 2 };
 const api = async (path, opts) => {
   if (csrfToken && opts && opts.method && !['GET', 'HEAD'].includes(String(opts.method).toUpperCase())) {
     opts = { ...opts, headers: { ...(opts.headers || {}), 'X-CSRF-Token': csrfToken } };
@@ -9,7 +14,7 @@ const api = async (path, opts) => {
   const r = await fetch(path, opts);
   const body = await r.json().catch(() => ({}));
   if (r.status === 401) showAuthGate();
-  if (!r.ok) throw new Error(body.error || body.detail || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(body.error || body.detail || r.statusText), { code: body.code });
   return body;
 };
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -208,18 +213,12 @@ function lbOriginalSrc(src) {
   u.searchParams.set('preview', 'original');
   return u.href;
 }
-// 水印按钮的唯一状态入口：文案、可读名称、按下态三样必须同时更新。
-// 分散在三处各写一遍，已经漏过一次（aria-pressed 从没被设过，
-// 所以按钮点了外观毫无变化）。
-// 语义：aria-pressed=true 表示“水印已隐藏”（即正在看原件），
-// 与按钮名“隐藏水印”一致，读屏会念成“隐藏水印，已按下”。
-function applyWatermarkButton(hidden) {
-  const btn = $('#lb-watermark');
-  if (!btn) return;
-  btn.setAttribute('aria-pressed', String(Boolean(hidden)));
-  const label = hidden ? '显示水印' : '隐藏水印';
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
+function updateWatermarkSwitch(shown) {
+  const toggle = $('#lb-watermark');
+  const member = isMember();
+  toggle.setAttribute('aria-checked', String(shown));
+  toggle.setAttribute('aria-disabled', String(!member));
+  toggle.title = member ? (shown ? '关闭水印' : '开启水印') : '开通会员后可关闭水印';
 }
 
 // 默认关闭。之前默认开启，把大图切成上下两半（上=原图，下=结果）：
@@ -250,12 +249,8 @@ function setLightboxCompare(on) {
   media.classList.toggle('comparing', want);
   $('#lightbox').classList.toggle('lb-comparing', want);
   box.hidden = !want;
-  btn.setAttribute('aria-pressed', String(want));
-  // 按钮现在只有图标（heroicons 层叠图形），文案改由悬浮提示表达。
-  // 不能再用 textContent —— 那会把里面的 <svg> 一起冲掉。
-  const cmpLabel = want ? '收起对比' : '对比原图';
-  btn.title = cmpLabel;
-  btn.setAttribute('aria-label', cmpLabel);
+  btn.setAttribute('aria-checked', String(want));
+  btn.title = want ? '关闭原图对比' : '开启原图对比';
   if (want) {
     cmpImg.src = 'api/jobs/' + encodeURIComponent(lbCtx.job.id) +
       '/input_file/' + lbCompare.role;
@@ -420,9 +415,9 @@ function openLightbox(url, cap, ctx, expand, nav) {
   media.searchParams.delete('preview');
   lbWatermarkedSrc = !isVid && media.origin === outputs.origin && media.pathname.startsWith(outputs.pathname) &&
     /\.(png|webp|jpe?g)$/i.test(media.pathname) ? media.href : '';
-  const watermarkButton = $('#lb-watermark');
-  watermarkButton.hidden = !lbWatermarkedSrc;
-  applyWatermarkButton(false);
+  const watermarkHidden = Boolean(lbWatermarkedSrc) && isMember() && lbWatermarkHidden();
+  $('#lb-watermark').hidden = !lbWatermarkedSrc;
+  updateWatermarkSwitch(!watermarkHidden);
   if (nav && Array.isArray(nav.list)) {
     lbNavList = nav.list;
     lbNavIndex = nav.index;
@@ -432,6 +427,7 @@ function openLightbox(url, cap, ctx, expand, nav) {
     else { lbNavList = []; lbNavIndex = -1; }
   }
   lbCtx = ctx || null;
+  updateFavoriteButton();
   // 原图对比：只有图片、且该任务确实有输入图时才提供
   lbCompare = isVid ? null : lbCompareTarget(lbCtx?.job);
   $('#lb-compare').hidden = !lbCompare;
@@ -453,12 +449,8 @@ function openLightbox(url, cap, ctx, expand, nav) {
   } else {
     vid.hidden = true; vid.pause(); vid.removeAttribute('src'); vid.load();
     img.hidden = false;
-    // 跟着用户的「隐藏水印」偏好走，但前提是会员：非会员就算以前存过偏好，
-    // 也不能自动去拿无印图（服务端会 403，图片直接碎掉）。
-    const wmHidden = Boolean(lbWatermarkedSrc) && isMember() && lbWatermarkHidden();
     const plainSrc = lbWatermarkedSrc || url;
-    img.src = wmHidden ? lbOriginalSrc(plainSrc) : plainSrc;
-    applyWatermarkButton(wmHidden);
+    img.src = watermarkHidden ? lbOriginalSrc(plainSrc) : plainSrc;
   }
   $('#lb-cap').textContent = cap || '';
   const db = $('#lb-detail-body');
@@ -619,7 +611,7 @@ $('#lb-watermark').addEventListener('click', () => {
   const showingWm = image.src === lbWatermarkedSrc;
   image.src = showingWm ? lbOriginalSrc(lbWatermarkedSrc) : lbWatermarkedSrc;
   saveLbWatermarkHidden(showingWm);
-  applyWatermarkButton(showingWm);
+  updateWatermarkSwitch(!showingWm);
 });
 $('#lb-download').addEventListener('click', () => {
   const image = $('#lb-img'), video = $('#lb-video');
@@ -726,28 +718,25 @@ document.addEventListener('mouseout', e => {
   if (v) { v.pause(); try { v.currentTime = 0; } catch (err) { /* 忽略 */ } }
 });
 
-/* 遮罩（blur）：默认关闭。新用户进来直接看到图，不再被糊一层；
-   想遮的人自己在设置里打开，开了才写入 studio.nsfw=1。 */
+/* 右上角的遮罩按钮控制模糊效果，浏览器保留上次选择。 */
 let nsfwOn = false;
 try { nsfwOn = localStorage.getItem('studio.nsfw') === '1'; } catch (e) { /* 忽略 */ }
 function applyNsfw() {
   document.body.classList.toggle('nsfw-on', nsfwOn);
   if (nsfwOn) $$('.nsfw-media').forEach(el => el.classList.remove('revealed'));
-  // 右上角那颗按钮要跟着状态走，否则从设置页切过来时按钮显示的还是旧状态
   const hud = $('#hud-mask');
   if (hud) {
-    hud.setAttribute('aria-pressed', String(nsfwOn));
-    hud.title = nsfwOn ? '遮罩已开：点击显示原图' : '为所有图片加上模糊遮罩';
+    hud.setAttribute('aria-checked', String(nsfwOn));
+    hud.title = nsfwOn ? '关闭模糊遮罩' : '开启模糊遮罩';
   }
 }
-/* 遮罩开关只有一份状态：设置页的开关和右上角按钮都走这里，
-   写两遍就会出现“一边开了另一边还是关”的锟鲎。 */
 function toggleNsfw() {
   nsfwOn = !nsfwOn;
   try { localStorage.setItem('studio.nsfw', nsfwOn ? '1' : '0'); } catch (e) { /* 忽略 */ }
   applyNsfw();
 }
 let adultUnlocked = false;
+const ADULT_VISIBILITY_PREF = 'studio.adultVisibility.';
 // 会员：两项权益（去水印 / 无审查）的前置条件。
 // 管理员恒放行，别让他们被自己的界面挡住。
 function isMember() {
@@ -757,6 +746,18 @@ function isMember() {
 // 前端不要再拼一遍条件 —— 拆开写过一次，结果和后端漂移了。
 function adultAccessAllowed() {
   return Boolean(currentUser?.adult_access);
+}
+function restoreAdultVisibility() {
+  if (!adultAccessAllowed()) return false;
+  try { return localStorage.getItem(ADULT_VISIBILITY_PREF + currentUser.id) !== 'off'; } catch { return true; }
+}
+function setAdultVisibility(visible) {
+  adultUnlocked = visible && adultAccessAllowed();
+  try {
+    localStorage.setItem(ADULT_VISIBILITY_PREF + currentUser.id, adultUnlocked ? 'on' : 'off');
+  } catch { /* 保留当前页面的状态 */ }
+  applyAdultGate();
+  renderMemberRows();
 }
 function applyAdultGate() {
   document.body.classList.toggle('adult-locked', !adultUnlocked);
@@ -849,6 +850,7 @@ const state = {
   promptDrafts: {},
   avatarMeta: { categories: [], hairs: [], hairstyles: [] },
   avatarTab: 'all',
+  avatarHair: '',
   avatarPage: 1,
   posePage: 1,
   poseTab: 'all',
@@ -862,8 +864,8 @@ const state = {
   historyVideoPage: 1,
   historyRows: [],
   historyMedia: 'images',
+  historyMode: 'all',
   historyPromptFilters: { images: '', videos: '' },
-  historyModeFilter: 'all',
   historyLoadError: false,
   poseCategories: [],
   prompts: [],
@@ -961,6 +963,7 @@ function setMode(mode, usePresetDefault = true) {
   $('#panel-faceswap').hidden = mode !== 'faceswap';
   $('#panel-compose').hidden = mode !== 'compose' && mode !== 'smart_pose';
   $('#panel-i2v').hidden = mode !== 'i2v';
+  updateNowPayControls();
   $('#prompt-common').hidden = mode === 'faceswap';
   $('#compose-scene-settings').hidden = mode !== 'compose';
   $('#compose-negative-field').hidden = mode !== 'compose' && mode !== 'smart_pose';
@@ -1410,6 +1413,106 @@ let costumeSaveBusy = false;
 let costumesRequest = null;
 let costumeCategory = '';
 let costumeKind = 'part';
+const costumeAttributeNames = { color: '颜色', style: '风格', material: '材质', season: '季节' };
+const costumeFacetRules = {
+  color: [
+    ['白色', /白色|白衬衫|白\s*t|白丝|白袜|\bwhite\b/i, '#ffffff'],
+    ['黑色', /黑色|黑丝|黑袜|\bblack\b/i, '#34303d'],
+    ['灰色', /灰色|炭灰|\bgr[ae]y\b/i, '#aaa5b2'],
+    ['粉色', /粉色|粉红|\bpink\b/i, '#f3a9c7'],
+    ['红色', /红色|酒红|\bred\b|burgundy/i, '#dc4a59'],
+    ['黄色', /黄色|\byellow\b/i, '#eccb58'],
+    ['绿色', /绿色|橄榄绿|\bgreen\b/i, '#73a66b'],
+    ['蓝色', /蓝色|海军蓝|灰蓝|\bblue\b|\bnavy\b/i, '#5e8fd2'],
+    ['紫色', /紫色|\bpurple\b|lavender/i, '#ad7bda'],
+    ['棕色', /棕色|驼色|褐色|\bbrown\b|\btan\b/i, '#a37a58'],
+    ['米色', /米色|奶油色|\bbeige\b|\bcream\b/i, '#dfd2ba'],
+    ['金色', /金色|\bgold\b/i, '#c7a345'], ['银色', /银色|\bsilver\b/i, '#bdc2ce'],
+    ['肤色', /肤色|肉色/, '#e2b9a3'],
+  ],
+  style: [
+    ['通勤', /通勤|商务|\boffice\b|\bbusiness\b/i],
+    ['休闲', /休闲|日常|\bcasual\b/i],
+    ['运动', /运动|\bsport\w*|activewear/i],
+    ['学院', /学生|校园|学院|\bschool\b/i],
+    ['居家', /居家|睡衣|睡裙|loungewear/i],
+    ['户外', /户外|outdoor/i],
+    ['复古', /复古|vintage|retro/i],
+    ['简约', /简约|极简|minimal/i],
+    ['国风', /国风|中式|旗袍|汉服/],
+  ],
+  material: [
+    ['棉质', /棉|\bcotton\b/i], ['牛仔', /牛仔|\bdenim\b/i],
+    ['丝绸', /丝绸|真丝|\bsilk\b/i], ['针织', /针织|绞花|\bknit\w*/i],
+    ['蕾丝', /蕾丝|\blace\b/i], ['皮革', /皮质|皮革|\bleather\b/i],
+    ['亚麻', /亚麻|\blinen\b/i], ['羊毛', /羊毛|\bwool\b/i],
+  ],
+  season: [
+    ['春季', /春季|春装|春款|\bspring\b/i], ['夏季', /夏季|夏装|夏款|\bsummer\b/i],
+    ['秋季', /秋季|秋装|秋款|\bautumn\b|\bfall\b/i], ['冬季', /冬季|冬装|冬款|\bwinter\b/i],
+  ],
+};
+const costumeFacetFilters = { color: '', style: '', material: '', season: '' };
+
+function costumeFacetTags(text) {
+  return Object.fromEntries(Object.entries(costumeFacetRules).map(([key, rules]) => {
+    const values = rules.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+    return [key, values.length ? values : ['未标注']];
+  }));
+}
+
+function costumeFacetValues(index) {
+  const [name, prompt] = costumeDetails(index);
+  const outfit = savedOutfits.get(costumeId(index));
+  const fallback = costumeFacetTags([name, prompt, costumeCategories[index], ...(outfit?.tags || []), outfit?.notes || ''].filter(Boolean).join(' '));
+  const attributes = { ...outfit?.attributes, ...costumeMetadata[costumeId(index)]?.attributes };
+  return Object.fromEntries(Object.entries(fallback).map(([key, values]) =>
+    [key, Array.isArray(attributes[key]) ? (attributes[key].length ? attributes[key] : ['未标注']) : values]));
+}
+
+function renderCostumeFacetControls() {
+  const values = smartCostumes.flatMap((_, index) =>
+    (adultUnlocked || !costumeIsAdult(index)) &&
+    libraryItemVisible('costume', costumeId(index), costumeAccess(index).library_scope, costumeAccess(index).is_mine) &&
+    (costumeKinds[index] === costumeKind || (costumeKind === 'part' && costumeKinds[index] === 'personal'))
+      ? [costumeFacetValues(index)] : []);
+  for (const [key, name] of [['style', '风格'], ['material', '材质'], ['season', '季节']]) {
+    const options = new Set(values.flatMap(row => row[key]));
+    if (costumeFacetFilters[key]) options.add(costumeFacetFilters[key]);
+    const select = $('#costume-' + key);
+    select.replaceChildren(new Option('全部' + name, ''), ...[...options].sort((a, b) => a.localeCompare(b, 'zh')).map(value => new Option(value, value)));
+    select.value = costumeFacetFilters[key];
+  }
+  const availableColors = new Set(values.flatMap(row => row.color));
+  if (costumeFacetFilters.color) availableColors.add(costumeFacetFilters.color);
+  const colors = $('#costume-colors');
+  colors.replaceChildren();
+  const palette = costumeFacetRules.color.filter(([label]) => availableColors.has(label)).map(([label, , swatch]) => [label, swatch]);
+  const otherColors = [...availableColors].filter(label => !palette.some(([color]) => color === label));
+  for (const [label, swatch] of [['全部', ''], ...palette, ...otherColors.map(label => [label, ''])]) {
+    const value = label === '全部' ? '' : label;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.color = value;
+    button.setAttribute('aria-label', label + (value ? '服装' : '颜色'));
+    button.setAttribute('aria-pressed', String(costumeFacetFilters.color === value));
+    button.title = label;
+    if (swatch) { button.className = 'costume-color-dot'; button.style.setProperty('--swatch', swatch); }
+    else button.textContent = label;
+    button.onclick = () => {
+      costumeFacetFilters.color = value;
+      renderCostumeCatalog();
+      [...colors.children].find(item => item.dataset.color === value)?.focus();
+    };
+    colors.append(button);
+  }
+}
+for (const key of ['style', 'material', 'season']) {
+  $('#costume-' + key).addEventListener('change', event => {
+    costumeFacetFilters[key] = event.target.value;
+    renderCostumeCatalog();
+  });
+}
 let savedOutfits = new Map();
 let costumeFromCatalog = false;
 let costumeCatalogMarker = null;
@@ -1421,13 +1524,20 @@ function costumeId(index, costume = smartCostumes[index]) {
   return costume[2]?.split('/').at(-1).replace(/\.webp$/, '') || 'builtin-' + index;
 }
 
+function costumeAccess(index) {
+  const id = costumeId(index);
+  const meta = savedOutfits.get(id) || costumeMetadata[id] || {};
+  const scope = index < builtinCostumeCount ? 'public' : (meta.library_scope || 'personal');
+  return { library_scope: scope, is_mine: scope === 'personal' && meta.is_mine === true,
+    can_edit: currentUser?.role === 'admin' || (scope === 'personal' && meta.can_edit === true) };
+}
 function costumeDetails(index) {
   const costume = smartCostumes[index];
   const id = costumeId(index, costume);
   const outfit = savedOutfits.get(id);
   if (outfit) return [costume[0], combinedOutfitPrompt(outfit.items), ...costume.slice(2)];
   const metadata = costumeMetadata[id];
-  return metadata ? [metadata.label, metadata.prompt, ...costume.slice(2)] : costume;
+  return metadata ? [metadata.label ?? costume[0], metadata.prompt ?? costume[1], ...costume.slice(2)] : costume;
 }
 
 function costumeIndex(id) {
@@ -1563,17 +1673,78 @@ function paintCostumeDetails() {
   $('#smart-costume-category').textContent = category + (textOnly ? ' · 文字提示' : '');
   const outfit = savedOutfits.get(activeCostume.id);
   $('#smart-costume-prompt').textContent = prompt || '未填写服装描述';
+  $('#costume-attributes-form').hidden = true;
+  const summary = $('#costume-attributes-summary');
+  summary.replaceChildren();
+  summary.hidden = index < 0;
+  if (index >= 0) {
+    const attributes = costumeFacetValues(index);
+    for (const [key, label] of Object.entries(costumeAttributeNames)) {
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const value = document.createElement('dd');
+      value.textContent = attributes[key].join('、');
+      summary.append(term, value);
+    }
+  }
   const notes = outfit ? [...outfit.tags, outfit.notes].filter(Boolean).join('\n') : '';
   $('#smart-costume-outfit-info').hidden = !notes;
   $('#smart-costume-outfit-notes').textContent = notes;
-  $('#smart-costume-edit').hidden = Boolean(outfit && !activeCostume.slot);
+  const canEdit = Boolean(activeCostume.slot) || (index >= 0 && costumeAccess(index).can_edit);
+  $('#costume-attributes-edit').hidden = index < 0 || !canEdit;
+  $('#smart-costume-edit').hidden = !canEdit || Boolean(outfit && !activeCostume.slot);
   $('#smart-costume-edit-label').textContent = activeCostume.slot ? '编辑提示词' : '编辑信息';
-  $('#smart-costume-edit-outfit').hidden = !outfit || !costumeFromCatalog;
+  $('#smart-costume-edit-outfit').hidden = !canEdit || !outfit || !costumeFromCatalog;
   $('#smart-costume-apply').hidden = Boolean(activeCostume.slot);
   $('#smart-costume-apply-label').textContent = textOnly ? '应用提示词' : '应用服装';
   $('#smart-costume-apply').disabled = Boolean(textOnly && !prompt);
   showCostumeEditor(false);
 }
+
+function parseCostumeAttributeInput(value) {
+  return [...new Set(value.split(/[，,、;；\n]+/).map(item => item.trim()).filter(item => item && item !== '未标注'))].slice(0, 8);
+}
+$('#costume-attributes-edit').addEventListener('click', () => {
+  if (!activeCostume || activeCostume.index < 0) return;
+  const attributes = costumeFacetValues(activeCostume.index);
+  for (const key of Object.keys(costumeAttributeNames)) {
+    $('#costume-attribute-' + key).value = attributes[key].filter(value => value !== '未标注').join('、');
+  }
+  $('#costume-attributes-status').textContent = '多个标签请用顿号或逗号分隔；无法确认的属性可留空。';
+  $('#costume-attributes-summary').hidden = true;
+  $('#smart-costume-info').hidden = true;
+  $('#smart-costume-detail-actions').hidden = true;
+  $('#costume-attributes-form').hidden = false;
+  $('#smart-costume-back').setAttribute('aria-label', '取消编辑标注');
+  $('#costume-attribute-color').focus();
+});
+$('#costume-attributes-cancel').addEventListener('click', paintCostumeDetails);
+$('#costume-attributes-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!activeCostume || activeCostume.index < 0) return;
+  const fieldset = $('#costume-attributes-form fieldset');
+  if (fieldset.disabled) return;
+  const attributes = Object.fromEntries(Object.keys(costumeAttributeNames).map(key =>
+    [key, parseCostumeAttributeInput($('#costume-attribute-' + key).value)]));
+  fieldset.disabled = true;
+  $('#costume-attributes-status').textContent = '正在保存…';
+  try {
+    const result = await api('api/ref_costumes/attributes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: activeCostume.id, attributes }),
+    });
+    costumeMetadata[activeCostume.id] = result;
+    renderCostumeCatalog();
+    renderCostumeSuggestions();
+    paintCostumeDetails();
+    toast('服装标注已保存');
+    $('#costume-attributes-edit').focus({ preventScroll: true });
+  } catch (error) {
+    $('#costume-attributes-status').textContent = '保存失败：' + error.message;
+  } finally {
+    fieldset.disabled = false;
+  }
+});
 
 function openCostumeReferenceDetail(slot, material, trigger) {
   if (smartCostumeDialog.open) return;
@@ -1589,6 +1760,132 @@ function openCostumeReferenceDetail(slot, material, trigger) {
   paintCostumeDetails();
   smartCostumeDialog.showModal();
   smartCostumeDialog.querySelector(".pd-scroll").scrollTop = 0;
+}
+
+const libraryFavorites = new Set();
+const libraryScope = { avatar: 'all', pose: 'all', costume: 'all', prompt: 'all' };
+const libraryFavoriteOnly = { avatar: false, pose: false, costume: false, prompt: false };
+let libraryFavoritesReady = false;
+const libraryFavoriteKey = (kind, key) => JSON.stringify([kind, key]);
+const libraryItemVisible = (kind, key, scope = 'public', mine = false) =>
+  (libraryScope[kind] === 'all' || (libraryScope[kind] === scope && (scope !== 'personal' || mine))) &&
+  (!libraryFavoriteOnly[kind] || libraryFavorites.has(libraryFavoriteKey(kind, key)));
+
+function refreshLibraryCards() {
+  renderPortraits($('#avatar-search').value);
+  if (state.poseSource === 'vnccs') renderVnccsPoses($('#pose-search').value);
+  else renderPosesScr($('#pose-search').value);
+  renderCostumeCatalog();
+  renderPrompts($('#prompt-search').value);
+}
+
+async function loadLibraryFavorites() {
+  const userId = currentUser?.id;
+  libraryFavoritesReady = false;
+  libraryFavorites.clear();
+  try {
+    const result = await api('api/library/favorites');
+    if (currentUser?.id !== userId) return;
+    result.favorites.forEach(item => libraryFavorites.add(libraryFavoriteKey(item.kind, item.item_key)));
+    libraryFavoritesReady = true;
+    refreshLibraryCards();
+  } catch (error) { toast('素材收藏加载失败，请刷新重试', 'warn'); }
+}
+
+function addLibraryCardActions(card, kind, key, actions) {
+  const token = libraryFavoriteKey(kind, key);
+  const heart = document.createElement('button');
+  heart.type = 'button';
+  heart.className = 'library-heart';
+  heart.innerHTML = '<svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg>';
+  heart.setAttribute('aria-label', '收藏素材');
+  heart.setAttribute('aria-pressed', String(libraryFavorites.has(token)));
+  heart.disabled = !libraryFavoritesReady;
+  heart.onclick = async event => {
+    event.stopPropagation();
+    const userId = currentUser?.id;
+    const saved = !libraryFavorites.has(token);
+    heart.disabled = true;
+    try {
+      await api('api/library/favorites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, key, saved }) });
+      if (currentUser?.id !== userId) return;
+      if (saved) libraryFavorites.add(token); else libraryFavorites.delete(token);
+      refreshLibraryCards();
+    } catch (error) { heart.disabled = false; toast(error.message, 'warn'); }
+  };
+  const row = document.createElement('div');
+  row.className = 'library-card-actions';
+  const scope = document.createElement('span');
+  scope.className = 'library-scope-badge';
+  scope.textContent = actions.scope === 'personal' ? '个人' : '公共';
+  const use = card.querySelector('.use') || document.createElement('button');
+  use.type = 'button';
+  use.className = 'use';
+  use.textContent = kind === 'prompt' ? '应用提示词' : '+ 加入配方';
+  use.onclick = async event => {
+    event.stopPropagation();
+    try { await actions.apply(); } catch (error) { toast(error.message, 'warn'); }
+  };
+  const menu = document.createElement('details');
+  menu.className = 'library-card-menu';
+  const summary = document.createElement('summary');
+  summary.textContent = '···';
+  summary.setAttribute('aria-label', '素材操作');
+  const options = document.createElement('div');
+  for (const [label, action] of [['查看详情', actions.detail], ['应用素材', actions.apply], ['编辑信息', actions.edit], ['删除素材', actions.remove]]) {
+    if (!action) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    if (label === '删除素材') button.className = 'danger';
+    button.onclick = async event => {
+      event.stopPropagation();
+      menu.open = false;
+      try { await action(); } catch (error) { toast(error.message, 'warn'); }
+    };
+    options.append(button);
+  }
+  menu.addEventListener('click', event => event.stopPropagation());
+  menu.addEventListener('toggle', () => {
+    if (menu.open) document.querySelectorAll('.library-card-menu[open]').forEach(other => { if (other !== menu) other.open = false; });
+  });
+  menu.append(summary, options);
+  row.append(use, menu);
+  card.append(scope, heart, row);
+}
+
+document.addEventListener('click', event => {
+  document.querySelectorAll('.library-card-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });
+});
+
+for (const [kind, view] of Object.entries({ avatar: 'avatars', pose: 'poses', costume: 'costumes', prompt: 'prompts' })) {
+  const tabs = document.createElement('div');
+  tabs.className = 'pd-categories library-favorite-filter';
+  tabs.setAttribute('role', 'group');
+  tabs.setAttribute('aria-label', '素材范围');
+  for (const [label, mode] of [['全部素材', 'all'], ['公共库', 'public'], ['个人库', 'personal'], ['已收藏', 'favorites']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.setAttribute('aria-pressed', String(mode === 'all'));
+    button.onclick = () => {
+      libraryFavoriteOnly[kind] = mode === 'favorites';
+      libraryScope[kind] = mode === 'favorites' ? 'all' : mode;
+      state.avatarPage = state.posePage = state.vnccsPage = 1;
+      for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab === button));
+      refreshLibraryCards();
+    };
+    tabs.append(button);
+  }
+  const filter = $('#view-' + view + ' .library-catalog-filter');
+  const scope = filter.querySelector('.library-scope-group') || document.createElement('div');
+  if (!scope.classList.contains('library-scope-group')) {
+    scope.className = 'catalog-filter-group library-scope-group';
+    scope.innerHTML = '<span class="facet-label">素材范围</span>';
+  }
+  scope.append(tabs);
+  filter.prepend(scope);
+  if (view === 'poses') filter.querySelector('.pd-search').after($('#pose-source-tabs'));
 }
 
 function positionCostumePhoto(photo, index, costume = smartCostumes[index]) {
@@ -1626,8 +1923,11 @@ function loadSavedCostumes() {
 function makeCostumeCard(index) {
   const costume = costumeDetails(index);
   const [name, , , , textOnly] = costume;
-  const card = document.createElement('button');
-  card.type = 'button';
+  const card = document.createElement('div');
+  card.tabIndex = 0;
+  card.addEventListener('keydown', event => {
+    if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); card.click(); }
+  });
   card.className = 'tile';
   card.dataset.costumeId = costumeId(index, costume);
   const photo = document.createElement('span');
@@ -1641,14 +1941,24 @@ function makeCostumeCard(index) {
   const category = document.createElement('span');
   category.textContent = costumeCategories[index];
   caption.append(label, category);
+  const facets = document.createElement('span');
+  facets.className = 'costume-card-attributes';
+  const attributes = costumeFacetValues(index);
+  for (const [key, title] of Object.entries(costumeAttributeNames)) {
+    const value = document.createElement('span');
+    value.className = 'costume-card-attribute' + (attributes[key][0] === '未标注' ? ' is-unmarked' : '');
+    value.textContent = `${title} · ${attributes[key].join('、')}`;
+    facets.appendChild(value);
+  }
   if (textOnly) {
     const placeholder = document.createElement('span');
     placeholder.className = 'costume-photo costume-text-card';
-    placeholder.style.backgroundImage = 'none';
-    placeholder.textContent = '文字提示';
+    placeholder.style.backgroundImage = 'url(/static/img/artcat-placeholder.png)';
+    placeholder.setAttribute('aria-hidden', 'true');
     card.appendChild(placeholder);
   } else card.appendChild(photo);
   card.appendChild(caption);
+  card.appendChild(facets);
   card.addEventListener('click', () => {
     if (smartCostumeDialog.open) return;
     costumeFromCatalog = !costumeCatalogMarker;
@@ -1657,22 +1967,31 @@ function makeCostumeCard(index) {
     smartCostumeDialog.showModal();
     smartCostumeDialog.querySelector(".pd-scroll").scrollTop = 0;
   });
+  addLibraryCardActions(card, 'costume', costumeId(index, costume), {
+    scope: costumeAccess(index).library_scope,
+    detail: () => card.click(),
+    apply: () => { card.click(); $('#smart-costume-apply').click(); },
+    edit: costumeAccess(index).can_edit ? () => { card.click(); (savedOutfits.has(costumeId(index, costume)) ? $('#smart-costume-edit-outfit') : $('#smart-costume-edit')).click(); } : null,
+  });
   return card;
 }
 
 function renderCostumeCatalog() {
+  renderCostumeFacetControls();
   const grid = $('#costume-grid');
   const query = $('#costume-search').value.trim().toLowerCase();
   const matches = smartCostumes.map((_, index) => {
     const [name, prompt] = costumeDetails(index);
     return { name, prompt, index };
   })
-    .filter(({ name, prompt, index }) => (adultUnlocked || !costumeIsAdult(index)) &&
+    .filter(({ name, prompt, index }) => libraryItemVisible('costume', costumeId(index), costumeAccess(index).library_scope, costumeAccess(index).is_mine) && (adultUnlocked || !costumeIsAdult(index)) &&
       (costumeKinds[index] === costumeKind || (costumeKind === 'part' && costumeKinds[index] === 'personal')) &&
       (!costumeCategory || costumeCategories[index] === costumeCategory)
+      && Object.entries(costumeFacetFilters).every(([key, value]) => !value || costumeFacetValues(index)[key].includes(value))
       && [name, prompt, costumeCategories[index], ...(savedOutfits.get(costumeId(index))?.tags || [])]
         .join(' ').toLowerCase().includes(query));
   grid.replaceChildren(...matches.map(({ index }) => makeCostumeCard(index)));
+  $('#costume-total').textContent = `${matches.length.toLocaleString()} 个素材`;
   if (!matches.length) grid.innerHTML = '<div class="empty">暂无匹配服装</div>';
   renderCostumeTabs();
 }
@@ -1746,7 +2065,8 @@ smartCostumeDrawer.addEventListener('click', event => {
   }
 });
 function closeCostumeDetail() {
-  if ($('#smart-costume-editor fieldset').disabled) return;
+  if ($('#smart-costume-editor fieldset').disabled || $('#costume-attributes-form fieldset').disabled) return;
+  if (!$('#costume-attributes-form').hidden) { paintCostumeDetails(); return; }
   if (!$('#smart-costume-editor').hidden) cancelCostumeEdit();
   else smartCostumeDialog.close();
 }
@@ -2499,17 +2819,11 @@ $('#i2v-steps').addEventListener('change', () => {
 });
 function syncVideoDuration() {
   const duration = $('#i2v-duration');
-  const note = $('#i2v-duration-note');
   duration.disabled = $('#i2v-steps').value === '8';
   if (duration.disabled) {
     duration.value = '3';
-    note.textContent = '544p／8 步固定 3 秒。';
-  } else if (duration.validity.valid) {
-    const frames = 5 + 17 * Math.round((duration.valueAsNumber * 24 - 5) / 17);
-    note.textContent = `实际约 ${(frames / 24).toFixed(2)} 秒`;
-  } else {
-    note.textContent = '请输入 1～5 秒，可保留一位小数。';
   }
+  updateGenerationCreditQuote();
 }
 $('#i2v-duration').addEventListener('input', syncVideoDuration);
 $('#i2v-size').addEventListener('change', () => {
@@ -2913,7 +3227,7 @@ function openMaterialZoom(src, label, trigger, detail = null) {
   $('#material-pose-detail').hidden = $('#material-pose-actions').hidden = !detail;
   if (detail) {
     const avatar = Boolean(detail.avatar);
-    const canManage = avatar || /\.png$/i.test(detail.pose.name);
+    const canManage = (detail.avatar || detail.pose).can_edit === true || currentUser?.role === 'admin';
     $('#material-pose-edit').hidden = $('#material-pose-delete').hidden = !canManage;
     $('#material-pose-pick').hidden = !detail.pick;
     $('#material-pose-actions').hidden = !canManage && !detail.pick;
@@ -3225,12 +3539,13 @@ function renderAvatarTabs() {
     const n = state.portraits.filter(p => p.category === c).length;
     add(`${c} (${n})`, 'cat:' + c);
   });
-  (state.avatarMeta.hairs || []).forEach(h => {
-    const n = state.portraits.filter(p => p.hair === h).length;
-    add(`${h} (${n})`, 'hair:' + h);
-  });
+  const hairSelect = $('#avatar-hair-length');
+  hairSelect.replaceChildren(new Option('全部长度', ''), ...(state.avatarMeta.hairs || []).map(hair => {
+    const count = state.portraits.filter(p => p.hair === hair).length;
+    return new Option(`${hair} (${count})`, hair);
+  }));
+  hairSelect.value = state.avatarHair;
 }
-
 function avatarPageSize() {
   const box = $('#avatar-grid');
   const w = box ? box.clientWidth : 0;
@@ -3248,8 +3563,9 @@ function renderPortraits(filter) {
   const style = $('#avatar-hairstyle').value;
   const tab = state.avatarTab;
   const list = state.portraits.filter(p => {
+    if (!libraryItemVisible('avatar', p.name, p.library_scope, p.is_mine)) return false;
     if (tab.startsWith('cat:') && p.category !== tab.slice(4)) return false;
-    if (tab.startsWith('hair:') && p.hair !== tab.slice(5)) return false;
+    if (state.avatarHair && p.hair !== state.avatarHair) return false;
     if (style && p.hairstyle !== style) return false;
     if (f) {
       const hay = `${p.label} ${p.hairstyle} ${p.id} ${p.category} ${p.hair}`.toLowerCase();
@@ -3259,6 +3575,7 @@ function renderPortraits(filter) {
   });
   const total = list.length;
   const PAGE = avatarPageSize();
+  $('#avatar-total').textContent = `${total.toLocaleString()} 个素材`;
   const pages = Math.max(1, Math.ceil(total / PAGE));
   if (state.avatarPage > pages) state.avatarPage = pages;
   const pageList = list.slice((state.avatarPage - 1) * PAGE, state.avatarPage * PAGE);
@@ -3284,6 +3601,12 @@ function renderPortraits(filter) {
     d.onclick = () => openReferenceDetail({ ...p, library: 'avatar' }, image, pick);
     const useBtn = d.querySelector('.use');
     if (useBtn) useBtn.onclick = (e) => { e.stopPropagation(); pick(); };
+    addLibraryCardActions(d, 'avatar', p.name, {
+      scope: p.library_scope,
+      apply: pick, detail: () => d.click(),
+      edit: p.can_edit ? () => { d.click(); $('#material-pose-edit').click(); } : null,
+      remove: p.can_edit ? () => { d.click(); $('#material-pose-delete').click(); } : null,
+    });
     frag.appendChild(d);
   });
   box.appendChild(frag);
@@ -3312,6 +3635,11 @@ function renderPager(box, total, page, pageSize, go) {
 }
 $('#avatar-search').addEventListener('input', e => { state.avatarPage = 1; renderPortraits(e.target.value); });
 $('#avatar-hairstyle').addEventListener('change', () => { state.avatarPage = 1; renderPortraits($('#avatar-search').value || ''); });
+$('#avatar-hair-length').addEventListener('change', event => {
+  state.avatarHair = event.target.value;
+  state.avatarPage = 1;
+  renderPortraits($('#avatar-search').value);
+});
 let avatarResizeTimer = null;
 window.addEventListener('resize', () => {
   if (state.view !== 'avatars' && materialPicker?.view !== 'avatars') return;
@@ -3569,83 +3897,66 @@ function renderPoseTabs() {
   if (!box) return;
   box.replaceChildren();
   if (!adultUnlocked) return;
-
   const groups = new Map();
-  for (const pose of state.poses) {
-    const key = pose.family + '|' + pose.code;
-    if (!groups.has(key)) groups.set(key, pose);
-  }
+  for (const pose of state.poses) groups.set(pose.family + '|' + pose.code, pose);
   const categories = new Map();
   for (const pose of groups.values()) {
     const category = poseCategory(pose);
     categories.set(category, (categories.get(category) || 0) + 1);
   }
-
-  const categoryButtons = new Map();
-  const peopleButtons = new Map();
-  const addButton = (label, action) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.onclick = action;
-    box.appendChild(button);
-    return button;
-  };
-  const addGroup = label => {
-    const heading = document.createElement('span');
-    heading.className = 'pose-tab-group';
-    heading.textContent = label;
-    box.appendChild(heading);
-  };
+  if (state.poseTab !== 'all' && !categories.has(state.poseTab)) state.poseTab = 'all';
+  const peopleGroup = document.createElement('div');
+  peopleGroup.className = 'pose-filter-group';
+  peopleGroup.innerHTML = '<span class="facet-label">人数</span><div class="pd-categories" role="group" aria-label="筛选人数"></div>';
+  const buttons = peopleGroup.querySelector('div');
+  const categoryGroup = document.createElement('label');
+  categoryGroup.className = 'pose-filter-group';
+  categoryGroup.textContent = '姿势分类';
+  const categorySelect = document.createElement('select');
+  categorySelect.setAttribute('aria-label', '姿势分类');
+  categorySelect.append(new Option('全部姿势 (' + groups.size + ')', 'all'));
+  for (const [category, count] of [...categories].sort((a, b) => a[0].localeCompare(b[0], 'zh'))) {
+    categorySelect.append(new Option(category + ' (' + count + ')', category));
+  }
+  categorySelect.value = state.poseTab;
+  categoryGroup.append(categorySelect);
   const sync = () => {
-    const counts = {};
-    for (const pose of groups.values()) {
-      if (state.poseTab === 'all' || poseCategory(pose) === state.poseTab) {
-        counts[pose.people] = (counts[pose.people] || 0) + 1;
+    for (const button of buttons.children) {
+      const people = button.dataset.people;
+      button.setAttribute('aria-pressed', String(people ? state.posePeopleFilter.has(people) : state.posePeopleFilter.size === 0));
+      if (people) {
+        const count = [...groups.values()].filter(p => p.people === people && (state.poseTab === 'all' || poseCategory(p) === state.poseTab)).length;
+        button.textContent = posePeopleLabels[people] + ' (' + count + ')';
       }
     }
-    for (const [category, button] of categoryButtons) {
-      button.setAttribute('aria-pressed', String(state.poseTab === category));
-    }
-    for (const [people, button] of peopleButtons) {
-      button.textContent = posePeopleLabels[people] + ' (' + (counts[people] || 0) + ')';
-      button.setAttribute('aria-pressed', String(state.posePeopleFilter.has(people)));
-    }
   };
-  const changed = () => {
+  for (const [people, label] of [['', '全部人数'], ...Object.entries(posePeopleLabels)]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.people = people;
+    button.textContent = label;
+    button.onclick = () => {
+      if (!people) state.posePeopleFilter.clear();
+      else if (state.posePeopleFilter.has(people)) state.posePeopleFilter.delete(people);
+      else state.posePeopleFilter.add(people);
+      state.posePage = 1;
+      sync();
+      renderPosesScr($('#pose-search').value);
+    };
+    buttons.append(button);
+  }
+  categorySelect.onchange = () => {
+    state.poseTab = categorySelect.value;
     state.posePage = 1;
     sync();
-    renderPosesScr($('#pose-search').value || '');
+    renderPosesScr($('#pose-search').value);
   };
-  const addCategory = (label, value) => {
-    categoryButtons.set(value, addButton(label, () => {
-      state.poseTab = value;
-      changed();
-    }));
-  };
-
-  addCategory(`全部分类 (${groups.size})`, 'all');
-  for (const people of Object.keys(posePeopleLabels)) {
-    peopleButtons.set(people, addButton(posePeopleLabels[people], () => {
-      if (state.posePeopleFilter.has(people)) state.posePeopleFilter.delete(people);
-      else state.posePeopleFilter.add(people);
-      changed();
-    }));
-  }
-  const systemCats = [...categories.keys()].filter(c => c !== '个人姿势').sort();
-  if (systemCats.length) {
-    addGroup('系统');
-    for (const category of systemCats) addCategory(`${category} (${categories.get(category)})`, category);
-  }
-  if (categories.has('个人姿势')) {
-    addGroup('个人');
-    addCategory(`个人姿势 (${categories.get('个人姿势')})`, '个人姿势');
-  }
   sync();
+  box.append(peopleGroup, categoryGroup);
 }
-
 function renderPosesScr(filter) {
   const box = $('#pose-grid');
+  $('#pose-total').textContent = '';
   if (!adultUnlocked) {
     box.innerHTML = '<div class="empty">暂无姿势</div>';
     renderPager($('#pose-pager'), 0, 1, 18, () => {});
@@ -3656,6 +3967,7 @@ function renderPosesScr(filter) {
   const view = $('#pose-view').value;
   const groups = new Map();
   state.poses.forEach(p => {
+    if (!libraryItemVisible('pose', p.family + '|' + p.code, p.library_scope, p.is_mine)) return;
     if (cat && poseCategory(p) !== cat) return;
     if (state.posePeopleFilter.size && !state.posePeopleFilter.has(p.people)) return;
     if (f) {
@@ -3669,6 +3981,7 @@ function renderPosesScr(filter) {
   let list = [...groups.entries()];
   if (view) list = list.filter(([, rows]) => rows.some(r => r.view === view));
   const totalGroups = list.length;
+  $('#pose-total').textContent = `${totalGroups.toLocaleString()} 个素材`;
   const PAGE = 18;
   const pages = Math.max(1, Math.ceil(totalGroups / PAGE));
   if (state.posePage > pages) state.posePage = pages;
@@ -3745,6 +4058,12 @@ function renderPosesScr(filter) {
     card.append(img, name, prow);
     if (rows.length > 1) card.appendChild(views);
     card.appendChild(use);
+    addLibraryCardActions(card, 'pose', rows[0].family + '|' + rows[0].code, {
+      scope: cur().library_scope,
+      apply: pick, detail: () => img.click(),
+      edit: cur().can_edit ? () => { img.click(); $('#material-pose-edit').click(); } : null,
+      remove: cur().can_edit ? () => { img.click(); $('#material-pose-delete').click(); } : null,
+    });
     frag.appendChild(card);
   });
   box.appendChild(frag);
@@ -3784,6 +4103,7 @@ async function loadVnccsPoses() {
 }
 function renderVnccsPoses(filter) {
   const box = $('#pose-grid');
+  $('#pose-total').textContent = '';
   if (!adultUnlocked) {
     box.innerHTML = '<div class="empty">暂无姿势</div>';
     renderPager($('#pose-pager'), 0, 1, 48, () => {});
@@ -3792,9 +4112,10 @@ function renderVnccsPoses(filter) {
   const group = state.vnccsGroups.find(g => g.key === state.vnccsRepo) || state.vnccsGroups[0];
   const f = filter.trim().toLowerCase();
   const items = ((group && group.items) || []).filter(it =>
-    !f || `${it.label} ${it.category}`.toLowerCase().includes(f));
+    libraryItemVisible('pose', 'vnccs:' + it.key) && (!f || `${it.label} ${it.category}`.toLowerCase().includes(f)));
   const PAGE = 48;
   const pages = Math.max(1, Math.ceil(items.length / PAGE));
+  $('#pose-total').textContent = `${items.length.toLocaleString()} 个素材`;
   if (state.vnccsPage > pages) state.vnccsPage = pages;
   box.innerHTML = '';
   if (!items.length) {
@@ -3816,6 +4137,9 @@ function renderVnccsPoses(filter) {
     d.onclick = () => openMaterialZoom(image.src, it.label, image);
     const useBtn = d.querySelector('.use');
     if (useBtn) useBtn.onclick = (e) => { e.stopPropagation(); useVnccsPose(it); };
+    addLibraryCardActions(d, 'pose', 'vnccs:' + it.key, {
+      apply: () => useVnccsPose(it), detail: () => d.click(),
+    });
     frag.appendChild(d);
   });
   box.appendChild(frag);
@@ -3851,6 +4175,8 @@ function applyPoseSource() {
   });
   $('#pose-tabs').style.display = vn ? 'none' : '';
   $('#pose-view').style.display = vn ? 'none' : '';
+  $('#pose-view-buttons').hidden = vn;
+  $('#pose-view-buttons').closest('.pose-filter-row').classList.toggle('animation-filters', vn);
   $('#pose-upload').style.display = vn ? 'none' : '';
   const repo = $('#pose-repo');
   repo.hidden = false;
@@ -3871,7 +4197,19 @@ $('#pose-search').addEventListener('input', e => {
   if (state.poseSource === 'vnccs') { state.vnccsPage = 1; renderVnccsPoses(e.target.value); }
   else { state.posePage = 1; renderPosesScr(e.target.value); }
 });
-$('#pose-view').addEventListener('change', () => { state.posePage = 1; renderPosesScr($('#pose-search').value || ''); });
+$('#pose-view').addEventListener('change', () => {
+  for (const button of $$('#pose-view-buttons button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.view === $('#pose-view').value));
+  }
+  state.posePage = 1;
+  renderPosesScr($('#pose-search').value || '');
+});
+$('#pose-view-buttons').addEventListener('click', event => {
+  const button = event.target.closest('button[data-view]');
+  if (!button) return;
+  $('#pose-view').value = button.dataset.view;
+  $('#pose-view').dispatchEvent(new Event('change'));
+});
 
 $('#avatar-upload').addEventListener('click', () => $('#avatar-upload-file').click());
 $('#avatar-upload-file').addEventListener('change', async e => {
@@ -3945,12 +4283,13 @@ function quickItemAdult(item) {
 function renderPrompts(filter) {
   const term = filter.trim().toLowerCase();
   const category = state.promptTab === 'all' ? '' : state.promptTab.slice(4);
-  const list = visiblePrompts().filter(p => (!category || p.category === category) && promptMatchesSearch(p, term));
+  const list = visiblePrompts().filter(p => libraryItemVisible('prompt', p.name, p.library_scope, p.is_mine) && (!category || p.category === category) && promptMatchesSearch(p, term));
   const box = $('#prompt-grid');
+  $('#prompt-total').textContent = `${list.length.toLocaleString()} 条提示词`;
   box.replaceChildren(...list.map(p => createPromptCard(p, card => {
     showPromptDrawer(state.mode, true);
-    previewPromptInDrawer(p, card);
-  })));
+    return previewPromptInDrawer(p, card);
+  }, true)));
   if (!list.length) {
     const empty = document.createElement('p');
     empty.className = 'pd-empty';
@@ -4469,14 +4808,19 @@ function promptMatchesSearch(prompt, term) {
     .some(value => String(value || '').toLowerCase().includes(term));
 }
 
-function createPromptCard(p, onOpen) {
-  const card = document.createElement('button');
-  card.type = 'button';
+function createPromptCard(p, onOpen, withActions = false) {
+  const card = document.createElement(withActions ? 'div' : 'button');
+  if (withActions) {
+    card.tabIndex = 0;
+    card.addEventListener('keydown', event => {
+      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); card.click(); }
+    });
+  } else card.type = 'button';
   card.className = 'pd-template';
   card.dataset.promptName = p.name;
   const thumbnail = p.example
     ? '<img class="nsfw-media" loading="lazy" src="' + esc(p.example) + '" alt="">'
-    : '<svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg>';
+    : '<img class="artcat-placeholder" loading="lazy" src="/static/img/artcat-placeholder.png" alt="">';
   const nsfwBadge = (() => {
     if (currentUser?.role !== 'admin') return '';
     if (p.nsfw === true) return '<span class="pd-card-badge" style="background:#fde4e4;color:#a32626">无审查</span>';
@@ -4487,6 +4831,16 @@ function createPromptCard(p, onOpen) {
     '<span class="pd-card-body"><span class="pd-card-title">' + esc(p.title) + nsfwBadge + '</span>' +
     '<span class="pd-card-category">' + esc(p.category) + '</span><svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></span>';
   card.addEventListener('click', () => onOpen(card));
+  if (withActions) {
+    const canEdit = p.can_edit === true || (p.can_edit === undefined && currentUser?.role === 'admin');
+    addLibraryCardActions(card, 'prompt', p.name, {
+      scope: p.library_scope,
+      detail: () => onOpen(card),
+      apply: async () => { await onOpen(card); $('#prompt-drawer-apply').click(); },
+      edit: canEdit ? async () => { await onOpen(card); $('#prompt-drawer-edit').click(); } : null,
+      remove: canEdit ? async () => { await onOpen(card); $('#prompt-drawer-edit').click(); $('#pd-edit-delete').click(); } : null,
+    });
+  }
   return card;
 }
 
@@ -4877,8 +5231,7 @@ async function loadPromptReviewQueue() {
       card.type = 'button';
       card.className = 'pd-template';
       card.dataset.promptName = row.name;
-      card.innerHTML = '<span class="pd-card-media"><svg class="studio-icon" aria-hidden="true">' +
-        '<use href="#studio-book"></use></svg></span>' +
+      card.innerHTML = '<span class="pd-card-media"><img class="artcat-placeholder" loading="lazy" src="/static/img/artcat-placeholder.png" alt=""></span>' +
         '<span class="pd-card-body"><span class="pd-card-title">' + esc(row.title) +
         '<span class="pd-card-badge">待审</span></span>' +
         '<span class="pd-card-category">' + esc(row.category) +
@@ -5217,14 +5570,34 @@ $('#prompt-drawer-apply').addEventListener('click', async () => {
 function revealGenerateButton() {
   const button = $('#generate');
   const rect = button.getBoundingClientRect();
-  const header = $('.app-header');
+  const header = $('#studio-hud');
   const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
   if (rect.top < headerBottom || rect.bottom > window.innerHeight) {
     button.scrollIntoView({ block: 'end' });
   }
 }
 
+function updateGenerationCreditQuote() {
+  const quote = $('#gen-credit-quote');
+  if (state.mode === 'i2v') {
+    const duration = $('#i2v-duration');
+    quote.textContent = duration.validity.valid ? `${Math.round(duration.valueAsNumber * generationCreditRates.videoSecond)} 积分` : '';
+    return;
+  }
+  const count = Math.max(1, Math.min(4, Math.round(Number($('#count').value) || 1)));
+  if (!$('#nowpay-controls').hidden && $('#nowpay-use').checked) {
+    quote.textContent = `${count} 次`;
+    return;
+  }
+  const isAccelerated = $('#adv-model').value === 'chatr' && $('#adv-lora').value === advPresets.turbo.file;
+  const steps = Math.trunc(Number($('#adv-steps').value || 20));
+  const rate = isAccelerated && steps <= 3 ? generationCreditRates.turbo
+    : isAccelerated && steps === 4 ? generationCreditRates.fast : generationCreditRates.enhanced;
+  quote.textContent = `${rate * count} 积分`;
+}
+
 function updateHint() {
+  updateGenerationCreditQuote();
   const el = $('#gen-hint');
   if (!el) return;
   if (state.mode === 'i2v') {
@@ -5260,10 +5633,12 @@ $('#fs-prompt').addEventListener('input', () => savePromptInput('faceswap'));
 $('#compose-negative').addEventListener('input', e => saveComposeNegative(e.target.value));
 $('#ratio').addEventListener('change', () => { try { localStorage.setItem('studio.draft.ratio', $('#ratio').value); } catch (e) { /* 忽略 */ } });
 $('#i2v-size').addEventListener('change', () => { try { localStorage.setItem('studio.draft.videoSize', $('#i2v-size').value); } catch (e) { /* 忽略 */ } });
+$('#count').addEventListener('input', updateGenerationCreditQuote);
 $('#count').addEventListener('change', () => {
   const v = Math.max(1, Math.min(4, Math.round(Number($('#count').value) || 1)));
   $('#count').value = v;
   try { localStorage.setItem('studio.draft.count', String(v)); } catch (e) { /* 忽略 */ }
+  updateGenerationCreditQuote();
 });
 
 let generationSubmitState = '';
@@ -5314,8 +5689,8 @@ function updateGenerateButton() {
   $('#gen-button-label').textContent = longRunning ? '自动长视频生成中…' :
     phase === 'pending' ? '提交中…' : generating ? '＋ 继续排队生成' : '开始生成';
   const status = $('#gen-submit-status');
-  status.textContent = phase ? generationSubmitMessage : '';
-  status.className = phase === 'sent' ? 'hint ok' : phase === 'error' ? 'hint warn' : 'hint';
+  status.textContent = '';
+  status.className = phase === 'error' ? 'hint warn' : 'hint';
 }
 
 function setGenerationSubmitFeedback(phase, message = '', mode = state.mode) {
@@ -5664,6 +6039,7 @@ async function openQueueTask(entry) {
   previewedJob = id;
   previewedEntry = entry;
   updateQueueTask(entry.job, entry.mode, entry);
+  $('#queue-task-info').scrollTop = 0;
   if (!dialog.open) dialog.showModal();
   if (id === 'long-video-session') return;
   try {
@@ -6102,6 +6478,11 @@ async function generate() {
   }
   const fd = new FormData();
   fd.append('mode', mode);
+  const useNowPay = !$('#nowpay-controls').hidden && mode !== 'i2v' && $('#nowpay-use').checked;
+  if (useNowPay) {
+    fd.append('payment', 'nowpay');
+    fd.append('nowpay_request_id', crypto.randomUUID().replaceAll('-', ''));
+  }
   appendGenerationSeed(fd, seed);
   if (mode === 'smart_pose' && state.identity && state.pose) syncSmartPosePrompt();
   const basePrompt = modePromptInput(mode).value.trim();
@@ -6192,7 +6573,11 @@ async function generate() {
   setWorkbenchStatus(mode, '提交中…');
   try {
     if (target) fd.append('target_image', await faceswapTargetFile(target));
-    const res = await api('api/studio/jobs', { method: 'POST', body: fd });
+    const submit = () => api('api/studio/jobs', { method: 'POST', body: fd });
+    const res = await submit().catch(error => {
+      if (useNowPay && error instanceof TypeError) return submit();
+      throw error;
+    });
     if (!res.job_id) throw new Error('未收到任务编号');
     const existing = state.workbenchJobs.get(res.job_id);
     if (existing) {
@@ -6202,15 +6587,17 @@ async function generate() {
       state.jobQueue.push(res.job_id);
     }
     setWorkbenchStatus(mode, '');
-    setGenerationSubmitFeedback('sent', '✓ 已加入队列', mode);
+    setGenerationSubmitFeedback('sent', '', mode);
+    toast('✓ 已加入队列', 'ok');
     refreshWorkbenchActivity();
     if (!existing) pollJob(res.job_id);
   } catch (e) {
     const message = '提交失败：' + e.message;
-    setGenerationSubmitFeedback('error', message, mode);
+    setGenerationSubmitFeedback('error', '', mode);
     toast(message, 'warn');
     setWorkbenchStatus(mode, message, true);
     refreshWorkbenchActivity();
+    if (e.code === 'insufficient_quota') openNowPay();
   }
 }
 $('#generate').addEventListener('click', generate);
@@ -6602,6 +6989,23 @@ function updateFavoriteButton() {
   button.classList.toggle('is-favorite', saved);
   button.setAttribute('aria-pressed', String(saved));
   $('#fav-label').textContent = saved ? '已收藏' : '收藏';
+  const file = lightboxFavoriteFile();
+  const heart = $('#lb-favorite');
+  const lightboxSaved = Boolean(file && state.favorites.some(item => item.file === file));
+  heart.hidden = !file;
+  heart.setAttribute('aria-pressed', String(lightboxSaved));
+  heart.title = lightboxSaved ? '取消收藏' : '收藏';
+  for (const card of $$('.history-tile[data-file]')) {
+    const saved = state.favorites.some(item => item.file === card.dataset.file);
+    setHistoryHeart(card.querySelector('.history-heart'), saved);
+  }
+}
+
+function lightboxFavoriteFile() {
+  if (!lbWatermarkedSrc) return '';
+  const outputPath = new URL('out/', document.baseURI).pathname;
+  const file = new URL(lbWatermarkedSrc).pathname.slice(outputPath.length);
+  try { return decodeURIComponent(file); } catch { return file; }
 }
 
 function favoritesStorageKey() {
@@ -6614,6 +7018,7 @@ function loadFavoritesForUser() {
   } catch (e) {
     state.favorites = [];
   }
+  updateFavoriteButton();
   if (state.view === 'favorites') renderFavorites();
 }
 
@@ -6623,18 +7028,22 @@ function saveFavorites() {
   updateFavoriteButton();
 }
 
-$('#fav').addEventListener('click', () => {
-  if (!state.lastFile) return;
-  const file = state.lastFile;
+function toggleFavorite(file, jobId) {
+  if (!file) return;
   const saved = state.favorites.some(item => item.file === file);
   if (saved) {
     state.favorites = state.favorites.filter(item => item.file !== file);
   } else {
-    const jobId = state.lastJob?.id || file.split('/')[0];
-    state.favorites.unshift({ file, job: jobId, time: Date.now() });
+    state.favorites.unshift({ file, job: jobId || file.split('/')[0], time: Date.now() });
   }
   saveFavorites();
+  if (state.view === 'favorites') renderFavorites();
   toast(saved ? '已取消收藏' : '已收藏');
+}
+
+$('#fav').addEventListener('click', () => toggleFavorite(state.lastFile, state.lastJob?.id));
+$('#lb-favorite').addEventListener('click', () => {
+  toggleFavorite(lightboxFavoriteFile(), lbCtx?.job?.id);
 });
 async function saveToLibrary(type) {
   if (!state.lastFile) return;
@@ -6809,6 +7218,29 @@ $('#recent-modal-grid').addEventListener('click', e => {
 
 /* ---------- 历史 / 收藏 ---------- */
 const HISTORY_PAGE = 24;
+const historySelection = new Set();
+let historyLayout = 'grid';
+let historyBatch = false;
+let historyDeleting = false;
+let historyAllTags = false;
+
+function updateHistoryTotals() {
+  const rows = state.historyRows;
+  const modeCounts = new Map();
+  let videos = 0;
+  for (const row of rows) {
+    if (isVideoFile(row.file)) videos++;
+    const mode = historyModeOf(row);
+    modeCounts.set(mode, (modeCounts.get(mode) || 0) + 1);
+  }
+  $('#history-total').textContent = rows.length;
+  $('#history-image-total').textContent = rows.length - videos;
+  $('#history-video-total').textContent = videos;
+  for (const metric of $$('#view-history [data-history-total-mode]')) {
+    metric.textContent = modeCounts.get(metric.dataset.historyTotalMode) || 0;
+  }
+}
+
 async function loadHistory() {
   try {
     const list = await fetchJobs();
@@ -6822,7 +7254,7 @@ async function loadHistory() {
     }));
     state.historyRows = rows;
     state.historyLoadError = false;
-    renderHistoryModeFilter();
+    updateHistoryTotals();
     renderHistoryPromptFilter();
     renderHistory();
     loadHistoryStats();
@@ -6832,34 +7264,15 @@ async function loadHistory() {
   }
 }
 async function loadHistoryStats() {
-  const el = $('#history-stats');
-  if (!el) return;
   try {
-    const s = await api('api/timings/stats');
-    const o = s.overall || {};
-    if (!o.count) { el.textContent = ''; return; }
-    // 显示名里不能带 ' · '：那是段与段之间的分隔符，带了会被误读成「这一项没有数值」
-    const names = { edit: '换衣', faceswap: '换脸', compose_both: '双图组合', compose_reference: '自由组合（参考图）', compose_identity: '仅头像',
-                    compose_pose: '仅姿势', compose_none: '文生图', t2i: '文生图', pose: '姿势迁移',
-                    vnccs: 'VNCCS', i2v: '图生视频', merge: '视频拼接', interp: '视频补帧',
-                    unknown: '历史记录' };
-    // 同一显示名可能对应多条 route（compose_none 与 t2i 都叫文生图）：
-    // 不合并就会把「文生图」打两遍，两个数字还互相矛盾。按张数加权平均。
-    const merged = new Map();
-    for (const r of s.by_route || []) {
-      if (!r.count) continue;
-      const label = names[r.route] || r.route;
-      const cur = merged.get(label) || { count: 0, weighted: 0 };
-      cur.count += r.count;
-      cur.weighted += r.count * (Number(r.avg) || 0);
-      merged.set(label, cur);
-    }
-    const parts = [...merged].map(([label, v]) => `${label} ${(v.weighted / v.count).toFixed(1)}s`);
-    const prefix = s.scope === 'all' ? '全站记录：' : '你的记录：';
-    // count 只是「有耗时记录的样本数」，比历史页总张数少（老任务没存耗时），
-    // 说成「已统计 N 张」会跟下面「图片 938」对不上，所以写明是耗时样本。
-    el.textContent = `${prefix}耗时样本 ${o.count} 张 · 平均 ${o.avg}s · 中位 ${o.median}s · P90 ${o.p90}s` +
-      (parts.length ? `　|　${parts.join(' · ')}` : '');
+    const { scope, by_media: { images, i2v } = {} } = await api('api/timings/stats');
+    const summary = (stats, unit) => stats?.count
+      ? `样本 ${stats.count} ${unit} · 平均 ${stats.avg}s · 中位 ${stats.median}s · P90 ${stats.p90}s`
+      : '暂无耗时样本';
+    $('#history-stats-scope').textContent = scope === 'all' ? '全站记录' : '你的记录';
+    $('#history-image-stats').textContent = summary(images, '张');
+    $('#history-video-stats').textContent = summary(i2v, '段');
+    $('#history-performance').hidden = !images?.count && !i2v?.count;
   } catch (e) { /* 忽略 */ }
 }
 function historyTemplateOf(r) {
@@ -6868,7 +7281,7 @@ function historyTemplateOf(r) {
   return String(t).replace(/（已修改）$/, '');
 }
 const HISTORY_MODES = [
-  ['all', '全部'], ['edit', '智能换衣'], ['faceswap', '智能换脸'],
+  ['edit', '智能换衣'], ['faceswap', '智能换脸'],
   ['smart_pose', '智能姿势'], ['compose', '自由组合'], ['i2v', '图生视频'],
 ];
 function historyModeOf(row) {
@@ -6882,44 +7295,36 @@ function historyModeOf(row) {
   if (mode === 'compose' || String(route).startsWith('compose') || route === 't2i') return 'compose';
   return 'other';
 }
+function historyTitle(row) {
+  const meta = row.job.meta || {};
+  const title = row.item.title || meta.title || historyTemplateOf(row)
+    || row.item.prompt_user || meta.prompt || row.item.prompt;
+  return String(title || '').trim().replace(/\s+/g, ' ')
+    || (HISTORY_MODES.find(([key]) => key === historyModeOf(row))?.[1] ?? row.id);
+}
+function historyDateKey(value) {
+  return /^\d{4}-\d{2}-\d{2}/.exec(String(value || ''))?.[0] || '';
+}
+function historyDayAgo(days) {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+function historyPageReset() {
+  state.historyImagePage = 1;
+  state.historyVideoPage = 1;
+  historySelection.clear();
+}
 function historyMediaRows() {
   const isVideo = state.historyMedia === 'videos';
-  const mode = state.historyModeFilter || 'all';
+  const mode = state.historyMode;
   return state.historyRows.filter(row => isVideoFile(row.file) === isVideo
     && (mode === 'all' || historyModeOf(row) === mode));
 }
-function renderHistoryModeFilter() {
-  const box = $('#history-mode-buttons');
-  if (!box) return;
-  const isVideo = state.historyMedia === 'videos';
-  const rows = state.historyRows.filter(row => isVideoFile(row.file) === isVideo);
-  const counts = new Map();
-  rows.forEach(row => {
-    const mode = historyModeOf(row);
-    counts.set(mode, (counts.get(mode) || 0) + 1);
-  });
-  box.innerHTML = '';
-  for (const [value, label] of HISTORY_MODES) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.historyMode = value;
-    button.textContent = label + '（' + (value === 'all' ? rows.length : (counts.get(value) || 0)) + '）';
-    button.className = value === state.historyModeFilter ? 'on' : '';
-    box.appendChild(button);
-  }
-}
-$('#history-mode-buttons').addEventListener('click', event => {
-  const button = event.target.closest('button[data-history-mode]');
-  if (!button) return;
-  state.historyModeFilter = button.dataset.historyMode;
-  state.historyImagePage = 1;
-  state.historyVideoPage = 1;
-  renderHistoryModeFilter();
-  renderHistoryPromptFilter();
-  renderHistory();
-});
-function setHistoryMedia(media) {
+function setHistoryMedia(media, mode = 'all') {
+  if (state.historyMedia !== media || state.historyMode !== mode) historyPageReset();
   state.historyMedia = media;
+  state.historyMode = mode;
   $('#history-image-section').hidden = media !== 'images';
   $('#history-video-section').hidden = media !== 'videos';
   $$('#history-media-options button').forEach(button => {
@@ -6927,18 +7332,38 @@ function setHistoryMedia(media) {
     button.classList.toggle('on', active);
     button.setAttribute('aria-pressed', String(active));
   });
-  renderHistoryModeFilter();
+  $$('#history-metrics button[data-history-mode]').forEach(button => {
+    const active = button.dataset.historyMode === mode && (mode !== 'all' || media === 'images');
+    button.setAttribute('aria-pressed', String(active));
+  });
   renderHistoryPromptFilter();
   renderHistory();
+}
+function historyChipCount(count) {
+  const value = document.createElement('span');
+  value.className = 'history-chip-count';
+  value.textContent = count;
+  return value;
 }
 $('#history-media-options').addEventListener('click', event => {
   const button = event.target.closest('button[data-history-media]');
   if (button) setHistoryMedia(button.dataset.historyMedia);
 });
+$('#history-metrics').addEventListener('click', event => {
+  const button = event.target.closest('button[data-history-mode]');
+  if (!button) return;
+  const mode = button.dataset.historyMode;
+  if (mode === 'all') {
+    state.historyPromptFilters = { images: '', videos: '' };
+    $('#history-search').value = '';
+    const time = $('#history-time-filter');
+    setHistoryDropdownValue(time, $('#history-time-options [data-value="all"]'));
+    historyPageReset();
+  }
+  setHistoryMedia(mode === 'i2v' ? 'videos' : 'images', mode);
+});
 
 function renderHistoryPromptFilter() {
-  const box = $('#history-prompt-buttons');
-  if (!box) return;
   const rows = historyMediaRows();
   const counts = new Map();
   let none = 0;
@@ -6948,21 +7373,42 @@ function renderHistoryPromptFilter() {
     else none++;
   });
   const opts = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'));
+  if (none) opts.push(['__none__', none]);
   let cur = state.historyPromptFilters[state.historyMedia];
   if (cur !== '__none__' && !counts.has(cur)) cur = '';
   if (cur === '__none__' && !none) cur = '';
   state.historyPromptFilters[state.historyMedia] = cur;
-  box.innerHTML = '';
-  const add = (label, value) => {
+  const main = $('#history-main-tags');
+  const extra = $('#history-extra-tags');
+  const more = $('#history-more-tags');
+  const chip = (label, value, count) => {
     const b = document.createElement('button');
-    b.textContent = label;
+    const text = document.createElement('span');
+    text.className = 'history-tag-label';
+    text.textContent = label;
+    b.type = 'button';
+    b.title = label;
+    b.append(text, ' ', historyChipCount(count));
     b.dataset.tpl = value;
-    b.className = value === cur ? 'on' : '';
-    box.appendChild(b);
+    b.className = 'history-tag';
+    b.classList.toggle('on', value === cur);
+    b.setAttribute('aria-pressed', String(value === cur));
+    return b;
   };
-  add(`全部（${rows.length}）`, '');
-  opts.forEach(([t, n]) => add(`${t}（${n}）`, t));
-  if (none) add(`未标注（${none}）`, '__none__');
+  const primary = opts.slice(0, 8);
+  const secondary = opts.slice(8);
+  if (!historyAllTags && cur) {
+    const index = secondary.findIndex(([tag]) => tag === cur);
+    if (index !== -1) secondary[index] = primary.splice(7, 1, secondary[index])[0];
+  }
+  const tagChip = ([tag, count]) => chip(tag === '__none__' ? '未标注' : tag, tag, count);
+  main.replaceChildren(chip('全部', '', rows.length), ...primary.map(tagChip));
+  const expanded = historyAllTags && secondary.length > 0;
+  more.hidden = !secondary.length;
+  more.setAttribute('aria-expanded', String(expanded));
+  more.querySelector('span').textContent = expanded ? '收起标签' : '更多标签';
+  extra.hidden = !expanded;
+  extra.replaceChildren(...(expanded ? secondary.map(tagChip) : []));
 }
 function openMetaModal(job, item) {
   const m = job.meta || {};
@@ -7016,96 +7462,188 @@ $('#meta-modal').addEventListener('click', e => { if (e.target.id === 'meta-moda
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('#meta-modal').hidden) $('#meta-modal').hidden = true;
 });
-function historyTile(r, navList, navIndex) {
-  const d = document.createElement('div');
-  d.className = 'tile';
-  const entry = { url: 'out/' + r.file, cap: r.id, ctx: { job: r.job, item: r.item } };
-  const nav = navList ? { list: navList, index: navIndex } : null;
-  const isVid = isVideoFile(r.file);
-  const thumb = outputThumbUrl(r.file);
-  const tpl = historyTemplateOf(r);
-  // 管理员会看到所有人的作品。不标出来就分不清哪张是自己的，
-  // 删除时也很容易误操作。
-  const ownerTag = (r.job && r.job.is_mine === false)
-    ? `<span class="owner-tag" title="这条不是你生成的">他人 · ${esc(r.job.owner || '未知')}</span>`
-    : '';
-  d.innerHTML = `<img class="nsfw-media" loading="lazy" src="${thumb}" alt="">` +
-    (isVid ? '<span class="playbadge">▶</span>' : '') +
-    `\u003cbutton class="libdel" title="删除">×</button>` +
-    `\u003cdiv class="cap">\u003cb\u003e${esc(r.id)}\u003c/b\u003e${ownerTag}\u003cspan\u003e${esc(r.mode === 'merge' ? '视频拼接' : r.mode === 'interp' ? '视频补帧' : r.mode)}${r.created ? ' · ' + esc(r.created) : ''}` +
-    `${r.secs ? ` · ${Math.round(r.secs)}s` : ''}\u003c/span\u003e` +
-    (tpl ? `\u003cspan\u003e模板：${esc(tpl)}\u003c/span\u003e` : '') +
-    `\u003cbutton class="mini" data-meta style="margin-top:4px"\u003e详情\u003c/button\u003e\u003c/div\u003e`;
-  const openHistoryTask = () => openQueueTask({
-    job: r.job, mode: historyModeOf(r), focusFile: r.file, fromHistory: true,
-    navList, navIndex,
+function refreshHistoryAfterDeletion() {
+  jobsCacheMap.clear();
+  loadRecent(true);
+  updateHistoryTotals();
+  renderHistoryPromptFilter();
+  renderHistory();
+  loadHistoryStats();
+}
+
+async function deleteHistoryRow(row, confirmOther = false) {
+  const payload = { job_id: row.id, file: row.file };
+  if (confirmOther) payload.confirm_other = true;
+  await api('api/history/delete', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  state.historyRows = state.historyRows.filter(item => item.id !== row.id || item.file !== row.file);
+  historySelection.delete(row.file);
+  const mode = workbenchModeOf(row.job);
+  if (state.resultsByMode.get(mode)?.file === row.file) {
+    state.resultsByMode.delete(mode);
+    state.resultStatusByMode.delete(mode);
+    try { localStorage.removeItem(resultStorageKey(mode)); } catch { /* 浏览器可能禁用存储 */ }
+    if (mode === state.mode) {
+      showWorkbenchResult();
+      refreshWorkbenchActivity();
+    }
+  }
+  const remaining = state.favorites.filter(item => item.file !== row.file);
+  if (remaining.length !== state.favorites.length) {
+    state.favorites = remaining;
+    saveFavorites();
+  }
+}
+
+function canSelectHistoryRow(row) {
+  return row.job.is_mine !== false || currentUser?.role === 'admin';
+}
+
+function historyPageSelectors() {
+  return $$('#history-' + state.historyMedia + ' .history-selector:not([hidden]) input');
+}
+
+function updateHistoryBatch() {
+  $('#history-batch').setAttribute('aria-pressed', String(historyBatch));
+  $('#history-batch span').textContent = historyBatch ? '退出批量管理' : '批量管理';
+  $('#history-batch-bar').hidden = !historyBatch;
+  if (!historyBatch) return;
+  const selectors = historyPageSelectors();
+  selectors.forEach(input => { input.disabled = historyDeleting; });
+  const count = historySelection.size;
+  $('#history-selection-count').textContent = count ? '已选 ' + count + ' 项'
+    : selectors.length ? '未选作品' : '没有可选作品';
+  $('#history-select-page').disabled = historyDeleting || !selectors.some(input => !input.checked);
+  $('#history-clear-page').disabled = historyDeleting || !selectors.some(input => input.checked);
+  $('#history-delete-selected').disabled = historyDeleting || count === 0;
+}
+
+function setHistoryHeart(heart, saved) {
+  heart.setAttribute('aria-pressed', String(saved));
+  heart.title = saved ? '取消收藏' : '收藏';
+}
+
+function historyTile(row, navList, navIndex) {
+  const tile = document.createElement('article');
+  tile.className = 'tile history-tile';
+  tile.dataset.file = row.file;
+  const open = () => openQueueTask({
+    job: row.job, mode: historyModeOf(row), focusFile: row.file, fromHistory: true, navList, navIndex,
   });
-  d.onclick = openHistoryTask;
-  const metaBtn = d.querySelector('[data-meta]');
-  if (metaBtn) metaBtn.onclick = (e) => {
-    e.stopPropagation();
-    openHistoryTask();
+  const title = historyTitle(row);
+  const mode = historyModeOf(row);
+  const label = HISTORY_MODES.find(([key]) => key === mode)?.[1] || '其他';
+  const time = String(row.created).match(/(?:T| )(\d{2}:\d{2})/)?.[1] || '时间未知';
+  const other = row.job.is_mine === false;
+  tile.innerHTML =
+    '<div class="history-photo"><button type="button" class="history-photo-open">' +
+      '<img class="nsfw-media" loading="lazy" alt=""></button>' +
+    '<span class="history-mode-badge"></span><label class="history-selector" hidden><input type="checkbox" class="history-select">' +
+      '<svg class="studio-icon" aria-hidden="true"><use href="#studio-check"></use></svg></label></div>' +
+    '<div class="history-tile-info"><div class="history-tile-heading"><b class="history-title"></b></div><div class="history-tile-footer">' +
+      '<span class="history-time"><svg class="studio-icon" aria-hidden="true"><use href="#studio-clock"></use></svg></span>' +
+      '<button type="button" class="history-heart" aria-label="收藏" title="收藏"><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg></button>' +
+      '<details class="history-tile-menu"><summary aria-label="作品操作" title="作品操作">···</summary>' +
+      '<div><button type="button" data-meta>查看详情</button><button type="button" data-delete>删除作品</button></div></details></div></div>';
+  const preview = tile.querySelector('.history-photo-open');
+  preview.querySelector('img').src = outputThumbUrl(row.file);
+  const badge = tile.querySelector('.history-mode-badge');
+  badge.textContent = label;
+  if (isVideoFile(row.file)) {
+    const play = document.createElement('span');
+    play.className = 'playbadge';
+    play.textContent = '▶';
+    play.setAttribute('aria-hidden', 'true');
+    preview.appendChild(play);
+  }
+  const titleEl = tile.querySelector('.history-title');
+  titleEl.textContent = title;
+  titleEl.title = title;
+  if (other) {
+    const owner = document.createElement('span');
+    owner.className = 'history-owner-tag';
+    owner.textContent = '他人';
+    owner.title = '作者 · ' + (row.job.owner || '未知');
+    owner.setAttribute('aria-label', owner.title);
+    titleEl.after(owner);
+  }
+  tile.querySelector('.history-time').append(time);
+  const heart = tile.querySelector('.history-heart');
+  setHistoryHeart(heart, state.favorites.some(item => item.file === row.file));
+  heart.onclick = () => toggleFavorite(row.file, row.id);
+  const select = tile.querySelector('.history-select');
+  const selectable = historyBatch && canSelectHistoryRow(row);
+  select.parentElement.hidden = !selectable;
+  select.checked = historySelection.has(row.file);
+  select.setAttribute('aria-label', '选中「' + title + '」');
+  preview.setAttribute('aria-label', selectable ? '选择「' + title + '」' : '查看「' + title + '」的任务详情');
+  preview.onclick = selectable ? () => select.click() : open;
+  const syncSelected = () => {
+    tile.classList.toggle('is-selected', select.checked);
+    if (selectable) preview.setAttribute('aria-pressed', String(select.checked));
   };
-  const delBtn = d.querySelector('.libdel');
-  if (delBtn) delBtn.onclick = async (e) => {
-    e.stopPropagation();
-    const isOther = r.job && r.job.is_mine === false;
-    const ask = isOther
-      ? `删除${r.job.owner ? '「' + r.job.owner + '」' : '其他用户'}的作品？\n\n这不是你生成的，删除后不可恢复。`
-      : '删除这条历史及其文件？';
-    if (!confirm(ask)) return;
+  syncSelected();
+  select.onchange = () => {
+    if (select.checked) historySelection.add(row.file);
+    else historySelection.delete(row.file);
+    syncSelected();
+    updateHistoryBatch();
+  };
+  const menu = tile.querySelector('details');
+  tile.querySelector('[data-meta]').onclick = () => { menu.open = false; open(); };
+  tile.querySelector('[data-delete]').onclick = async () => {
+    menu.open = false;
+    if (!confirm(other ? '删除其他用户的作品？此操作不可恢复。' : '删除这条记录和作品？此操作不可恢复。')) return;
     try {
-      const payload = { job_id: r.id, file: r.file };
-      // 管理员删别人的必须带确认标记，否则后端回 409。
-      if (isOther) payload.confirm_other = true;
-      await api('api/history/delete', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload) });
-      state.historyRows = (state.historyRows || []).filter(x => !(x.id === r.id && x.file === r.file));
-      const mode = workbenchModeOf(r.job);
-      if (state.resultsByMode.get(mode)?.file === r.file) {
-        state.resultsByMode.delete(mode);
-        state.resultStatusByMode.delete(mode);
-        try { localStorage.removeItem(resultStorageKey(mode)); } catch (e) { /* 忽略 */ }
-        if (mode === state.mode) {
-          showWorkbenchResult();
-          refreshWorkbenchActivity();
-        }
-      }
-      loadRecent(true);
-      const before = state.favorites.length;
-      state.favorites = state.favorites.filter(f => f.file !== r.file);
-      if (state.favorites.length !== before) {
-        saveFavorites();
-        if (state.view === 'favorites') renderFavorites();
-      }
-      renderHistoryPromptFilter();
-      renderHistory();
-      loadHistoryStats();
+      await deleteHistoryRow(row, other);
+      refreshHistoryAfterDeletion();
       toast('已删除');
-    } catch (err) { toast('删除失败：' + err.message); }
+    } catch (error) { toast('删除失败：' + error.message, 'warn'); }
   };
-  return d;
+  return tile;
 }
 function renderHistoryGroup(boxSel, pagerSel, rows, pageKey) {
   const box = $(boxSel);
-  if (!box) return;
+  box.dataset.layout = historyLayout;
+  box.replaceChildren();
   if (!rows.length) {
-    box.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无</div>';
+    box.innerHTML = '<p class="empty">暂无符合条件的作品</p>';
     renderPager($(pagerSel), 0, 1, HISTORY_PAGE, () => {});
     return;
   }
-  const pages = Math.max(1, Math.ceil(rows.length / HISTORY_PAGE));
-  if (state[pageKey] > pages) state[pageKey] = pages;
-  box.innerHTML = '';
-  const frag = document.createDocumentFragment();
-  const navList = rows.map(r => ({ url: 'out/' + r.file, cap: r.id, ctx: { job: r.job, item: r.item } }));
+  const pages = Math.ceil(rows.length / HISTORY_PAGE);
+  state[pageKey] = Math.min(state[pageKey], pages);
+  const navList = rows.map(row => ({ url: 'out/' + row.file, cap: row.id, ctx: { job: row.job, item: row.item } }));
+  const grouped = new Map();
+  const dayCounts = new Map();
   const offset = (state[pageKey] - 1) * HISTORY_PAGE;
-  rows.slice(offset, offset + HISTORY_PAGE)
-    .forEach((r, i) => frag.appendChild(historyTile(r, navList, offset + i)));
-  box.appendChild(frag);
-  renderPager($(pagerSel), rows.length, state[pageKey], HISTORY_PAGE, p => {
-    state[pageKey] = p;
+  rows.forEach(row => {
+    const day = historyDateKey(row.created);
+    dayCounts.set(day, (dayCounts.get(day) || 0) + 1);
+  });
+  rows.slice(offset, offset + HISTORY_PAGE).forEach((row, index) => {
+    const day = historyDateKey(row.created);
+    if (!grouped.has(day)) grouped.set(day, []);
+    grouped.get(day).push(historyTile(row, navList, offset + index));
+  });
+  for (const [day, tiles] of grouped) {
+    const group = document.createElement('section');
+    group.className = 'history-date-group';
+    const heading = document.createElement('h2');
+    const dateText = day ? Number(day.slice(5, 7)) + '月' + Number(day.slice(8)) + '日' : '时间未知';
+    heading.textContent = day === historyDayAgo(0) ? '今天' : day === historyDayAgo(1) ? '昨天' : dateText;
+    const detail = document.createElement('span');
+    const unit = state.historyMedia === 'videos' ? '段' : '张';
+    detail.textContent = (heading.textContent === dateText ? '' : dateText + ' · ') + '共 ' + dayCounts.get(day) + ' ' + unit;
+    heading.append(detail);
+    const grid = document.createElement('div');
+    grid.className = 'history-day-grid';
+    grid.append(...tiles);
+    group.append(heading, grid);
+    box.append(group);
+  }
+  renderPager($(pagerSel), rows.length, state[pageKey], HISTORY_PAGE, page => {
+    state[pageKey] = page;
     renderHistory();
     $('#view-history').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
@@ -7115,29 +7653,142 @@ function renderHistory() {
   const box = '#history-' + media;
   const pager = box + '-pager';
   if (state.historyLoadError) {
-    $(box).innerHTML = '<div class="empty" style="grid-column:1/-1">加载失败</div>';
+    $(box).innerHTML = '<p class="empty">生成记录加载失败</p>';
     $(pager).replaceChildren();
     $('#history-count').textContent = '';
+    updateHistoryBatch();
     return;
   }
-  const base = historyMediaRows();
-  const filter = state.historyPromptFilters[media];
-  const rows = !filter ? base : base.filter(row =>
-    filter === '__none__' ? !historyTemplateOf(row) : historyTemplateOf(row) === filter);
-  const label = filter === '__none__' ? '未标注模板' : filter;
-  const mediaName = media === 'images' ? '图片' : '视频';
-  $('#history-count').textContent = (label ? label + ' · ' : '') + mediaName + ' ' + rows.length;
+  const tag = state.historyPromptFilters[media];
+  const query = $('#history-search').value.trim().toLowerCase();
+  const time = $('#history-time-filter').dataset.value;
+  const since = time === 'all' ? '' : historyDayAgo(time === 'today' ? 0 : Number(time) - 1);
+  const oldest = $('#history-sort').dataset.value === 'oldest';
+  const rows = historyMediaRows().filter(row => {
+    const template = historyTemplateOf(row);
+    if (tag && (tag === '__none__' ? template : template !== tag)) return false;
+    if (since && historyDateKey(row.created) < since) return false;
+    return !query || [historyTitle(row), template, row.id].some(value => String(value).toLowerCase().includes(query));
+  });
+  rows.sort((a, b) => (oldest ? 1 : -1) *
+    String(a.created).replace(' ', 'T').localeCompare(String(b.created).replace(' ', 'T')));
+  $('#history-count').textContent = '找到 ' + rows.length + ' 项作品';
   renderHistoryGroup(box, pager, rows, media === 'images' ? 'historyImagePage' : 'historyVideoPage');
+  updateHistoryBatch();
 }
-$('#history-prompt-buttons').addEventListener('click', e => {
-  const button = e.target.closest('button[data-tpl]');
+$('#history-prompt-buttons').addEventListener('click', event => {
+  const button = event.target.closest('button[data-tpl]');
   if (!button) return;
-  const media = state.historyMedia;
-  state.historyPromptFilters[media] = button.dataset.tpl;
-  state[media === 'images' ? 'historyImagePage' : 'historyVideoPage'] = 1;
+  const tag = button.dataset.tpl;
+  state.historyPromptFilters[state.historyMedia] = tag;
+  historyPageReset();
   renderHistoryPromptFilter();
+  $$('#history-prompt-buttons [data-tpl]').find(item => item.dataset.tpl === tag)?.focus({ preventScroll: true });
   renderHistory();
 });
+$('#history-more-tags').addEventListener('click', () => {
+  historyAllTags = !historyAllTags;
+  renderHistoryPromptFilter();
+});
+$('#history-search').addEventListener('input', () => { historyPageReset(); renderHistory(); });
+
+function setHistoryDropdownValue(trigger, option) {
+  trigger.dataset.value = option.dataset.value;
+  trigger.querySelector('span').textContent = option.textContent;
+  for (const item of option.parentElement.children) {
+    item.setAttribute('aria-checked', String(item === option));
+  }
+}
+for (const dropdown of $$('.history-dropdown')) {
+  const trigger = dropdown.querySelector('.history-dropdown-trigger');
+  const menu = dropdown.querySelector('.history-dropdown-menu');
+  const items = [...menu.children];
+  const setOpen = (open, focusItem) => {
+    trigger.setAttribute('aria-expanded', String(open));
+    menu.hidden = !open;
+    if (open) {
+      dropdown.classList.remove('opens-up');
+      const rect = menu.getBoundingClientRect();
+      dropdown.classList.toggle('opens-up', rect.bottom > window.innerHeight && rect.top > window.innerHeight - rect.top);
+    }
+    focusItem?.focus();
+  };
+  const selected = () => items.find(item => item.dataset.value === trigger.dataset.value);
+  trigger.addEventListener('click', () => setOpen(menu.hidden, menu.hidden ? selected() : trigger));
+  menu.addEventListener('click', event => {
+    const option = event.target.closest('[role="menuitemradio"]');
+    if (!option) return;
+    setHistoryDropdownValue(trigger, option);
+    setOpen(false, trigger);
+    historyPageReset();
+    renderHistory();
+  });
+  dropdown.addEventListener('keydown', event => {
+    const { key } = event;
+    if (key === 'Escape' || key === 'Tab') {
+      if (menu.hidden) return;
+      if (key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      setOpen(false, trigger);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement);
+    if (key === 'Home' || key === 'End' || menu.hidden || index < 0) {
+      setOpen(true, key === 'Home' || key === 'ArrowDown' ? items[0] : items.at(-1));
+    } else {
+      items[(index + (key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+    }
+  });
+  dropdown.addEventListener('focusout', event => {
+    if (event.relatedTarget && !dropdown.contains(event.relatedTarget)) setOpen(false);
+  });
+  document.addEventListener('click', event => {
+    if (!menu.hidden && !dropdown.contains(event.target)) setOpen(false);
+  });
+}
+$$('[data-history-layout]').forEach(button => button.onclick = () => {
+  historyLayout = button.dataset.historyLayout;
+  $$('[data-history-layout]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  renderHistory();
+});
+$('#history-batch').onclick = () => {
+  if (historyDeleting) return;
+  historyBatch = !historyBatch;
+  historySelection.clear();
+  renderHistory();
+};
+function setHistoryPageSelection(selected) {
+  if (!historyBatch || historyDeleting) return;
+  for (const input of historyPageSelectors()) {
+    const file = input.closest('.history-tile').dataset.file;
+    if (selected) historySelection.add(file);
+    else historySelection.delete(file);
+  }
+  renderHistory();
+}
+$('#history-select-page').onclick = () => setHistoryPageSelection(true);
+$('#history-clear-page').onclick = () => setHistoryPageSelection(false);
+$('#history-delete-selected').onclick = async () => {
+  if (historyDeleting) return;
+  const rows = state.historyRows.filter(row => canSelectHistoryRow(row) && historySelection.has(row.file));
+  if (!rows.length) return;
+  const others = rows.filter(row => row.job.is_mine === false).length;
+  const detail = others ? '其中 ' + others + ' 项属于其他用户。' : '';
+  if (!confirm('删除选中的 ' + rows.length + ' 项作品？' + detail + '此操作不可恢复。')) return;
+  historyDeleting = true;
+  updateHistoryBatch();
+  let failed = 0;
+  for (const row of rows) {
+    try { await deleteHistoryRow(row, row.job.is_mine === false); } catch { failed++; }
+  }
+  historyDeleting = false;
+  refreshHistoryAfterDeletion();
+  toast('已删除 ' + (rows.length - failed) + ' 项' + (failed ? '，' + failed + ' 项删除失败' : ''), failed ? 'warn' : 'ok');
+};
 function renderFavorites() {
   const box = $('#fav-grid');
   if (!state.favorites.length) { box.innerHTML = '<div class="empty">暂无收藏</div>'; return; }
@@ -7196,18 +7847,18 @@ const advPresets = {
     model: 'chatr',
     file: 'chatrlabs-omni-turbo-4step-fp32.safetensors',
     steps: 3,
-    description: '比快速模式再省约 2.5 秒。适合批量试错；极细纹理可能略简。',
+    description: '1 积分／张。适合批量试错，极细纹理可能略简。',
   },
   fast: {
     model: 'chatr',
     file: 'chatrlabs-omni-turbo-4step-fp32.safetensors',
-    description: '适合试提示词、快速看效果，或先比较几种方案。',
+    description: '2 积分／张。适合试提示词、快速看效果，或先比较几种方案。',
   },
   enhanced: {
     model: 'noct',
     steps: 18,
     file: 'qwen2_1-femaledVaginus-nsfw-v1.3-fine.safetensors',
-    description: '适合方向确定后出成图，或想进一步打磨细节时。生成通常更慢。',
+    description: '3 积分／张。适合方向确定后出成图，或进一步打磨细节。',
   },
 };
 const advPresetButtons = $$('[data-adv-preset]');
@@ -7245,6 +7896,7 @@ function refreshAdvPresets() {
     selectedUnavailable ? '当前 LoRA 未安装，请选择其他生成模式或 LoRA' :
     unavailable.length ? unavailable.join('、') + '在当前平台不可用' : '';
   status.hidden = !status.textContent;
+  updateGenerationCreditQuote();
 }
 
 function applyAdvPreset(key) {
@@ -7291,7 +7943,7 @@ function saveAdvPrefs() {
   } catch (e) { /* 忽略 */ }
 }
 let loraLoadRequest = null;
-const defaultModePresets = { edit: 'fast', faceswap: 'enhanced', compose: 'enhanced', smart_pose: 'enhanced' };
+const defaultModePresets = { edit: 'turbo', faceswap: 'turbo', compose: 'enhanced', smart_pose: 'turbo' };
 let pendingModePreset = null;
 
 function applyDefaultModePreset() {
@@ -7488,18 +8140,24 @@ function loadProfile() {
   $('#profile-username').value = loggedIn ? (currentUser.display_name || shortName) : (profile.username || '本机用户');
   $('#profile-email').value = loggedIn ? (currentUser.email || '') : (profile.email || '');
   $('#profile-email').placeholder = ($('#profile-email').value) ? '' : '未绑定';
+  $('#profile-overview-name').textContent = nickname || shortName || '账户资料';
+  $('#profile-overview-email').textContent = loggedIn ? currentUser.email : '';
+  const role = $('#profile-overview-role');
+  const roleText = currentUser?.role === 'admin' ? '管理员' : currentUser?.is_member ? 'VIP' : '';
+  role.hidden = !roleText;
+  role.textContent = roleText;
+  $('#profile-password-shortcut').disabled = !loggedIn;
+  $('#profile-bind-shortcut').disabled = !loggedIn;
   const fallbackChar = (nickname || shortName || '未').slice(0, 1).toUpperCase();
   applyAvatarView($('#profile-avatar'), profile.avatar, fallbackChar);
   const statusText = !loggedIn ? '未登录'
     : currentUser.status === 'active' ? '已登录'
     : currentUser.status === 'pending' ? '待审核' : '已封禁';
-  $('#profile-login-state').textContent = statusText;
   $('#profile-user-id').textContent = loggedIn
     ? `#${currentUser.id}${currentUser.role === 'admin' ? ' · 管理员' : ''}`
     : '—';
-  $('#profile-status').textContent = !loggedIn ? '当前未登录，资料只保存在本机浏览器'
-    : currentUser.status === 'active' ? `已登录 · 当前积分 ${currentUser.credits}`
-    : `账号状态：${statusText}`;
+  $('#profile-user-id').hidden = !loggedIn;
+  $('#profile-status').textContent = statusText;
   const loginBtn = $('#profile-login');
   if (loginBtn) loginBtn.hidden = loggedIn;
   const chpwdBtn = $('#profile-change-password');
@@ -7518,48 +8176,25 @@ function loadProfile() {
   if (delBtn) delBtn.disabled = !loggedIn;
   const delText = $('#profile-delete-text');
   if (delText) delText.textContent = loggedIn ? '不可恢复' : '登录后可用';
-  const accountHint = $('#profile-account-hint');
-  if (accountHint) {
-    accountHint.textContent = loggedIn
-      ? '当前账号资料、积分与生成记录由服务端同步。'
-      : '当前未登录，请先登录账号。';
-  }
+  renderCreditCenter();
   renderMemberRows();
 }
-// 会员权益两行：文案直接告诉用户“为什么不能用”，而不是给个灰色按钮让人猜
 function renderMemberRows() {
-  const loggedIn = Boolean(currentUser);
   const member = isMember();
-  const wmBtn = $('#profile-watermark');
   const adultBtn = $('#profile-adult');
-  const wmText = $('#profile-watermark-text');
-  const adultText = $('#profile-adult-text');
   const hint = $('#profile-member-hint');
-  if (!wmBtn || !adultBtn) return;
-  wmBtn.disabled = !loggedIn;
-  adultBtn.disabled = !loggedIn;
-  if (wmText) {
-    wmText.textContent = !loggedIn ? '登录后可见'
-      : !member ? '会员权益'
-      : (lbWatermarkHidden() ? '已开启·看无印图' : '点击开启');
-  }
-  if (adultText) {
-    adultText.textContent = !loggedIn ? '登录后可见'
-      : !member ? '会员权益'
-      : !adultAccessAllowed() ? '点击确认 18+'
-      : (adultUnlocked ? '已开启' : '已关闭');
-  }
+  if (!adultBtn) return;
+  const adultOn = member && adultAccessAllowed() && adultUnlocked;
+  adultBtn.disabled = !member;
+  adultBtn.setAttribute('aria-checked', String(adultOn));
+  $('#profile-adult-text').textContent = adultOn ? '开' : '关';
   if (hint) {
-    hint.textContent = !loggedIn ? '这两个功能需要登录账号。'
-      : !member ? '这两项属于会员权益，开通会员后可自行开启。'
-      : !adultAccessAllowed() ? '去水印已可用；无审查点一下确认 18+ 即可自行开启。'
-      : '去水印与无审查均已开通。无审查内容请勿向未成年人展示。';
+    hint.hidden = !member || adultAccessAllowed();
+    hint.textContent = hint.hidden ? '' : '首次开启需确认年满 18 岁。';
   }
   renderMemberApply();
   renderInviteRow();
 }
-// 「申请开通会员」：只在「已登录且还不是会员」时出现。
-// 申请过就换成“已发送，等管理员处理”，避免重复点。
 function renderMemberApply() {
   const banner = $('#profile-member-banner');
   const btn = $('#profile-member-apply');
@@ -7568,32 +8203,28 @@ function renderMemberApply() {
   const member = isMember();
   const state = currentUser?.member_request || {};
   const pending = state.status === 'pending';
-  // 会员、未登录都不该看到这条横幅（会员生效后立刻消失）
   banner.hidden = !loggedIn || member;
   btn.disabled = pending;
   btn.textContent = pending ? '已发送' : '申请开通';
   const text = $('#profile-member-apply-text');
   if (text) {
     text.textContent = pending
-      ? '申请已提交，管理员处理后就可用这两项权益'
-      : '申请会发送给管理员，通过后可自行开启这两项';
+      ? '等待管理员审核'
+      : '开通后可隐藏大图水印，并开启无审查内容';
   }
   renderHudMember();
 }
-// 点了被锁的会员权益时，把视线带到横幅上：只弹一句提示，用户还是找不到入口。
-function focusMemberBanner() {
+function focusMemberApplication() {
   const banner = $('#profile-member-banner');
   if (!banner || banner.hidden) return;
-  banner.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  banner.classList.remove('flash');
-  void banner.offsetWidth;
-  banner.classList.add('flash');
+  banner.scrollIntoView({ block: 'nearest' });
+  const applyButton = $('#profile-member-apply');
+  if (applyButton && !applyButton.disabled) applyButton.focus({ preventScroll: true });
 }
-/* 右上角的「获取会员」：会员看不到，未登录看不到，已提交申请则变灰。
-   开通入口仍然只有设置页那一条横幅，这里只负责把人带过去。 */
 function renderHudMember() {
   const btn = $('#hud-member');
   if (!btn) return;
+  $('#hud-vip').hidden = !currentUser?.is_member;
   const loggedIn = Boolean(currentUser);
   const member = isMember();
   const pending = currentUser?.member_request?.status === 'pending';
@@ -7605,24 +8236,23 @@ function renderHudMember() {
     : pending ? '申请已提交，等管理员通过'
     : '查看会员权益并申请开通';
 }
-// 邀请码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
+// 兑换码行：告诉用户当前处于什么状态（待审核 / 已激活），而不是一个死按钮
 function renderInviteRow() {
   const btn = $('#profile-invite');
   if (!btn) return;
   const loggedIn = Boolean(currentUser);
   btn.disabled = !loggedIn;
+  $('#profile-invite-code').disabled = !loggedIn;
   const text = $('#profile-invite-text');
   const hint = $('#profile-invite-hint');
   const pending = loggedIn && currentUser.status === 'pending';
   if (text) {
-    text.textContent = !loggedIn ? '登录后可用'
-      : pending ? '待审核·点击激活'
-      : '点击输入';
+    text.textContent = pending ? '激活账号' : '立即兑换';
   }
   if (hint) {
-    hint.textContent = !loggedIn ? '登录后可输入邀请码。'
-      : pending ? '你的账号还在等管理员审核。输入邀请码可立即激活，不用等。'
-      : '邀请码可免审核激活账号，并附带积分。一个码只能使用有限次数。';
+    hint.textContent = !loggedIn ? '登录后可输入兑换码。'
+      : pending ? '账号待审核，可用兑换码激活。带赠送积分的兑换码需要先验证邮箱。'
+      : '领取兑换码赠送积分前需验证邮箱。每个兑换码可使用一次。';
   }
 }
 function loadPrefs() {
@@ -7632,14 +8262,10 @@ function loadPrefs() {
   $('#pref-ratio').value = [...$('#pref-ratio').options].some(o => o.value === ratio) ? ratio : 'original';
   $('#pref-count').value = [...$('#pref-count').options].some(o => o.value === count) ? count : '1';
   $('#pref-video-size').value = [...$('#pref-video-size').options].some(o => o.value === videoSize) ? videoSize : '448p';
-  $('#pref-nsfw').setAttribute('aria-checked', String(nsfwOn));
-  $('#pref-nsfw-state').textContent = nsfwOn ? '开' : '关';
-  // 无审查权限由管理员在后台控制，设置页不再有开关。
-  // 这里只做一件事：权限被收回时立刻把本地状态同步回来。
-  const adultAllowed = adultAccessAllowed();
-  if (adultUnlocked !== adultAllowed) {
-    adultUnlocked = adultAllowed;
+  if (adultUnlocked && !adultAccessAllowed()) {
+    adultUnlocked = false;
     applyAdultGate();
+    renderMemberRows();
   }
 }
 async function loadUsage() {
@@ -7697,8 +8323,23 @@ $('#profile-save').addEventListener('click', () => {
     localStorage.setItem(profileStorageKey(), JSON.stringify(profile));
     loadProfile();
     renderAccount();
+    $('#profile-fields').hidden = true;
+    $('#profile-edit').setAttribute('aria-expanded', 'false');
+    $('#profile-edit').focus({ preventScroll: true });
     toast('个人资料已保存');
   } catch (e) { toast('保存失败：' + e.message); }
+});
+$('#profile-edit').addEventListener('click', event => {
+  const fields = $('#profile-fields');
+  fields.hidden = !fields.hidden;
+  event.currentTarget.setAttribute('aria-expanded', String(!fields.hidden));
+  if (!fields.hidden) $('#profile-nickname').focus();
+});
+$('#profile-password-shortcut').addEventListener('click', () => $('#profile-change-password').click());
+$('#profile-bind-shortcut').addEventListener('click', () => {
+  const security = $('#profile-security-card');
+  security.scrollIntoView({ block: 'start' });
+  (security.querySelector('[data-bind-provider]:not([hidden]):enabled') || security).focus({ preventScroll: true });
 });
 $('#profile-login').addEventListener('click', () => showAuthGate());
 $('#profile-avatar-pick').addEventListener('click', () => $('#profile-avatar-file').click());
@@ -7735,16 +8376,13 @@ $('#pref-ratio').addEventListener('change', e => {
 $('#pref-count').addEventListener('change', e => {
   try { localStorage.setItem('studio.draft.count', e.target.value); } catch (err) { /* 忽略 */ }
   $('#count').value = e.target.value;
+  updateGenerationCreditQuote();
   toast('默认生成数量已更新');
 });
 $('#pref-video-size').addEventListener('change', e => {
   try { localStorage.setItem('studio.draft.videoSize', e.target.value); } catch (err) { /* 忽略 */ }
   $('#i2v-size').value = e.target.value;
   toast('默认视频分辨率已更新');
-});
-$('#pref-nsfw').addEventListener('click', () => {
-  toggleNsfw();
-  loadPrefs();
 });
 $('#hud-mask').addEventListener('click', toggleNsfw);
 $('#set-save').addEventListener('click', async () => {
@@ -7896,8 +8534,406 @@ $('#set-env-go').addEventListener('click', startEnv);
 
 
 /* ---------- 用户与管理员 ---------- */
-let currentUser = null;
-let authRegisterMode = false;
+
+
+function renderCreditCenter() {
+  const credits = currentUser ? currentUser.credits.toLocaleString('zh-CN') : '—';
+  $('#profile-credits').textContent = credits;
+  $('#profile-overview-credits').textContent = credits;
+  $$('[data-credit-buy]').forEach(button => { button.disabled = !nowpayEnabled || currentUser?.status !== 'active'; });
+  $$('[data-credit-history]').forEach(button => { button.disabled = !currentUser; });
+}
+
+const creditHistoryReasons = {
+  nowpay_points: '支付宝充值到账', job_reserve: '生成扣费', job_refund: '生成积分退回',
+  invite_register: '兑换码赠送', invite_redeem: '兑换码赠送', admin: '积分调整',
+};
+const creditHistoryDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+let creditHistoryView = null;
+
+async function loadCreditHistory(view) {
+  if (view.loading) return;
+  view.loading = true;
+  const status = $('#credit-history-status');
+  const more = $('#credit-history-more');
+  const list = $('#credit-history-list');
+  const query = new URLSearchParams({ kind: view.kind });
+  if (view.before !== null) query.set('before', view.before);
+  more.disabled = true;
+  status.textContent = '正在查询…';
+  try {
+    const { entries, next_before } = await api('api/account/credits?' + query);
+    if (creditHistoryView !== view) return;
+    for (const entry of entries) {
+      const row = document.createElement('li');
+      const info = document.createElement('div');
+      const reason = document.createElement('b');
+      const date = document.createElement('time');
+      const change = document.createElement('div');
+      const delta = document.createElement('b');
+      const balance = document.createElement('span');
+      reason.textContent = creditHistoryReasons[entry.reason] || '积分变动';
+      const timestamp = new Date(entry.created_at);
+      date.dateTime = entry.created_at;
+      date.textContent = Number.isFinite(timestamp.getTime()) ? creditHistoryDate.format(timestamp) : '时间未知';
+      delta.textContent = (entry.delta > 0 ? '+' : '') + entry.delta.toLocaleString('zh-CN') + ' 积分';
+      delta.classList.toggle('credit-added', entry.delta > 0);
+      balance.textContent = '余额 ' + entry.balance_after.toLocaleString('zh-CN');
+      info.append(reason, date);
+      change.append(delta, balance);
+      row.append(info, change);
+      list.append(row);
+    }
+    view.before = next_before;
+    more.textContent = '加载更多';
+    more.hidden = next_before === null;
+    status.textContent = list.childElementCount ? '' : view.kind === 'recharge' ? '暂无充值到账记录' : '暂无积分记录';
+  } catch (error) {
+    if (creditHistoryView !== view) return;
+    status.textContent = error.message;
+    more.textContent = '重试';
+    more.hidden = false;
+  } finally {
+    view.loading = false;
+    if (creditHistoryView === view) more.disabled = false;
+  }
+}
+
+$$('[data-credit-history]').forEach(button => button.addEventListener('click', () => {
+  const view = { kind: button.dataset.creditHistory, before: null, loading: false };
+  creditHistoryView = view;
+  $('#credit-history-title').textContent = view.kind === 'recharge' ? '充值记录' : '积分明细';
+  $('#credit-history-list').replaceChildren();
+  $('#credit-history-more').hidden = true;
+  $('#credit-history-dialog').showModal();
+  loadCreditHistory(view);
+}));
+$('#credit-history-dialog').addEventListener('close', event => {
+  if (!event.currentTarget.open) creditHistoryView = null;
+});
+$('#credit-history-more').addEventListener('click', () => { if (creditHistoryView) loadCreditHistory(creditHistoryView); });
+$$('[data-credit-buy]').forEach(button => button.addEventListener('click', openNowPay));
+
+function updateNowPayControls() {
+  $('#nowpay-open').hidden = !nowpayEnabled;
+  $('#nowpay-use-label').textContent = nowpayPoints ? '生图优先使用旧余额' : '使用生图次数';
+  $('#nowpay-controls').hidden = !nowpayEnabled || !nowpayLegacyAvailable;
+  if ($('#nowpay-controls').hidden) $('#nowpay-use').checked = false;
+  renderCreditCenter();
+  updateGenerationCreditQuote();
+}
+$('#nowpay-use').addEventListener('change', updateGenerationCreditQuote);
+
+const nowpayPurchases = new Map();
+let nowpayLoading = false;
+let nowpayCreatingPurchase = false;
+
+function setNowPayBalance(value, note = '') {
+  $('#nowpay-balance-value').textContent = value ?? '—';
+  $('#nowpay-balance-note').textContent = note;
+  $('#nowpay-balance-note').hidden = !note;
+}
+
+let nowpayCatalogRequest;
+
+function getNowPayCatalog() {
+  nowpayCatalogRequest ||= api('api/nowpay/catalog').finally(() => { nowpayCatalogRequest = null; });
+  return nowpayCatalogRequest;
+}
+
+async function refreshNowPayBalance() {
+    const result = await api('api/nowpay?balance_only=1');
+    const local = result.available_locally || 0;
+    const points = result.unit === 'POINT';
+    let balanceStatus = '';
+    if (points) {
+      let credits = result.credits;
+      if (!result.requires_email_verification) {
+        try {
+          const claim = await api('api/nowpay/claim-points', { method: 'POST' });
+          credits = claim.credits;
+          if (claim.added > 0) balanceStatus = `已到账 ${claim.added} 积分。`;
+        } catch (error) { balanceStatus = error.message; }
+      }
+      if (currentUser) {
+        currentUser.credits = credits;
+        $('#account-credits').textContent = String(credits);
+        renderCreditCenter();
+      }
+      const legacy = local + (result.legacy_remaining || 0);
+      if (result.legacy_remaining !== null || local > 0) nowpayLegacyAvailable = legacy > 0;
+      updateNowPayControls();
+      setNowPayBalance(credits, legacy > 0 ? `旧生图次数 ${legacy} 次` : '');
+    } else {
+      setNowPayBalance(result.remaining === null ? (local || null) : result.remaining + local,
+        result.remaining === null ? '暂未查到支付宝余额' : '');
+    }
+    return balanceStatus;
+}
+
+async function refreshNowPay() {
+  if (nowpayLoading || nowpayCreatingPurchase) return;
+  nowpayLoading = true;
+  const status = $('#nowpay-status');
+  const selected = $('#nowpay-options input:checked')?.value;
+  $('#nowpay-packages').disabled = true;
+  $('#nowpay-buy').disabled = true;
+  $('#nowpay-refresh').disabled = true;
+  status.textContent = '正在查询充值档位…';
+  const balance = refreshNowPayBalance();
+  const catalog = getNowPayCatalog().then(result => {
+    const points = result.unit === 'POINT';
+    $('#nowpay-options').replaceChildren();
+    const chosen = result.options.some(option => option.sku_id === selected) ? selected : result.options[0]?.sku_id;
+    for (const option of result.options) {
+      const label = document.createElement('label');
+      const radio = document.createElement('input');
+      const name = document.createElement('span');
+      const price = document.createElement('span');
+      label.className = 'nowpay-pack';
+      radio.type = 'radio';
+      radio.name = 'nowpay-pack';
+      radio.value = option.sku_id;
+      radio.checked = chosen === option.sku_id;
+      name.className = 'nowpay-pack-name';
+      name.textContent = `${option.display_name ? option.display_name + ' · ' : ''}${option.quota_amount} ${points ? '积分' : '次'}`;
+      price.className = 'nowpay-pack-price';
+      price.textContent = `¥${option.price}`;
+      label.append(radio, name, price);
+      $('#nowpay-options').append(label);
+    }
+    $('#nowpay-packages').disabled = result.requires_email_verification;
+    $('#nowpay-buy').disabled = result.requires_email_verification || !chosen;
+    $('#nowpay-verify-email').hidden = !result.requires_email_verification;
+    status.textContent = result.requires_email_verification ? '购买前请验证当前账号的邮箱。' :
+      result.catalog_stale ? '暂时显示上次确认的档位，购买时会重新校验。' :
+      result.options.length ? '' : '暂无可购买的档位。';
+  }).catch(error => { status.textContent = error.message; });
+  try {
+    const [wallet] = await Promise.allSettled([balance, catalog]);
+    if (!status.textContent && !nowpayCreatingPurchase && $('#nowpay-checkout').hidden) {
+      status.textContent = wallet.status === 'fulfilled' ? wallet.value : '余额暂未刷新，请稍后重试。';
+    }
+  } finally {
+    nowpayLoading = false;
+    $('#nowpay-refresh').disabled = nowpayCreatingPurchase;
+  }
+}
+
+function openNowPay() {
+  if (!nowpayEnabled) return;
+  $('#nowpay-title').textContent = nowpayPoints ? 'ArtCat 积分充值' : 'ArtCat 生图次数包';
+  $('#nowpay-desc-count').hidden = nowpayPoints;
+  $('#nowpay-rates').hidden = !nowpayPoints;
+  for (const item of $$('#nowpay-rates [data-credit-rate]')) {
+    item.textContent = generationCreditRates[item.dataset.creditRate];
+  }
+  const dialog = $('#nowpay-dialog');
+  if (!dialog.open) {
+    $('#nowpay-balance-label').textContent = nowpayPoints ? '可用积分' : '可用次数';
+    $('#nowpay-balance-unit').textContent = nowpayPoints ? '积分' : '次';
+    setNowPayBalance(nowpayPoints ? currentUser?.credits : null);
+    dialog.showModal();
+  }
+  refreshNowPay();
+}
+
+async function createNowPayPurchase(skuId) {
+  if (nowpayCreatingPurchase || $('#nowpay-buy').disabled) return;
+  nowpayCreatingPurchase = true;
+  const packages = $('#nowpay-packages');
+  const status = $('#nowpay-status');
+  packages.disabled = true;
+  $('#nowpay-buy').disabled = true;
+  $('#nowpay-refresh').disabled = true;
+  $('#nowpay-checkout').hidden = true;
+  status.textContent = '正在创建支付宝购买链接…';
+  let emailRequired = false;
+  try {
+    if (!nowpayPurchases.has(skuId)) {
+      nowpayPurchases.set(skuId, crypto.randomUUID().replaceAll('-', ''));
+    }
+    const result = await api('api/nowpay/purchase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku_id: skuId, request_id: nowpayPurchases.get(skuId) }),
+    });
+    nowpayPurchases.delete(skuId);
+    const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const appLink = $('#nowpay-app-link');
+    const scanLabel = $('#nowpay-scan-label');
+    appLink.hidden = !mobile;
+    if (mobile) appLink.href = result.purchase_url;
+    else appLink.removeAttribute('href');
+    scanLabel.textContent = '支付宝扫码付款';
+    scanLabel.hidden = mobile;
+    $('#nowpay-qr').hidden = false;
+    $('#nowpay-qr').src = result.purchase_qr_code;
+    $('#nowpay-expiry').hidden = !mobile;
+    $('#nowpay-expiry').textContent = result.expire_time ? `二维码有效至 ${result.expire_time}（北京时间）` : '';
+    $('#nowpay-checkout').hidden = false;
+    status.textContent = '付款后返回此页，点击刷新余额。';
+  } catch (error) {
+    if (error.code === 'NOW_PAY_PURCHASE_LINK_INVALID') nowpayPurchases.delete(skuId);
+    emailRequired = error.code === 'email_unverified';
+    if (emailRequired) $('#nowpay-verify-email').hidden = false;
+    status.textContent = error.message;
+  } finally {
+    nowpayCreatingPurchase = false;
+    $('#nowpay-refresh').disabled = nowpayLoading;
+    packages.disabled = emailRequired;
+    $('#nowpay-buy').disabled = emailRequired;
+  }
+}
+
+async function initNowPay() {
+  try {
+    const config = await api('api/nowpay/config');
+    nowpayEnabled = config.enabled;
+    nowpayPoints = config.unit === 'POINT';
+    nowpayLegacyAvailable = !nowpayPoints && config.legacy_enabled;
+    updateNowPayControls();
+    if (nowpayEnabled) getNowPayCatalog().catch(() => {});
+    const url = new URL(location.href);
+    if (nowpayEnabled && url.searchParams.get('nowpay') === 'return') {
+      url.searchParams.delete('nowpay');
+      history.replaceState(history.state, '', url);
+      openNowPay();
+    }
+  } catch {
+    nowpayEnabled = false;
+    updateNowPayControls();
+  }
+}
+
+async function sendEmailVerification(button, status) {
+  button.disabled = true;
+  status.hidden = false;
+  status.textContent = '正在发送验证邮件…';
+  try {
+    const result = await api('/api/auth/verify-email/send', { method: 'POST' });
+    status.textContent = result.message;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadAccountSecurity() {
+  try {
+    const settings = await api('/api/auth/security');
+    const emailButton = $('#profile-verify-email');
+    emailButton.hidden = !settings.email_enabled;
+    emailButton.disabled = currentUser.email_verified;
+    $('#profile-verify-email-state').textContent = currentUser.email_verified ? '已验证' : '发送验证邮件';
+    for (const button of $$('[data-bind-provider]')) {
+      const provider = button.dataset.bindProvider;
+      button.hidden = !settings.providers.includes(provider) && !settings.linked.includes(provider);
+      button.disabled = settings.linked.includes(provider);
+      button.querySelector('em').textContent = button.disabled ? '已绑定' : '绑定';
+    }
+  } catch {
+    // Preserve the account controls already shown if the extra settings request fails.
+  }
+}
+
+const bindingDialog = $('#oauth-bind-dialog');
+const bindingStatus = $('#oauth-bind-status');
+$('#oauth-bind-close').addEventListener('click', () => bindingDialog.close());
+for (const button of $$('[data-bind-provider]')) {
+  button.addEventListener('click', () => {
+    bindingDialog.dataset.provider = button.dataset.bindProvider;
+    $('#oauth-bind-title').textContent = '绑定 ' + button.querySelector('span').textContent;
+    $('#oauth-bind-form').reset();
+    $('#oauth-bind-password-field').hidden = !currentUser.has_password;
+    $('#oauth-bind-password').required = currentUser.has_password;
+    bindingStatus.textContent = '';
+    bindingDialog.showModal();
+  });
+}
+$('#oauth-bind-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('#oauth-bind-submit');
+  button.disabled = true;
+  bindingStatus.textContent = '';
+  try {
+    const provider = bindingDialog.dataset.provider;
+    const result = await api('/api/auth/oauth/' + provider + '/bind', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('#oauth-bind-password').value }),
+    });
+    $('#oauth-bind-form').reset();
+    location.assign(result.url);
+  } catch (error) {
+    bindingStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function showAccountSecurityResult() {
+  const url = new URL(location.href);
+  const binding = url.searchParams.get('oauth_bind');
+  if (!binding && !url.searchParams.has('email_verified')) return;
+  const messages = {
+    linked: '第三方账号绑定成功。',
+    denied: '已取消绑定。',
+    email_mismatch: '第三方账号的邮箱与当前 ArtCat 账号不一致。',
+    identity_in_use: '这个第三方账号已绑定，或你已绑定同平台的另一个账号。',
+    session_expired: '请重新登录，再发起绑定。',
+  };
+  url.searchParams.delete('email_verified');
+  url.searchParams.delete('oauth_bind');
+  history.replaceState(history.state, '', url);
+  showView('settings');
+  const status = $('#profile-security-status');
+  status.hidden = false;
+  status.textContent = binding ? (messages[binding] || '暂未完成绑定，请重试。') : '邮箱验证成功。';
+}
+
+$('#nowpay-open').addEventListener('click', openNowPay);
+const nowpayDialog = $('#nowpay-dialog');
+let nowpayBackdropPressed = false;
+function isNowPayBackdrop(event) {
+  if (event.target !== nowpayDialog) return false;
+  const rect = nowpayDialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX >= rect.right
+    || event.clientY < rect.top || event.clientY >= rect.bottom;
+}
+nowpayDialog.addEventListener('pointerdown', event => {
+  nowpayBackdropPressed = event.button === 0 && isNowPayBackdrop(event);
+});
+nowpayDialog.addEventListener('pointercancel', () => { nowpayBackdropPressed = false; });
+nowpayDialog.addEventListener('click', event => {
+  if (nowpayBackdropPressed && isNowPayBackdrop(event)) nowpayDialog.close();
+  nowpayBackdropPressed = false;
+});
+$('#nowpay-refresh').addEventListener('click', refreshNowPay);
+$('#nowpay-buy').addEventListener('click', () => {
+  const option = $('#nowpay-options input:checked');
+  if (option) createNowPayPurchase(option.value);
+});
+$('#nowpay-options').addEventListener('change', () => {
+  if ($('#nowpay-checkout').hidden) return;
+  $('#nowpay-checkout').hidden = true;
+  $('#nowpay-status').textContent = '';
+});
+$('#nowpay-qr').addEventListener('error', event => {
+  event.currentTarget.hidden = true;
+  $('#nowpay-scan-label').textContent = '二维码加载失败，请重新获取。';
+});
+$('#nowpay-verify-email').addEventListener('click', event =>
+  sendEmailVerification(event.currentTarget, $('#nowpay-status')));
+$('#profile-verify-email').addEventListener('click', event =>
+  sendEmailVerification(event.currentTarget, $('#profile-security-status')));
+window.addEventListener('focus', () => {
+  if (nowpayEnabled && $('#nowpay-dialog').open && !$('#nowpay-checkout').hidden) refreshNowPay();
+});
 
 function showAuthGate() {
   const gate = $('#auth-gate');
@@ -7913,18 +8949,21 @@ function renderAccount() {
   const box = $('#account-box');
   if (!box || !currentUser) return;
   box.hidden = false;
+  $('#hud-balance').hidden = false;
   const profile = readLocalProfile();
   const shownName = String(profile.nickname || shortAccountName(currentUser) || currentUser.email);
   const creditsText =
-    currentUser.status === 'active' ? `积分 ${currentUser.credits}` :
+    currentUser.status === 'active' ? String(currentUser.credits) :
     currentUser.status === 'pending' ? '待管理员审核' : '已封禁';
   $('#account-email').textContent = shownName;
+  $('#hud-account-name').textContent = shownName;
   const creditsEl = $('#account-credits');
   creditsEl.textContent = creditsText;
+  renderCreditCenter();
   creditsEl.dataset.state = currentUser.status === 'active' ? 'ok' : 'warn';
   applyAvatarView($('#account-avatar'), profile.avatar, shownName.slice(0, 1).toUpperCase());
   const profileBtn = $('#account-profile-btn');
-  if (profileBtn) profileBtn.title = `${currentUser.email} · ${creditsText}（点击进入个人设置）`;
+  if (profileBtn) profileBtn.title = '个人设置';
   const admin = currentUser.role === 'admin';
   const adminNav = $('#admin-nav');
   if (adminNav) adminNav.hidden = !admin;
@@ -7943,15 +8982,16 @@ async function refreshAuth() {
     const data = await r.json();
     currentUser = data.user;
     csrfToken = data.csrf || '';
+    adultUnlocked = restoreAdultVisibility();
+    applyAdultGate();
     hideAuthGate();
     renderAccount();
+    initNowPay();
     loadProfile();
+    loadAccountSecurity();
+    showAccountSecurityResult();
     loadFavoritesForUser();
-    // 无审查资格由会员身份 + 本人 18+ 确认决定；管理员自己恒放行（后台要逐条标注提示词）。
-    // 这个判断必须和后端 _adult_access() 一致，否则会出现
-    // “接口允许、界面却藏起来”的骨感情况（管理员刚建号时就是这样）。
-    adultUnlocked = adultAccessAllowed();
-    applyAdultGate();
+    loadLibraryFavorites();
     return true;
   } catch (e) {
     showAuthGate();
@@ -7959,55 +8999,21 @@ async function refreshAuth() {
   }
 }
 
-$('#auth-switch').addEventListener('click', () => {
-  authRegisterMode = !authRegisterMode;
-  $('#auth-title').textContent = authRegisterMode ? '注册' : '登录';
-  $('#auth-subtitle').textContent = authRegisterMode ? '注册后需管理员审核或使用邀请码' : '登录后使用工作台';
-  $('#auth-submit').textContent = authRegisterMode ? '注册' : '登录';
-  $('#auth-name-row').hidden = $('#auth-invite-row').hidden = !authRegisterMode;
-  $('#auth-switch').textContent = authRegisterMode ? '已有账号？登录' : '没有账号？注册';
-  $('#auth-error').textContent = '';
-  if (authRegisterMode) {
-    const weak = passwordWeakness(body.password, body.email);
-    if (weak) { $('#auth-error').textContent = weak; return; }
-  }
-});
-
 $('#auth-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const mode = authRegisterMode ? 'register' : 'login';
   const body = {
     email: $('#auth-email').value.trim(),
     password: $('#auth-password').value,
-    display_name: $('#auth-name').value.trim(),
-    invite_code: $('#auth-invite').value.trim(),
   };
   $('#auth-error').textContent = '';
-  if (authRegisterMode) {
-    const weak = passwordWeakness(body.password, body.email);
-    if (weak) { $('#auth-error').textContent = weak; return; }
-  }
   try {
-    const r = await fetch('api/auth/' + mode, {
+    const r = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || '操作失败');
-    if (authRegisterMode) {
-      if (data.user && data.user.status === 'active') {
-        const lr = await fetch('api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: body.email, password: body.password }),
-        });
-        if (lr.ok) { window.location.reload(); return; }
-      }
-      $('#auth-switch').click();
-      $('#auth-error').textContent = '注册成功！账号已提交管理员审核，请等待审核或直接登录查看状态。';
-      return;
-    }
     window.location.reload();
   } catch (e) {
     $('#auth-error').textContent = e.message;
@@ -8077,8 +9083,19 @@ $('#del-account-confirm').addEventListener('click', async () => {
 });
 
 $('#account-profile-btn').addEventListener('click', () => {
+  $('#account-card').open = false;
   showView('settings');
   window.scrollTo(0, 0);
+});
+document.addEventListener('click', event => {
+  const menu = $('#account-card');
+  if (menu.open && !menu.contains(event.target)) menu.open = false;
+});
+$('#account-card').addEventListener('keydown', event => {
+  if (event.key === 'Escape' && event.currentTarget.open) {
+    event.currentTarget.open = false;
+    event.currentTarget.querySelector('summary').focus();
+  }
 });
 
 function closeChangePasswordDialog() {
@@ -8329,29 +9346,7 @@ function openSessionsDialog() {
 }
 $('#profile-sessions').addEventListener('click', openSessionsDialog);
 
-/* ---------- 会员权益：去水印 / 无审查 ---------- */
-// 这两个按钮对所有人都可见。不可用时不是变灰，而是点了就告诉原因：
-// 用户应该知道“我差什么”，而不是猜为什么没反应。
-function premiumBlockedReason(kind) {
-  if (!currentUser) return '请先登录账号。';
-  if (!isMember()) return '这是会员权益，可以点上方横幅申请开通。';
-  return '';
-}
-
-$('#profile-watermark').addEventListener('click', () => {
-  const blocked = premiumBlockedReason('watermark');
-  if (blocked) { toast(blocked, 'warn'); focusMemberBanner(); return; }
-  saveLbWatermarkHidden(!lbWatermarkHidden());
-  // 大图开着的话立即跟着变，不用关掉重开
-  const img = $('#lb-img');
-  if (lbWatermarkedSrc && img && !img.hidden) {
-    img.src = lbWatermarkHidden() ? lbOriginalSrc(lbWatermarkedSrc) : lbWatermarkedSrc;
-    applyWatermarkButton(lbWatermarkHidden());
-  }
-  renderMemberRows();
-  toast(lbWatermarkHidden() ? '已开启：大图与下载都给无印版本' : '已关闭：恢复带水印显示', 'ok');
-});
-
+/* ---------- 会员权益：无审查内容 ---------- */
 async function submitAdultAck() {
   const btn = $('#adult-ack-confirm');
   const err = $('#adult-ack-error');
@@ -8359,13 +9354,11 @@ async function submitAdultAck() {
   btn.disabled = true;
   try {
     const res = await api('api/adult/ack', { method: 'POST' });
+    if (!res.adult_access) throw new Error('暂时无法开启无审查内容。');
+    currentUser.adult_access = true;
     $('#adult-ack-dialog').close();
-    if (currentUser) {
-      currentUser.adult_access = Boolean(res.adult_access);
-    }
-    adultUnlocked = true;
-    applyAdultGate();
-    renderMemberRows();
+    setAdultVisibility(true);
+    refreshAdultCatalogs().catch(() => {});
     toast('已开启无审查内容，请注意不要向未成年人展示。', 'ok');
   } catch (e) {
     err.textContent = e.message || '确认失败，请稍后重试';
@@ -8375,17 +9368,14 @@ async function submitAdultAck() {
 }
 
 $('#profile-adult').addEventListener('click', () => {
-  const blocked = premiumBlockedReason('adult');
-  if (blocked) { toast(blocked, 'warn'); focusMemberBanner(); return; }
+  if (!isMember()) return;
   if (!adultAccessAllowed()) {
     // 资格齐了但还没确认过 18+：先过声明，服务端才会放行
     $('#adult-ack-error').textContent = '';
     $('#adult-ack-dialog').showModal();
     return;
   }
-  adultUnlocked = !adultUnlocked;
-  applyAdultGate();
-  renderMemberRows();
+  setAdultVisibility(!adultUnlocked);
   toast(adultUnlocked ? '已开启无审查内容' : '已隐藏无审查内容', 'ok');
 });
 $('#adult-ack-close').addEventListener('click', () => $('#adult-ack-dialog').close());
@@ -8395,47 +9385,67 @@ $('#adult-ack-dialog').addEventListener('click', event => {
 });
 $('#adult-ack-confirm').addEventListener('click', submitAdultAck);
 
-/* ---------- 邀请码：登录后自助激活 ---------- */
-async function submitInviteRedeem() {
-  const btn = $('#invite-redeem-confirm');
-  const err = $('#invite-redeem-error');
-  const code = $('#invite-redeem-code').value.trim();
+/* ---------- 兑换码：登录后自助激活 ---------- */
+let inviteRedeeming = false;
+async function submitInviteRedeem(inline = false) {
+  if (inviteRedeeming || !currentUser) return;
+  const btn = inline ? $('#profile-invite') : $('#invite-redeem-confirm');
+  const verifyBtn = $('#invite-redeem-verify');
+  const err = inline ? $('#profile-invite-status') : $('#invite-redeem-error');
+  const input = inline ? $('#profile-invite-code') : $('#invite-redeem-code');
+  const code = input.value.trim();
   err.textContent = '';
-  if (!code) { err.textContent = '请输入邀请码'; return; }
+  verifyBtn.hidden = true;
+  $('#invite-redeem-verify-status').hidden = true;
+  if (!code) { err.textContent = '请输入兑换码'; return; }
+  inviteRedeeming = true;
   btn.disabled = true;
+  const wasPending = currentUser?.status === 'pending';
   try {
     const res = await api('api/auth/redeem-invite', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
     });
-    $('#invite-redeem-dialog').close();
+    if ($('#invite-redeem-dialog').open) $('#invite-redeem-dialog').close();
     $('#invite-redeem-code').value = '';
+    $('#profile-invite-code').value = '';
+    $('#profile-invite-status').textContent = '';
     if (res.user) currentUser = res.user;
     renderAccount();
+    initNowPay();
     loadProfile();
     const added = Number(res.credits_added || 0);
-    toast(added > 0
-      ? `邀请码已生效：账号已激活，到账 ${added} 积分`
-      : '邀请码已生效：账号已激活', 'ok');
+    const rewards = [];
+    if (wasPending && currentUser?.status === 'active') rewards.push('账号已激活');
+    if (added > 0) rewards.push(`到账 ${added} 积分`);
+    toast(rewards.length ? rewards.join('，') : '兑换成功', 'ok');
   } catch (e) {
-    err.textContent = e.message || '激活失败，请稍后重试';
+    const message = e.message || '兑换失败，请稍后重试';
+    err.textContent = message;
+    if (inline && e.code === 'email_unverified') {
+      $('#invite-redeem-code').value = code;
+      $('#invite-redeem-error').textContent = message;
+      $('#invite-redeem-dialog').showModal();
+    }
+    verifyBtn.hidden = e.code !== 'email_unverified';
   } finally {
+    inviteRedeeming = false;
     btn.disabled = false;
   }
 }
 
-$('#profile-invite').addEventListener('click', () => {
-  if (!currentUser) { toast('请先登录账号。', 'warn'); return; }
-  $('#invite-redeem-error').textContent = '';
-  $('#invite-redeem-dialog').showModal();
-  setTimeout(() => $('#invite-redeem-code').focus(), 30);
+$('#profile-invite-form').addEventListener('submit', event => {
+  event.preventDefault();
+  submitInviteRedeem(true);
 });
 $('#invite-redeem-close').addEventListener('click', () => $('#invite-redeem-dialog').close());
 $('#invite-redeem-cancel').addEventListener('click', () => $('#invite-redeem-dialog').close());
 $('#invite-redeem-dialog').addEventListener('click', event => {
   if (event.target === $('#invite-redeem-dialog')) $('#invite-redeem-dialog').close();
 });
-$('#invite-redeem-confirm').addEventListener('click', submitInviteRedeem);
+$('#invite-redeem-confirm').addEventListener('click', () => submitInviteRedeem());
+$('#invite-redeem-verify').addEventListener('click', event =>
+  sendEmailVerification(event.currentTarget, $('#invite-redeem-verify-status')));
 $('#invite-redeem-code').addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); submitInviteRedeem(); }
 });
@@ -8445,25 +9455,25 @@ $('#invite-redeem-code').addEventListener('keydown', event => {
    每 15 秒也最多只 SSH 到 GPU 机器一次。页面隐藏时不轮询。 */
 let gpuTimer = null;
 let gpuBusy = false;
-async function refreshGpuStatus(force = false) {
+async function refreshGpuStatus() {
   const hud = $('#studio-hud');
   const text = $('#hud-gpu-text');
-  const btn = $('#hud-gpu');
+  const indicator = $('#hud-gpu');
   if (!hud || !text || gpuBusy) return;
   gpuBusy = true;
   try {
-    const s = await api('api/gpu/status' + (force ? '?force=1' : ''));
+    const s = await api('api/gpu/status');
     const state = ['ready', 'ssh', 'down', 'checking'].includes(s.state) ? s.state : 'down';
     hud.dataset.gpu = state;
     text.textContent = s.label || '未知';
-    if (btn) {
+    if (indicator) {
       const age = Number(s.age) > 0 ? `\n（${Math.round(Number(s.age))} 秒前的检测结果）` : '';
-      btn.title = (s.detail || '') + age + '\n点击立即重新检测';
+      indicator.title = (s.detail || '') + age;
     }
   } catch (e) {
     hud.dataset.gpu = 'down';
     text.textContent = '检测失败';
-    if (btn) btn.title = (e.message || '请求失败') + '\n点击重试';
+    if (indicator) indicator.title = e.message || '请求失败';
   } finally {
     gpuBusy = false;
   }
@@ -8479,14 +9489,6 @@ function startGpuStatusPolling() {
     if (document.visibilityState === 'visible') refreshGpuStatus();
   });
 }
-$('#hud-gpu').addEventListener('click', () => {
-  // 真查一次可能要十几秒（后端机器连不上时），先给出“正在测”的反馈
-  const hud = $('#studio-hud');
-  if (hud) hud.dataset.gpu = 'checking';
-  const text = $('#hud-gpu-text');
-  if (text) text.textContent = '检测中';
-  refreshGpuStatus(true);
-});
 
 /* ---------- 会员申请：发请求给管理员 ---------- */
 $('#profile-member-apply').addEventListener('click', async () => {
@@ -8512,10 +9514,7 @@ $('#profile-member-apply').addEventListener('click', async () => {
 $('#hud-member').addEventListener('click', () => {
   if (isMember()) { toast('你已经是会员了。', 'ok'); return; }
   showView('settings');
-  window.scrollTo(0, 0);
-  // 设置页是异步加载的，横幅要等 loadSettings 回来才在；
-  // 立刻滚会扑个空，所以缓一拍再把人送到横幅上
-  setTimeout(focusMemberBanner, 350);
+  focusMemberApplication();
 });
 $('#sd-close').addEventListener('click', () => $('#sessions-dialog').close());
 $('#sessions-dialog').addEventListener('click', event => {
@@ -8623,7 +9622,7 @@ async function loadAdmin() {
         b.onclick = fn; acts.appendChild(b);
       };
       mk('改额度', async () => {
-        const v = prompt('这个邀请码每次使用送多少积分？（当前 ' + (item.credits_bonus || 0) + '）', String(item.credits_bonus || 0));
+        const v = prompt('这个兑换码每次使用送多少积分？（当前 ' + (item.credits_bonus || 0) + '）', String(item.credits_bonus || 0));
         if (v === null) return;
         try {
           await api(`api/admin/invites/${encodeURIComponent(item.code)}/update`, {
@@ -8647,19 +9646,19 @@ async function loadAdmin() {
         } catch (e) { toast(e.message, 'warn'); }
       });
       mk('作废', async () => {
-        if (!confirm('作废这个邀请码？已经用它注册的账号不受影响。')) return;
+        if (!confirm('作废这个兑换码？已经用它注册的账号不受影响。')) return;
         try {
           await api(`api/admin/invites/${encodeURIComponent(item.code)}/revoke`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
           });
           await loadAdmin();
-          toast('邀请码已作废', 'ok');
+          toast('兑换码已作废', 'ok');
         } catch (e) { toast(e.message, 'warn'); }
       });
       row.appendChild(acts);
       return row;
     }));
-    if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无邀请码</p>';
+    if (!invites.invites.length) invBox.innerHTML = '<p class="hint">暂无兑换码</p>';
     loadMemberRequests();
   } catch (e) { toast(e.message, 'warn'); }
   loadAudit();
@@ -8747,11 +9746,11 @@ const AUDIT_LABELS = {
   'user.quota': '改存储额度',
   'user.reset_password': '重置密码',
   'user.force_logout': '强制下线',
-  'invite.create': '生成邀请码',
-  'invite.revoke': '作废邀请码',
-  'invite.update': '修改邀请码',
-  'invite.redeem': '用邀请码激活',
-  'invite.redeem_fail': '邀请码无效',
+  'invite.create': '生成兑换码',
+  'invite.revoke': '作废兑换码',
+  'invite.update': '修改兑换码',
+  'invite.redeem': '用兑换码激活',
+  'invite.redeem_fail': '兑换码无效',
   'user.member': '会员开通/取消',
   'auth.oauth_login': 'GitHub/Google 登录',
   'auth.oauth_register': '社交登录注册',
@@ -8791,7 +9790,7 @@ $('#admin-member-req-refresh').addEventListener('click', loadMemberRequests);
 $('#admin-invite-create').addEventListener('click', async () => {
   // 一个码只能用一次。要给多个人就多生成几个，各自独立叠加。
   const bonusRaw = prompt(
-    '这个邀请码送多少积分？（0 = 只激活不给积分）\n\n一个码只能用一次；要给多个人，请分别生成。',
+    '这个兑换码送多少积分？（0 = 只激活不给积分）\n\n一个码只能用一次；要给多个人，请分别生成。',
     '500');
   if (bonusRaw === null) return;
   try {
@@ -8802,7 +9801,7 @@ $('#admin-invite-create').addEventListener('click', async () => {
       }),
     });
     await loadAdmin();
-    toast(`邀请码已生成：${res.code}（一次性 · ${res.credits_bonus} 积分）`, 'ok');
+    toast(`兑换码已生成：${res.code}（一次性 · ${res.credits_bonus} 积分）`, 'ok');
   } catch (e) { toast(e.message, 'warn'); }
 });
 

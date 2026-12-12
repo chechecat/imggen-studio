@@ -1,0 +1,1576 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Character Studio · 图像工作台</title>
+<style>
+:root {
+  color-scheme: light;
+  --canvas:#fbfbfe; --sidebar:#f5f5fc; --paper:#fff; --wash:#f3f3fa;
+  --ink:#1b2030; --muted:#656a80; --line:#e3e5f0;
+  --accent:#6651d4; --accent-ink:#412cab; --selected:#ede9ff;
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; background:var(--canvas); color:var(--ink); font:15px/1.55 system-ui,sans-serif }
+button,input,select,textarea { font:inherit }
+button { cursor:pointer }
+button:disabled { cursor:default; opacity:.54 }
+a { color:var(--accent-ink) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+.icon { width:22px; height:22px; display:inline-block; flex:none; vertical-align:middle; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.studio { min-height:100vh; display:grid; grid-template-columns:240px minmax(0,1fr) }
+.sidebar { background:var(--sidebar); border-right:1px solid var(--line); padding:28px 16px 20px; position:sticky; top:0; height:100dvh; display:flex; flex-direction:column; gap:8px }
+.brand { display:flex; align-items:center; gap:11px; padding:0 8px; margin-bottom:31px }
+.brand-mark { display:grid; place-items:center; width:42px; height:42px; border-radius:12px; background:var(--accent); color:#fff; flex:none }
+.brand strong { font-size:17px; display:block; white-space:nowrap }
+.brand small { color:var(--muted); display:block }
+.nav-button { display:flex; align-items:center; gap:12px; width:100%; min-height:44px; padding:9px 12px; border:0; border-radius:10px; background:transparent; color:var(--ink); text-align:left }
+.nav-button:hover,.nav-button.on { background:var(--selected); color:var(--accent-ink) }
+.nav-button[aria-current="page"] { font-weight:700 }
+.nav-rule { border:0; border-top:1px solid var(--line); width:100%; margin:7px 0 }
+#tab-env { margin-top:auto }
+.workspace { min-width:0 }
+main { max-width:1600px; margin:auto; padding:34px 26px; display:grid; grid-template-columns:minmax(0,1.8fr) minmax(320px,1fr); align-items:start; gap:22px }
+main.single { display:block; max-width:850px; margin:0 }
+.editor,.results { min-width:0 }
+h1 { font-size:28px; line-height:1.25; margin:26px 0 6px; letter-spacing:-.02em }
+h2 { font-size:19px; margin:0 }
+p { margin:0 }
+.subtitle,.hint { color:var(--muted) }
+.subtitle { margin-bottom:20px }
+.hint { font-size:13px }
+.routes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; padding:0; border:1px solid var(--line); border-radius:13px; min-inline-size:0; background:var(--paper); overflow:hidden }
+.sr-only,.routes input { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.routes label { display:flex; align-items:center; justify-content:center; gap:8px; padding:14px 8px; margin:0; text-align:center; cursor:pointer; font-weight:650; border-bottom:3px solid transparent }
+.routes label + label { border-left:1px solid var(--line) }
+.routes label:has(:checked) { background:var(--selected); color:var(--accent-ink); border-bottom-color:var(--accent) }
+.routes label:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:-4px }
+.route-disabled { opacity:.55 }
+.card,.adv { background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:17px }
+.reference-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:18px }
+.reference-cards:has(#pose-card[hidden]) { grid-template-columns:minmax(0,1fr) }
+.reference-card { min-width:0 }
+.card-title,.field-title { display:flex; align-items:center; gap:9px; font-weight:700 }
+.card-title { margin-bottom:10px; font-size:16px }
+.card-title .icon,.field-title .icon { color:var(--muted) }
+label { display:block; margin:10px 0 }
+input:not([type=radio],[type=checkbox]),textarea,select {
+  display:block; width:100%; min-width:0; padding:9px 11px; border-radius:9px;
+  border:1px solid #d8dbea; background:var(--paper); color:var(--ink)
+}
+textarea { min-height:111px; resize:vertical; padding-bottom:31px }
+.prompt-box { position:relative }
+.prompt-box output { position:absolute; right:12px; bottom:9px; color:var(--muted); font-size:13px; pointer-events:none }
+.control-grid,.adv-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px 18px }
+.control-grid label,.adv-grid label { margin:0 }
+.field-title { margin-bottom:8px }
+.control-grid { margin:17px 0 }
+.control-grid output { display:block; border:1px solid var(--line); border-radius:9px; padding:9px 11px; background:var(--wash) }
+.adv { margin:12px 0; padding:11px 14px }
+summary { cursor:pointer; color:var(--ink); font-weight:650 }
+.adv-grid,.adv-row { margin-top:12px }
+.adv-row,.plat-switch,.actions { display:flex; align-items:center; flex-wrap:wrap; gap:9px }
+.plat-switch button,.jview,.library-toggle,.actions button,.source-buttons button,.result-controls a,.result-controls button {
+  border:1px solid var(--line); background:var(--wash); border-radius:9px; padding:7px 11px; color:var(--ink); text-decoration:none
+}
+.source-buttons,.result-controls { display:flex; gap:7px; flex-wrap:wrap }
+.source-buttons button { flex:1; white-space:nowrap }
+.plat-switch button.on,.source-buttons [aria-pressed=true] { background:var(--selected); color:var(--accent-ink); border-color:#a195ea; font-weight:650 }
+#poweroff { margin-left:auto; color:#a12d4e }
+.drop { margin-top:9px; border:1px dashed #bab8d1; background:var(--wash); border-radius:9px; padding:8px 10px; width:100%; color:var(--muted); text-align:left }
+.drop.over { border-color:var(--accent); background:var(--selected) }
+.reference-strip,.recent-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; margin-top:12px }
+.quick-item,.recent-strip button { border:1px solid var(--line); border-radius:9px; padding:0; background:var(--wash); min-width:0; overflow:hidden; color:var(--muted); aspect-ratio:1 }
+.quick-item img,.recent-strip img { width:100%; height:100%; display:block; object-fit:cover }
+#pose-quick img { object-fit:contain; background:white }
+.quick-item.sel,.recent-strip [aria-pressed=true],.pose-item.sel { outline:2px solid var(--accent); outline-offset:-2px }
+.library-toggle { display:grid; place-items:center; line-height:1.25; padding:4px }
+.library-body { padding-top:8px }
+.library-search { display:grid; grid-template-columns:1fr 1fr; gap:7px }
+.pose-list { max-height:275px; overflow:auto; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; padding:3px }
+.pose-group,.pose-cat { grid-column:1/-1; color:var(--muted); font-size:12px }
+.pose-item { border:1px solid var(--line); border-radius:8px; padding:4px; display:grid; gap:3px; background:var(--paper); color:var(--ink); min-width:0 }
+.pose-item img { display:block; width:100%; aspect-ratio:1; object-fit:contain; background:var(--wash); border-radius:5px }
+#ref-portrait-list img { object-fit:cover }
+.pose-item span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px }
+.thumbs { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px }
+.thumb { position:relative; width:72px; height:72px; border-radius:9px; overflow:hidden }
+.thumb img { display:block; width:100%; height:100%; object-fit:cover }
+.thumb .delbtn { position:absolute; top:3px; right:3px; background:#222b; border:0; border-radius:50%; color:#fff; width:23px; height:23px; padding:0 }
+.actions #go { background:var(--accent); color:#fff; min-height:49px; width:100%; font-weight:700; border-color:transparent; font-size:17px }
+#plan { min-height:20px; display:block }
+.route-hint { margin:10px 0; font-size:13px; color:var(--muted) }
+.route-hint .ok { color:#286b4c }
+.failed { color:#a12d4e }
+.results { position:sticky; top:16px; padding:19px }
+.result-canvas { margin:14px 0; min-height:290px; aspect-ratio:3/4; max-height:62vh; display:grid; place-items:center; background:var(--wash); border-radius:12px; overflow:hidden }
+.result-empty { text-align:center; color:#73798e }
+.result-empty .icon { width:56px; height:56px; margin-bottom:5px; opacity:.73 }
+.result-zoom { display:block; width:100%; height:100%; min-height:0; min-width:0; border:0; padding:0; background:transparent; cursor:zoom-in }
+.result-zoom img { width:100%; height:100%; display:block; object-fit:contain }
+.result-controls { margin-bottom:10px }
+.result-controls > * { flex:1; text-align:center }
+.result-controls a[aria-disabled=true] { opacity:.54; pointer-events:none }
+.results-break { margin:16px 0 11px; border:0; border-top:1px solid var(--line) }
+.results h3 { margin:0; font-size:15px }
+.history { margin-top:13px }
+.history a img { width:65px; height:65px; object-fit:cover; border-radius:8px; display:block }
+#job-list { display:flex; flex-wrap:wrap; gap:7px; padding-top:9px; max-height:40vh; overflow:auto }
+.jbar { height:5px; background:var(--wash); border-radius:4px; overflow:hidden; margin:7px 0 }
+.jbar i { display:block; height:100%; background:var(--accent); width:0; transition:width .3s }
+.env-row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 0 }
+#env-log { max-height:330px; overflow:auto; background:var(--wash); padding:12px; white-space:pre-wrap }
+#lightbox { position:fixed; inset:0; background:#171529ef; z-index:50; overflow:auto; padding:45px 20px 20px }
+#lb-close { position:fixed; top:10px; right:15px; border:0; color:#fff; background:transparent; font-size:30px }
+#lb-title { color:#fff; text-align:center }
+#lb-grid { display:flex; flex-wrap:wrap; gap:11px; justify-content:center }
+#lb-grid img { display:block; max-width:100%; max-height:82vh; border-radius:10px }
+@media (max-width:1150px) {
+  .studio { grid-template-columns:184px minmax(0,1fr) }
+  .brand strong { font-size:14px }
+  main { padding:23px 17px; gap:13px; grid-template-columns:minmax(0,1.65fr) minmax(245px,1fr) }
+  .reference-cards { gap:9px }
+  .card { padding:12px }
+}
+@media (max-width:900px) {
+  .studio { grid-template-columns:1fr }
+  .sidebar { position:static; height:auto; flex-direction:row; flex-wrap:wrap; gap:4px; padding:10px; border-right:0; border-bottom:1px solid var(--line) }
+  .brand { width:100%; margin:0 0 4px }
+  .brand-mark { width:33px; height:33px }
+  .nav-button { width:auto }
+  .nav-rule { display:none }
+  #tab-env { margin-top:0 }
+  main { padding:17px 12px }
+  .results { position:static }
+}
+@media (max-width:680px) {
+  main { grid-template-columns:minmax(0,1fr) }
+  .routes .icon,.nav-button .icon { display:none }
+  .routes label { font-size:13px }
+  .nav-button { font-size:13px; padding:5px 7px; min-height:33px }
+  .result-canvas { min-height:220px; max-height:55vh }
+}
+@media (max-width:420px) {
+  .reference-cards { grid-template-columns:minmax(0,1fr) }
+}
+.quick-item[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:-2px }
+.thumb-preview { display:block; width:100%; height:100%; padding:0; border:0; background:transparent; cursor:zoom-in }
+#pose-content-row select { max-width:240px }
+#recent-results > p { grid-column:1/-1 }
+#pose-quick > p {grid-column:span 3; align-self:center}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="7" r="3.5"/><path d="M4 21v-2a8 8 0 0 1 16 0v2z"/></symbol><symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v11h-6v-7H9v7H3z"/></symbol><symbol id="i-pose" viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="m4 7 5 4h6l5-4M12 11v5m0 0-5 6m5-6 5 6"/></symbol><symbol id="i-history" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol><symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.5 5.5a5 5 0 0 0-7 0L12 7l-1.5-1.5a5 5 0 0 0-7 7l8.5 8 8.5-8a5 5 0 0 0 0-7z"/></symbol><symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M9 3v6m6 0v6m-6 0v6"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 17-1 4 4-1L20 7l-3-3zM15 6l3 3"/></symbol><symbol id="i-text" viewBox="0 0 24 24"><path d="M4 5h16M12 5v14m-4 0h8"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="15.5" cy="8.5" r="1.5"/><path d="m3 17 5-5 4 4 3-2 6 5"/></symbol><symbol id="i-layers" viewBox="0 0 24 24"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol><symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M10 3l2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3zM19 2v6m-3-3h6"/></symbol></svg>
+<div class="studio">
+<nav class="sidebar" aria-label="工作台导航">
+<div class="brand"><span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-user"></use></svg></span><span><strong>Character Studio</strong><small>AI 人物图像创作</small></span></div>
+<button type="button" id="tab-gen" class="nav-button on" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-home"></use></svg>创作工作台</button>
+<button type="button" id="nav-portrait" class="nav-button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-user"></use></svg>人像库</button>
+<button type="button" id="nav-pose" class="nav-button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pose"></use></svg>姿势库</button>
+<hr class="nav-rule"><button type="button" id="nav-history" class="nav-button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-history"></use></svg>生成历史</button>
+<button type="button" id="nav-favorites" class="nav-button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"></use></svg>我的收藏</button>
+<button type="button" id="tab-env" class="nav-button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-settings"></use></svg>环境配置</button>
+</nav>
+<div class="workspace">
+<div id="view-gen">
+<main>
+  <section class="editor">
+    <fieldset class="routes">
+      <legend class="sr-only">生成路线</legend>
+      <label data-route="t2i"><input type="radio" name="route" value="t2i"> <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-text"></use></svg>纯提示词</label>
+      <label data-route="edit"><input type="radio" name="route" value="edit"> <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-image"></use></svg>改图</label>
+      <label data-route="pose"><input type="radio" name="route" value="pose" checked> <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers"></use></svg>人物 + 姿势 + 提示词</label>
+    </fieldset>
+    <h1 id="route-title">人物 + 姿势 + 提示词</h1>
+    <p id="route-description" class="subtitle"></p>
+
+    <div class="reference-cards" id="reference-cards">
+      <section class="card reference-card" id="portrait-card">
+        <h2 class="card-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-user"></use></svg><span id="portrait-title">人物图</span></h2>
+        <div class="source-buttons">
+          <button type="button" id="browse-portraits">人像库</button>
+          <button type="button" id="upload-button">上传图片</button>
+        </div>
+        <div id="portrait-quick" class="reference-strip"></div>
+        <button id="drop" class="drop" type="button">拖入图片，或点击选择</button>
+        <input id="files" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <div id="thumbs" class="thumbs"></div>
+            <div id="ref-portrait-box" hidden>
+      <label>从人像库选人物
+        <input id="ref-portrait-search" placeholder="搜索人像名…">
+      </label>
+      <div id="ref-portrait-list" class="pose-list"></div>
+      <div class="hint">点击缩略图会替换当前人物主图。</div>
+    </div>
+
+
+      </section>
+      <section class="card reference-card" id="pose-card">
+        <h2 class="card-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pose"></use></svg>人物姿势</h2>
+        <div class="source-buttons" role="group" aria-label="姿势来源">
+          <button type="button" data-source="white" aria-pressed="true">白模</button>
+          <button type="button" data-source="vnccs" aria-pressed="false">VNCCS 314</button>
+        </div>
+        <select id="pose-source" hidden aria-label="姿势来源">
+          <option value="white">白模</option>
+          <option value="vnccs">VNCCS 314</option>
+        </select>
+        <div class="reference-strip" id="pose-quick"></div>
+        <p class="hint" id="selected-pose" aria-live="polite"></p>
+            <div id="pose-row" hidden>
+      <label>搜索姿势<input id="pose-search" placeholder="输入姿势名或标签过滤"></label>
+      <div id="pose-list" class="pose-list"></div>
+    </div>
+
+    <div id="ref-pose-box" hidden>
+      <label>搜索白模
+        <input id="ref-pose-search" placeholder="搜索姿势名，如 full_single / P001 / side">
+      </label>
+      <label>分类
+        <select id="ref-pose-family"><option value="">全部</option></select>
+      </label>
+      <div id="ref-pose-list" class="pose-list"></div>
+      <div class="hint">点击缩略图会自动填入为「姿势参考」；建议优先用 full_single（身材更自然）。</div>
+    </div>
+
+
+      </section>
+    </div>
+
+    <div id="prompt-input">
+      <label for="prompt" class="field-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edit"></use></svg>提示词</label>
+      <div class="prompt-box">
+        <textarea id="prompt" rows="4" placeholder="描述衣着、场景、光线或画面风格"></textarea>
+        <output id="prompt-length" aria-label="提示词字数">0 字</output>
+      </div>
+    </div>
+    <div id="pose-prompt-hint" class="hint" hidden></div>
+    <div id="route-hint" class="route-hint"></div>
+
+    <label id="prompt-lib-row">载入仓库提示词
+      <select id="prompt-lib"><option value="">— 选择提示词 —</option></select>
+    </label>
+    <div id="prompt-lib-note" class="hint">仓库提示词是 NSFW 内容，载入后可直接编辑。</div>
+
+        <div id="pose-content-row" hidden>
+      <label>内容快捷（填入提示词）
+        <select id="pose-content">
+          <option value="">不处理</option>
+          <option value="underwear">内衣</option>
+          <option value="lingerie">蕾丝内衣</option>
+          <option value="swimsuit">泳装</option>
+          <option value="naked">裸体</option>
+          <option value="formal">正装</option>
+        </select>
+      </label>
+    </div>
+
+
+    <div class="control-grid">
+      <div id="resolution-control">        <label><span class="field-title">分辨率</span>
+          <select id="res">
+            <option value="1184x1776">1184×1776（默认竖版）</option>
+            <option value="1152x1728">1152×1728</option>
+            <option value="1024x1024">1024×1024</option>
+            <option value="1024x1536">1024×1536</option>
+            <option value="1536x1024">1536×1024（横版）</option>
+            <option value="custom">自定义</option>
+          </select>
+        </label></div>
+      <div><span class="field-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers"></use></svg>生成数量</span><output id="generation-count">1 张</output></div>
+    </div>
+        <details id="adv" class="adv">
+      <summary>高级参数（路线①②）</summary>
+      <div class="adv-grid">
+        <label>LoRA<select id="lora"></select></label>
+        <label>LoRA 强度<input id="lora-strength" type="number" min="0" max="2" step="0.05"></label>
+        <label>步数<input id="steps" type="number" min="1" max="100"></label>
+        <label>CFG<input id="cfg" type="number" min="0" max="20" step="0.1"></label>
+
+        <label id="w-box" hidden>宽<input id="width" type="number" min="256" max="2048" step="16"></label>
+        <label id="h-box" hidden>高<input id="height" type="number" min="256" max="2048" step="16"></label>
+      </div>
+      <div class="adv-row">
+        <button id="adv-reset" type="button" class="jview">恢复推荐值</button>
+        <span id="adv-hint" class="hint"></span>
+      </div>
+    </details>
+
+
+    <details class="adv" id="platform-settings">
+      <summary>计算平台与任务设置</summary>
+      <div class="library-body">    <div class="plat-switch">
+      <button id="plat-vast" class="on">Vast</button>
+      <button id="plat-autodl">AutoDL</button>
+      <button id="poweroff" title="关闭当前平台实例">关机</button>
+    </div>
+
+    <div id="vast-box">
+      <label>实例 ID
+        <input id="instance" value="61382630">
+      </label>
+      <div id="instance-status" class="hint">—</div>
+    </div>
+
+    <div id="autodl-box" hidden>
+      <label>AutoDL 主机
+        <input id="autodl-host" placeholder="connect.westc.seetacloud.com">
+      </label>
+      <label>SSH 端口
+        <input id="autodl-port" type="number" placeholder="39085">
+      </label>
+      <button id="autodl-check" class="jview">检查连接</button>
+      <div id="autodl-status" class="hint">—</div>
+    </div>
+
+    <label>seed
+      <select id="seed-mode">
+        <option value="random">随机</option>
+        <option value="fixed">固定</option>
+      </select>
+    </label>
+    <input id="seed" type="number" placeholder="固定 seed 数值" hidden>
+
+    <label id="stop-label"><input id="stop" type="checkbox" checked style="width:auto"> 生完停止实例</label>
+    <div id="autodl-note" class="hint" hidden>AutoDL 没有 API Token，不能远程关机：出完图请去控制台手动关机</div>
+
+</div>
+    </details>
+    <div class="actions">
+      <button id="go" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-spark"></use></svg> 开始生成</button>
+      <span id="plan" class="hint"></span>
+    </div>
+
+
+
+  </section>
+
+  <aside class="card results" aria-labelledby="results-title">
+    <h2 id="results-title">生成结果</h2>
+    <div class="result-canvas">
+      <div id="result-empty" class="result-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-image"></use></svg><p>等待生成</p></div>
+      <button type="button" id="result-zoom" class="result-zoom" aria-label="查看大图" hidden><img id="result-image" alt="生成结果"></button>
+    </div>
+    <div class="result-controls">
+      <a id="result-download" download aria-disabled="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download"></use></svg> 下载</a>
+      <button type="button" id="result-favorite" aria-pressed="false" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"></use></svg> <span>收藏</span></button>
+    </div>
+    <div id="status" class="hint" role="status"></div>
+    <div class="jbar" id="status-bar" hidden><i></i></div>
+    <hr class="results-break">
+    <h3 id="recent-heading" tabindex="-1">最近生成</h3>
+    <div class="recent-strip" id="recent-results"></div>
+        <details class="history">
+      <summary id="hist-summary">📁 历史记录</summary>
+      <div id="job-list"></div>
+    </details>
+
+  </aside>
+</main>
+</div>
+<div id="view-env" hidden>
+  <main class="single">
+    <section>
+      <h1>环境配置</h1>
+      <label>实例 ID
+        <input id="env-instance" placeholder="如 61382630">
+      </label>
+      <div class="actions">
+        <button id="env-check">检查状态</button>
+        <button id="env-go">开始配置</button>
+        <span id="env-status" class="hint">自动开机 → 直连 HF 下载 → 装完自动停机（本来就在运行则不停）</span>
+      </div>
+      <div class="jbar" id="env-bar" hidden><i></i></div>
+      <div id="env-list"></div>
+      <pre id="env-log" hidden></pre>
+    </section>
+  </main>
+</div>
+
+</div>
+</div>
+<div id="lightbox" role="dialog" aria-label="图片预览" hidden>
+  <button id="lb-close" type="button" aria-label="关闭预览">×</button>
+  <div class="lb-box">
+    <div id="lb-title" class="hint"></div>
+    <div id="lb-grid"></div>
+  </div>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { files: [], inputs: {edit:null, pose:null}, whitePose:null, poseLabel:'', poses: {}, poseKey: null, loras: [], refPoses: [], refPortraits: [], polling: new Set(), byId: {} };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || body.detail || r.statusText);
+  return body;
+}
+
+const route = () => document.querySelector('input[name=route]:checked').value;
+const poseSource = () => ($('#pose-source') ? $('#pose-source').value : 'white');
+const submitRoute = () => (route() === 'pose' && poseSource() === 'vnccs') ? 'vnccs' : route();
+
+let platform = 'vast';
+try { platform = localStorage.getItem('imggen.platform') || 'vast'; } catch (e) { /* 忽略 */ }
+
+async function loadAutodlConfig() {
+  try {
+    const c = await api('api/autodl');
+    if (c.host) $('#autodl-host').value = c.host;
+    if (c.port) $('#autodl-port').value = c.port;
+  } catch (e) { /* 忽略 */ }
+}
+
+function saveAutodlConfig() {
+  const host = $('#autodl-host').value.trim();
+  const port = $('#autodl-port').value.trim();
+  if (!host || !port) return;
+  api('api/autodl', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host, port: Number(port) }),
+  }).catch(() => {});
+}
+
+async function checkAutodl() {
+  const el = $('#autodl-status');
+  el.textContent = '检查中…';
+  el.className = 'hint';
+  try {
+    const s = await api('api/autodl/status');
+    if (!s.ssh) {
+      el.textContent = `连接失败：${s.host}:${s.port}（确认实例已开机、端口正确）`;
+      el.className = 'hint failed';
+      return;
+    }
+    const extra = s.token ? '' : ' · 未配置 API Token，不能自动关机';
+    el.textContent = (s.comfy ? 'SSH 正常 · ComfyUI 已就绪'
+      : 'SSH 正常 · ComfyUI 未启动（提交任务会自动拉起）') + extra;
+    el.className = 'hint';
+  } catch (e) {
+    el.textContent = '检查失败：' + e.message;
+    el.className = 'hint failed';
+  }
+}
+
+async function powerOff() {
+  const ad = platform === 'autodl';
+  const target = ad ? 'AutoDL 实例' : `Vast 实例 ${$('#instance').value.trim() || '（未填 ID）'}`;
+  if (!confirm(`确定要关机吗？\n${target}\n\n正在运行的任务会中断。`)) return;
+  const btn = $('#poweroff');
+  btn.disabled = true;
+  btn.textContent = '关机中…';
+  try {
+    const body = ad ? { platform: 'autodl' }
+      : { platform: 'vast', instance_id: $('#instance').value.trim() };
+    const r = await api('api/power', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    $('#plan').textContent = r.message || '已关机';
+    if (ad) checkAutodl(); else checkInstance();
+  } catch (e) {
+    $('#plan').textContent = '关机失败：' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '关机';
+  }
+}
+
+function setPlatform(p) {
+  platform = p === 'autodl' ? 'autodl' : 'vast';
+  try { localStorage.setItem('imggen.platform', platform); } catch (e) { /* 忽略 */ }
+  $('#plat-vast').classList.toggle('on', platform === 'vast');
+  $('#plat-autodl').classList.toggle('on', platform === 'autodl');
+  $('#vast-box').hidden = platform !== 'vast';
+  $('#autodl-box').hidden = platform !== 'autodl';
+  const ad = platform === 'autodl';
+  document.querySelectorAll('label[data-route]').forEach(lab => {
+    const inp = lab.querySelector('input');
+    if (!inp) return;
+    inp.disabled = false;
+    lab.classList.remove('route-disabled');
+    lab.title = '';
+  });
+  $('#stop').disabled = ad;
+  $('#stop-label').title = ad ? 'AutoDL 需要手动关机' : '';
+  $('#autodl-note').hidden = !ad;
+  const envTab = $('#tab-env');
+  envTab.disabled = ad;
+  envTab.title = ad ? '环境配置仅用于 Vast 实例' : '';
+  if (ad) {
+    loadAutodlConfig().then(checkAutodl);
+  }
+  syncRouteUi();
+  updatePlan();
+  loadPoses(platform);
+  loadLoras();
+}
+
+
+
+function routeState() {
+  const current = route();
+  const prompts = promptLines().length;
+  if (current === 't2i') return {ok: prompts > 0, total: prompts, msg:'至少写一行提示词'};
+  if (!state.files.length) return {ok:false, total:0, msg:current === 'edit' ? '请上传 1 张图片' : '请上传或选取 1 张人物图'};
+  if (current === 'edit') return {ok:true, total:1, msg:''};
+  if (poseSource() === 'vnccs') {
+    return {ok:Boolean(state.poseKey), total:state.poseKey ? Math.max(prompts,1) : 0, msg:'请从 VNCCS 314 选择姿势'};
+  }
+  return {ok:Boolean(state.whitePose), total:state.whitePose ? 1 : 0, msg:'请从白模库选择姿势'};
+}
+
+function renderRouteHint() {
+  const st = routeState();
+  const hint = $('#route-hint');
+  if (!hint) return;
+  hint.innerHTML = (st.ok ? '<div class="ok">✓ 条件已满足</div>' : `<div class="warn">✗ ${st.msg}</div>`);
+}
+
+function syncRouteUi() {
+  const current = route();
+  const isPose = current === 'pose';
+  const isWhite = poseSource() === 'white';
+  const [title, description, placeholder] = routeCopy[current];
+  $('#route-title').textContent = title;
+  $('#route-description').textContent = description;
+  $('#prompt').placeholder = placeholder;
+  $('#prompt-input').hidden = current === 'edit';
+  $('#portrait-title').textContent = isPose ? '人物图' : '原图';
+  $('#reference-cards').hidden = current === 't2i';
+  $('#pose-card').hidden = !isPose;
+  $('#pose-row').hidden = !(isPose && !isWhite && libraryOpen.pose);
+  $('#ref-pose-box').hidden = !(isPose && isWhite && libraryOpen.pose);
+  $('#ref-portrait-box').hidden = !(isPose && libraryOpen.portrait);
+  $('#browse-portraits').hidden = !isPose;
+  $('#browse-portraits').setAttribute('aria-expanded', String(isPose && libraryOpen.portrait));
+  $('#portrait-quick').hidden = !isPose;
+  $('#pose-content-row').hidden = !(isPose && isWhite);
+  $('#drop').textContent = isPose ? '拖入 1 张人物图' : '拖入 1 张原图';
+  $('#pose-prompt-hint').hidden = !isPose;
+  $('#pose-prompt-hint').textContent = isWhite ? '可选。填入后会在姿势迁移完成后进行二次改图。' : '可选。用于描述场景或背景，每行对应一张。';
+  ['#adv','#resolution-control'].forEach(id => { $(id).hidden = isPose; });
+  ['#prompt-lib-row','#prompt-lib-note'].forEach(id => { $(id).hidden = current !== 't2i'; });
+  document.querySelectorAll('[data-source]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.source === poseSource()));
+  });
+  const input = state.inputs[current];
+  state.files = input ? [input.file] : [];
+  renderThumbs();
+  renderQuickPicks();
+  updatePlan();
+}
+
+function previewUrl(url, name) {
+  const grid = $('#lb-grid');
+  grid.innerHTML = '';
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  const img = document.createElement('img');
+  img.src = url;
+  a.appendChild(img);
+  grid.appendChild(a);
+  $('#lb-title').textContent = name || '';
+  $('#lightbox').hidden = false;
+}
+
+function renderThumbs() {
+  const box = $('#thumbs');
+  const input = state.inputs[route()];
+  box.replaceChildren();
+  if (!input) return;
+  const wrapper = document.createElement('div');
+  wrapper.className = 'thumb';
+  const img = new Image();
+  img.src = input.url;
+  img.alt = input.file.name;
+  const preview = document.createElement('button');
+  preview.type = 'button';
+  preview.className = 'thumb-preview';
+  preview.setAttribute('aria-label','预览已选图片');
+  preview.addEventListener('click', () => previewUrl(input.url, input.file.name));
+  preview.append(img);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'delbtn';
+  remove.textContent = '×';
+  remove.setAttribute('aria-label','移除已选图片');
+  remove.addEventListener('click', () => setInput(route(), null));
+  wrapper.append(preview, remove);
+  box.appendChild(wrapper);
+}
+
+const promptLines = () => $('#prompt').value.split('\n').map(s => s.trim()).filter(Boolean);
+
+function updatePlan() {
+  const st = routeState();
+  $('#plan').textContent = st.ok ? `本次将生成 ${st.total} 张` : (st.msg || '缺少条件');
+  $('#go').disabled = !st.ok || state.submitting;
+  $('#generation-count').textContent = st.total ? st.total + ' 张' : '—';
+  $('#prompt-length').textContent = $('#prompt').value.length + ' 字';
+  renderRouteHint();
+}
+
+async function checkInstance() {
+  const id = $('#instance').value.trim();
+  if (!id) return;
+  try {
+    const s = await api(`api/instance/${id}`);
+    if (s.error) throw new Error(s.error);
+    $('#instance-status').textContent = `${s.status} · ${s.gpu} · $${s.dph}/h`;
+    $('#instance-status').className = s.status === 'running' ? 'hint' : 'hint failed';
+  } catch (e) {
+    $('#instance-status').textContent = '查询失败：' + e.message;
+    $('#instance-status').className = 'hint failed';
+  }
+}
+
+function setResolution(w, h) {
+  const key = `${w}x${h}`;
+  const sel = $('#res');
+  const has = [...sel.options].some(o => o.value === key);
+  sel.value = has ? key : 'custom';
+  $('#width').value = w;
+  $('#height').value = h;
+  const custom = sel.value === 'custom';
+  $('#w-box').hidden = !custom;
+  $('#h-box').hidden = !custom;
+}
+
+function applyPreset() {
+  const p = state.loras.find(l => l.file === $('#lora').value) || state.loras[0];
+  if (!p) return;
+  $('#lora-strength').value = p.strength;
+  $('#steps').value = p.steps;
+  $('#cfg').value = p.cfg;
+  setResolution(p.width, p.height);
+  $('#adv-hint').textContent =
+    `推荐：强度 ${p.strength} · ${p.steps} 步 · cfg ${p.cfg} · ${p.width}×${p.height}`;
+}
+
+async function loadPromptLib() {
+  const sel = $('#prompt-lib');
+  try {
+    const r = await api('api/prompts');
+    (r.prompts || []).forEach(p => {
+      const o = document.createElement('option');
+      o.value = p.name;
+      o.textContent = p.title;
+      sel.appendChild(o);
+    });
+  } catch (e) { /* 忽略 */ }
+}
+
+async function loadRefPoses() {
+  try {
+    const r = await api('api/ref_poses');
+    state.refPoses = r.poses || [];
+  } catch (e) { state.refPoses = []; }
+  const sel = $('#ref-pose-family');
+  const families = [...new Set(state.refPoses.map(p => p.family))].sort();
+  sel.innerHTML = '<option value="">全部</option>';
+  families.forEach(f => {
+    const o = document.createElement('option');
+    o.value = f; o.textContent = f;
+    sel.appendChild(o);
+  });
+  renderRefPoses($('#ref-pose-search').value || '');
+  renderQuickPicks();
+}
+
+function renderRefPoses(filter) {
+  const box = $('#ref-pose-list');
+  if (!box) return;
+  box.innerHTML = '';
+  const f = filter.trim().toLowerCase();
+  const fam = $('#ref-pose-family').value;
+  for (const p of state.refPoses) {
+    if (fam && p.family !== fam) continue;
+    if (f && !p.label.toLowerCase().includes(f) && !p.family.toLowerCase().includes(f)) continue;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'pose-item' + (state.whitePose?.key === p.name ? ' sel' : '');
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = 'api/ref_pose_thumb/' + encodeURIComponent(p.name);
+    const lab = document.createElement('span');
+    lab.textContent = p.label;
+    row.appendChild(img);
+    row.appendChild(lab);
+    row.addEventListener('click', () => pickRefPose(p.name, row));
+    box.appendChild(row);
+  }
+}
+
+async function loadRefPortraits() {
+  try {
+    const r = await api('api/ref_portraits');
+    state.refPortraits = r.portraits || [];
+  } catch (e) { state.refPortraits = []; }
+  renderRefPortraits($('#ref-portrait-search').value || '');
+  renderQuickPicks();
+}
+
+function renderRefPortraits(filter) {
+  const box = $('#ref-portrait-list');
+  if (!box) return;
+  box.innerHTML = '';
+  const f = filter.trim().toLowerCase();
+  for (const p of state.refPortraits) {
+    if (f && !p.label.toLowerCase().includes(f)) continue;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'pose-item' + (state.inputs.pose?.key === p.name ? ' sel' : '');
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = 'api/ref_portrait_thumb/' + encodeURIComponent(p.name);
+    const lab = document.createElement('span');
+    lab.textContent = p.label;
+    row.appendChild(img);
+    row.appendChild(lab);
+    row.addEventListener('click', () => pickPortrait(p.name, row));
+    box.appendChild(row);
+  }
+}
+
+async function pickPortrait(name) {
+  const request = ++portraitRequest;
+  try {
+    const response = await fetch('api/ref_portrait_img/' + encodeURIComponent(name));
+    if (!response.ok) throw new Error('读取失败 ' + response.status);
+    const blob = await response.blob();
+    if (request !== portraitRequest || route() !== 'pose') return;
+    setInput('pose', new File([blob], name, {type:blob.type || 'image/webp'}), name);
+  } catch (error) {
+    if (request === portraitRequest) $('#plan').textContent = '载入人像失败：' + error.message;
+  }
+}
+
+async function pickRefPose(name) {
+  const request = ++whitePoseRequest;
+  try {
+    const response = await fetch('api/ref_pose_img/' + encodeURIComponent(name));
+    if (!response.ok) throw new Error('读取失败 ' + response.status);
+    const blob = await response.blob();
+    if (request !== whitePoseRequest || route() !== 'pose' || poseSource() !== 'white') return;
+    const pose = state.refPoses.find(item => item.name === name);
+    state.whitePose = {key:name, label:pose?.label || name, file:new File([blob], name, {type:blob.type || 'image/png'})};
+    syncLibrarySelection();
+    renderQuickPicks();
+    updatePlan();
+  } catch (error) {
+    if (request === whitePoseRequest) $('#plan').textContent = '载入白模失败：' + error.message;
+  }
+}
+
+async function loadLoras() {
+  const keep = $('#lora').value ||
+    'qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors';
+  const qs = new URLSearchParams({ platform });
+  if (platform === 'vast') qs.set('instance_id', $('#instance').value.trim());
+  let list = [];
+  try {
+    const r = await api('api/loras?' + qs);
+    list = r.loras || [];
+  } catch (e) { /* 忽略 */ }
+  state.loras = list;
+  const sel = $('#lora');
+  sel.innerHTML = '';
+  list.forEach(l => {
+    const o = document.createElement('option');
+    o.value = l.file;
+    o.textContent = l.label + (l.available === false ? '（实例上没有）' : '');
+    o.disabled = l.available === false;
+    sel.appendChild(o);
+  });
+  if ([...sel.options].some(o => o.value === keep && !o.disabled)) sel.value = keep;
+  applyPreset();
+}
+
+async function loadPoses(platformName) {
+  try {
+    const r = await api('api/poses?platform=' + encodeURIComponent(platformName || platform));
+    state.poses = r.groups || [];
+    const keys = new Set(state.poses.flatMap(g => (g.items || []).map(it => it.key)));
+    if (state.poseKey && !keys.has(state.poseKey)) state.poseKey = null;
+    if (r.error) $('#plan').textContent = '姿势库读取失败：' + r.error;
+  } catch (e) {
+    state.poses = [];
+  }
+  renderPoses($('#pose-search').value || '');
+  renderQuickPicks();
+}
+
+function renderPoses(filter) {
+  const box = $('#pose-list');
+  box.innerHTML = '';
+  const f = filter.trim().toLowerCase();
+  for (const g of state.poses) {
+    const hits = (g.items || []).filter(it =>
+      it.label.toLowerCase().includes(f) || it.key.toLowerCase().includes(f)
+      || (it.category || '').toLowerCase().includes(f));
+    if (!hits.length) continue;
+    const gh = document.createElement('div');
+    gh.className = 'pose-group';
+    gh.textContent = `${g.label}（${hits.length}）`;
+    box.appendChild(gh);
+    let lastCat = null;
+    hits.forEach(it => {
+      if (it.category && it.category !== lastCat) {
+        lastCat = it.category;
+        const ch = document.createElement('div');
+        ch.className = 'pose-cat';
+        ch.textContent = it.category;
+        box.appendChild(ch);
+      }
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'pose-item' + (state.poseKey === it.key ? ' sel' : '');
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      const thumb = vnccsThumb(it);
+      if (thumb) img.src = thumb;
+      else img.hidden = true;
+      const lab = document.createElement('span');
+      lab.textContent = it.label;
+      row.appendChild(img);
+      row.appendChild(lab);
+      row.addEventListener('click', () => selectVnccs(it));
+      box.appendChild(row);
+    });
+  }
+}
+
+async function submit() {
+  const r = route();
+  const ps = poseSource();
+  const sr = submitRoute();
+  const st = routeState();
+  if (state.submitting) return;
+  if (!st.ok) { $('#plan').textContent = st.msg; return; }
+  const fd = new FormData();
+  fd.append('platform', platform);
+  if (platform === 'autodl') {
+    saveAutodlConfig();
+    fd.append('autodl_host', $('#autodl-host').value.trim());
+    fd.append('autodl_port', $('#autodl-port').value.trim());
+  } else {
+    fd.append('instance_id', $('#instance').value.trim());
+  }
+  fd.append('route', sr);
+  if (r === 't2i' || r === 'edit') {
+    fd.append('lora', $('#lora').value);
+    fd.append('lora_strength', $('#lora-strength').value);
+    fd.append('steps', $('#steps').value);
+    fd.append('cfg', $('#cfg').value);
+    fd.append('width', $('#width').value);
+    fd.append('height', $('#height').value);
+  }
+  if (r !== 'pose' || ps === 'vnccs') {
+    fd.append('prompt_text', r === 'edit' ? EDIT_PROMPT : $('#prompt').value);
+  }
+  fd.append('seed_mode', $('#seed-mode').value);
+  if ($('#seed-mode').value === 'fixed') fd.append('seed', $('#seed').value);
+  fd.append('stop_after', $('#stop').checked ? 'true' : 'false');
+  if (r === 'pose') {
+    if (ps === 'vnccs') {
+      if (!state.poseKey) { $('#plan').textContent = '请先选姿势'; return; }
+      fd.append('pose', state.poseKey);
+    } else {
+      const content = $('#prompt').value.trim();
+      if (content) fd.append('post_content', content);
+    }
+  }
+
+  const files = r === 't2i' ? [] : state.files.slice();
+  if (r === 'pose' && ps === 'white') files.push(state.whitePose.file);
+  files.forEach(f => fd.append('images', f));
+
+  try { localStorage.setItem('imggen.instance', $('#instance').value.trim()); } catch (e) { /* 忽略 */ }
+  state.submitting = true;
+  $('#go').disabled = true;
+  $('#plan').textContent = '提交中…';
+  try {
+    const res = await api('api/jobs', { method: 'POST', body: fd });
+    $('#plan').textContent = `已提交，共 ${res.total} 张`;
+    state.currentJob = {
+      id: res.job_id, status: 'queued', created: new Date().toISOString(),
+      done: 0, total: res.total, error: null,
+    };
+    focusedResult = '';
+    setCollection(false);
+    renderStatus(state.currentJob);
+    poll(res.job_id);
+  } catch (e) {
+    $('#plan').textContent = '提交失败：' + e.message;
+  } finally {
+    state.submitting = false;
+    $('#go').disabled = !routeState().ok;
+  }
+}
+
+function jobCard(job) {
+  state.byId[job.id] = job;
+  renderGallery();
+  return job.status;
+}
+
+function renderGallery() {
+  const jobs = Object.values(state.byId)
+    .sort((a,b) => String(b.created || '').localeCompare(String(a.created || '')));
+  const results = jobs.flatMap(job => (job.items || [])
+    .filter(item => item.status === 'done' && item.file)
+    .map(item => ({file:item.file, job:job.id})));
+  const recent = $('#recent-results');
+  const history = $('#job-list');
+  recent.replaceChildren();
+  history.replaceChildren();
+  const shown = collectionOnly ? results.filter(result => favorites.has(result.file)) : results;
+  const latest = state.currentJob;
+  const activeJob = latest && ['queued','running'].includes(latest.status);
+  const currentResults = latest ? shown.filter(result => result.job === latest.id) : [];
+  const chosen = shown.find(result => result.file === focusedResult) || currentResults[0] ||
+    (collectionOnly || !activeJob ? shown[0] : undefined);
+  showResult(chosen, activeJob);
+  for (const result of shown.slice(0, 4)) recent.appendChild(resultThumb(result, chosen));
+  for (const result of shown) {
+    const button = resultThumb(result, chosen);
+    const link = document.createElement('a');
+    link.href = outputUrl(result.file);
+    link.append(button.firstChild);
+    link.title = result.job + ' · 在结果区查看';
+    link.addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      focusedResult = result.file;
+      renderGallery();
+      $('#result-zoom').focus();
+    });
+    history.appendChild(link);
+  }
+  $('#recent-heading').textContent = collectionOnly ? '我的收藏' : '最近生成';
+  $('#hist-summary').textContent = (collectionOnly ? '收藏列表' : '生成历史') + '（' + shown.length + ' 张）';
+  if (!shown.length) {
+    const note = document.createElement('p');
+    note.className = 'hint';
+    note.textContent = collectionOnly ? '暂无收藏' : '暂无生成记录';
+    recent.appendChild(note);
+  }
+}
+
+function openJob(id) {
+  const job = state.byId[id];
+  if (!job) return;
+  const grid = $('#lb-grid');
+  grid.innerHTML = '';
+  (job.items || []).forEach(it => {
+    if (it.status !== 'done' || !it.file) return;
+    const a = document.createElement('a');
+    a.href = 'out/' + it.file;
+    a.target = '_blank';
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = 'out/' + it.file;
+    a.appendChild(img);
+    grid.appendChild(a);
+  });
+  $('#lb-title').textContent = id;
+  $('#lightbox').hidden = false;
+}
+
+function closeLb() {
+  $('#lightbox').hidden = true;
+  $('#lb-grid').innerHTML = '';
+}
+
+$('#lb-close').addEventListener('click', closeLb);
+$('#lightbox').addEventListener('click', e => { if (e.target.id === 'lightbox') closeLb(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#lightbox').hidden) closeLb(); });
+
+function fmtElapsed(created) {
+  const t = new Date(created).getTime();
+  if (!t) return '';
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+}
+
+function avgSeconds() {
+  const durs = [];
+  Object.values(state.byId).forEach(j => (j.items || []).forEach(it => {
+    if (!it.started_at || !it.finished_at) return;
+    const d = (new Date(it.finished_at) - new Date(it.started_at)) / 1000;
+    if (d > 3 && d < 1800) durs.push(d);
+  }));
+  if (!durs.length) return 60;
+  return durs.reduce((a, b) => a + b, 0) / durs.length;
+}
+
+function renderStatus(job) {
+  const el = $('#status');
+  const bar = $('#status-bar');
+  if (!el) return;
+  if (!job) { el.textContent = ''; bar.hidden = true; return; }
+  const elapsed = fmtElapsed(job.created);
+  const avg = avgSeconds();
+  const tag = job.platform === 'autodl' ? ' · AutoDL' : '';
+  if (job.status === 'queued') {
+    el.textContent = `⏳ 排队中${tag} · ${job.id}`;
+    el.className = 'hint';
+    bar.hidden = true;
+  } else if (job.status === 'running') {
+    const expected = Math.max(10, avg * (job.total || 1));
+    const secs = Math.max(0, (Date.now() - new Date(job.created).getTime()) / 1000);
+    const pct = Math.min(97, Math.max(3, (secs / expected) * 100));
+    const eta = Math.max(0, Math.round(expected - secs));
+    el.textContent = `⏳ 生成中${tag} · ${job.id} · 已用 ${elapsed} · 完成 ${job.done}/${job.total}`
+      + ` · 预计还需 ${eta} 秒（均值 ${Math.round(avg)} 秒/张）`;
+    el.className = 'hint';
+    bar.hidden = false;
+    bar.querySelector('i').style.width = pct + '%';
+    bar.querySelector('i').style.background = '#3a7afe';
+  } else if (job.status === 'done') {
+    el.textContent = `✅ 完成${tag} · ${job.id} · ${job.done}/${job.total} · 用时 ${elapsed}`
+      + ` · 均值 ${Math.round(avg)} 秒/张`;
+    el.className = 'hint';
+    bar.hidden = false;
+    bar.querySelector('i').style.width = '100%';
+    bar.querySelector('i').style.background = '#3a7afe';
+  } else {
+    el.textContent = `❌ 失败${tag} · ${job.id} · ${job.error || ''}`;
+    el.className = 'hint failed';
+    bar.hidden = false;
+    bar.querySelector('i').style.width = '100%';
+    bar.querySelector('i').style.background = '#a33';
+  }
+}
+
+function poll(id) {
+  if (state.polling.has(id)) return;
+  state.polling.add(id);
+  const tick = async () => {
+    try {
+      const job = await api(`api/jobs/${id}`);
+      state.currentJob = job;
+      renderStatus(job);
+      const status = jobCard(job);
+      if (['done', 'failed'].includes(status)) { state.polling.delete(id); return; }
+    } catch (e) { /* 下一轮重试 */ }
+    setTimeout(tick, 2500);
+  };
+  tick();
+}
+
+setInterval(() => {
+  if (state.currentJob && ['queued', 'running'].includes(state.currentJob.status)) {
+    renderStatus(state.currentJob);
+  }
+}, 1000);
+
+$('#instance').addEventListener('change', () => { checkInstance(); loadLoras(); });
+$('#lora').addEventListener('change', applyPreset);
+$('#res').addEventListener('change', () => {
+  const v = $('#res').value;
+  const custom = v === 'custom';
+  $('#w-box').hidden = !custom;
+  $('#h-box').hidden = !custom;
+  if (!custom) {
+    const [w, h] = v.split('x');
+    $('#width').value = w;
+    $('#height').value = h;
+  }
+});
+$('#adv-reset').addEventListener('click', applyPreset);
+$('#prompt-lib').addEventListener('change', async () => {
+  const name = $('#prompt-lib').value;
+  if (!name) return;
+  const ta = $('#prompt');
+  if (ta.value.trim() && !confirm('输入框已有内容，确定用仓库提示词覆盖吗？')) {
+    $('#prompt-lib').value = '';
+    return;
+  }
+  try {
+    const r = await api('api/prompts/' + encodeURIComponent(name));
+    ta.value = r.text || '';
+    updatePlan();
+  } catch (e) {
+    $('#plan').textContent = '载入提示词失败：' + e.message;
+  }
+});
+$('#width').addEventListener('input', () => { $('#res').value = 'custom'; });
+$('#height').addEventListener('input', () => { $('#res').value = 'custom'; });
+$('#plat-vast').addEventListener('click', () => setPlatform('vast'));
+$('#plat-autodl').addEventListener('click', () => setPlatform('autodl'));
+$('#poweroff').addEventListener('click', powerOff);
+$('#autodl-check').addEventListener('click', () => { saveAutodlConfig(); checkAutodl(); });
+['#autodl-host', '#autodl-port'].forEach(sel =>
+  $(sel).addEventListener('change', () => { saveAutodlConfig(); checkAutodl(); }));
+$('#drop').addEventListener('click', () => { if (route() !== 't2i') $('#files').click(); });
+$('#drop').addEventListener('dragover', e => { e.preventDefault(); $('#drop').classList.add('over'); });
+$('#drop').addEventListener('dragleave', () => $('#drop').classList.remove('over'));
+function addFiles(files) {
+  const target = route();
+  if (target === 't2i') return false;
+  const image = [...files].find(file => /^image\/(png|jpeg|webp)$/.test(file?.type || ''));
+  if (!image) {
+    $('#plan').textContent = '请选择 PNG、JPEG 或 WebP 图片';
+    return false;
+  }
+  setInput(target, image);
+  return true;
+}
+
+async function filesFromDrop(e) {
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) return files;
+  // 从别的页面拖图片进来时没有 File，只有 URL：自己抓回来
+  const url = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain')).trim();
+  if (url && /^file:/i.test(url)) {
+    $('#plan').textContent = 'VSCode 等编辑器拖入的是本地路径，浏览器不允许读取；请从文件管理器拖，或点上方区域选择文件';
+    return [];
+  }
+  if (url && /^https?:\/\//.test(url)) {
+    try {
+      const r = await fetch(url.trim());
+      const blob = await r.blob();
+      if (!blob.type.startsWith('image/')) return [];
+      return [new File([blob], (url.split('/').pop() || 'dragged.png').split('?')[0],
+                       { type: blob.type })];
+    } catch (err) {
+      $('#plan').textContent = '拖入的图片读取失败（跨域或需要登录）';
+      return [];
+    }
+  }
+  return [];
+}
+
+$('#drop').addEventListener('drop', async e => {
+  e.preventDefault();
+  e.stopPropagation();
+  $('#drop').classList.remove('over');
+  addFiles(await filesFromDrop(e));
+});
+$('#files').addEventListener('change', e => {
+  addFiles(e.target.files);
+  e.target.value = '';
+});
+
+// 整页都能拖入（拖到 drop 区域以外也能识别）
+document.addEventListener('dragover', e => {
+  if ($('#view-gen').hidden) return;
+  e.preventDefault();
+});
+document.addEventListener('drop', async e => {
+  if ($('#view-gen').hidden || (e.target.closest && e.target.closest('#drop'))) return;
+  e.preventDefault();
+  addFiles(await filesFromDrop(e));
+});
+document.querySelectorAll('input[name=route]').forEach(el => el.addEventListener('change', () => {
+  syncRouteUi(); updatePlan();
+}));
+$('#prompt').addEventListener('input', updatePlan);
+$('#seed-mode').addEventListener('change', () => { $('#seed').hidden = $('#seed-mode').value !== 'fixed'; });
+$('#pose-search').addEventListener('input', e => renderPoses(e.target.value));
+$('#ref-pose-search').addEventListener('input', e => renderRefPoses(e.target.value));
+$('#ref-pose-family').addEventListener('change', () => renderRefPoses($('#ref-pose-search').value || ''));
+$('#ref-portrait-search').addEventListener('input', e => renderRefPortraits(e.target.value));
+const CONTENT_PHRASES = {
+  underwear: 'wearing underwear',
+  lingerie: 'wearing lace lingerie',
+  swimsuit: 'wearing a swimsuit',
+  naked: 'nude, naked, no clothes',
+  formal: 'wearing a formal suit',
+};
+$('#pose-source').addEventListener('change', () => { syncRouteUi(); updatePlan(); });
+$('#pose-content').addEventListener('change', () => {
+  const v = CONTENT_PHRASES[$('#pose-content').value];
+  if (v) { $('#prompt').value = v; updatePlan(); }
+});
+$('#go').addEventListener('click', submit);
+
+async function loadJobs() {
+  try {
+    const list = await api('api/jobs');
+    list.forEach(job => { state.byId[job.id] = job; });
+    renderGallery();
+    list.forEach(j => {
+      if (['queued', 'running'].includes(j.status)) poll(j.id);
+    });
+    if (list.length) {
+      state.currentJob = list[0];
+      renderStatus(list[0]);
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+// ---------- 环境配置 ----------
+async function startEnv() {
+  const instance = $('#env-instance').value.trim();
+  if (!instance) { $('#env-status').textContent = '请先填实例 ID'; return; }
+  try { localStorage.setItem('imggen.envInstance', instance); } catch (e) { /* 忽略 */ }
+  $('#env-go').disabled = true;
+  $('#env-status').textContent = '提交中…';
+  try {
+    const r = await api('api/env/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instance_id: instance,
+        conn_id: $('#env-conn') ? $('#env-conn').value.trim() : '47289',
+      }),
+    });
+    $('#env-log').hidden = false;
+    $('#env-log').textContent = '';
+    $('#env-bar').hidden = false;
+    loadEnvJobs();
+    pollEnv(r.job_id);
+  } catch (e) {
+    $('#env-status').textContent = '失败：' + e.message;
+    $('#env-go').disabled = false;
+  }
+}
+
+function pollEnv(id) {
+  const tick = async () => {
+    try {
+      const j = await api('api/env/jobs/' + id);
+      const phases = { '开机安装': 40, '完成': 100 };
+      const pct = phases[j.phase] ?? (j.status === 'done' ? 100 : 5);
+      $('#env-bar i').style.width = pct + '%';
+      $('#env-status').textContent = `${j.phase || j.status}` + (j.error ? ' · ' + j.error : '');
+      const log = $('#env-log');
+      log.textContent = (j.log || []).join('\n');
+      log.scrollTop = log.scrollHeight;
+      if (['done', 'failed', 'stopped', 'interrupted'].includes(j.status)) {
+        $('#env-go').disabled = false;
+        setTimeout(loadEnvJobs, 800);
+        return;
+      }
+    } catch (e) { /* 下轮重试 */ }
+    setTimeout(tick, 3000);
+  };
+  tick();
+}
+
+function renderEnvList(list) {
+  const box = $('#env-list');
+  if (!box) return;
+  box.innerHTML = '';
+  list.filter(j => ['queued', 'running', 'done', 'failed'].includes(j.status)).slice(0, 5).forEach(j => {
+    const row = document.createElement('div');
+    row.className = 'env-row';
+    const s = document.createElement('span');
+    s.textContent = `${j.id} · ${j.instance} · ${j.status}${j.phase ? ' · ' + j.phase : ''}`;
+    row.appendChild(s);
+    if (['queued', 'running'].includes(j.status)) {
+      const b = document.createElement('button');
+      b.textContent = '停止';
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await api(`api/env/jobs/${j.id}/stop`, { method: 'POST' }); } catch (e) { /* 忽略 */ }
+        loadEnvJobs();
+      };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  });
+}
+
+async function loadEnvJobs() {
+  try {
+    const list = await api('api/env/jobs');
+    renderEnvList(list);
+    const active = list.find(j => ['queued', 'running'].includes(j.status));
+    if (active) {
+      $('#env-log').hidden = false;
+      $('#env-bar').hidden = false;
+      $('#env-go').disabled = true;
+      $('#env-status').textContent = `${active.phase || active.status}（${active.instance}）`;
+      pollEnv(active.id);
+    } else {
+      $('#env-go').disabled = false;
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+async function checkEnv() {
+  const id = $('#env-instance').value.trim();
+  if (!id) { $('#env-status').textContent = '请先填实例 ID'; return; }
+  $('#env-check').disabled = true;
+  $('#env-status').textContent = '检查中…';
+  try {
+    const r = await api('api/env/inspect/' + id);
+    const box = $('#env-list');
+    box.innerHTML = '';
+    if (r.error) { $('#env-status').textContent = r.error; return; }
+    if (r.note) {
+      $('#env-status').textContent = r.note;
+    } else {
+      $('#env-status').textContent = r.ready ? '✅ 环境完整，无需重装' : '⚠️ 环境不完整，可以点开始配置补齐';
+    }
+    (r.items || []).forEach(it => {
+      const row = document.createElement('div');
+      row.className = 'env-row';
+      const l = document.createElement('span');
+      l.textContent = `${it.ok ? '✅' : '❌'} ${it.name}`;
+      const d = document.createElement('span');
+      d.textContent = it.detail || '';
+      row.appendChild(l);
+      row.appendChild(d);
+      box.appendChild(row);
+    });
+  } catch (e) {
+    $('#env-status').textContent = '检查失败：' + e.message;
+  } finally {
+    $('#env-check').disabled = false;
+  }
+}
+
+$('#env-check').addEventListener('click', checkEnv);
+$('#env-go').addEventListener('click', startEnv);
+
+function showTab(name) {
+  $('#view-gen').hidden = name !== 'gen';
+  $('#view-env').hidden = name !== 'env';
+  $('#tab-gen').classList.toggle('on', name === 'gen');
+  $('#tab-env').classList.toggle('on', name === 'env');
+  $('#tab-gen').setAttribute('aria-current', name === 'gen' ? 'page' : 'false');
+  $('#tab-env').setAttribute('aria-current', name === 'env' ? 'page' : 'false');
+}
+$('#tab-gen').addEventListener('click', () => showTab('gen'));
+$('#tab-env').addEventListener('click', () => showTab('env'));
+loadEnvJobs();
+
+function rememberInstance(el, key) {
+  if (!el) return;
+  try {
+    const v = localStorage.getItem(key);
+    if (v) el.value = v;
+  } catch (e) { /* 隐私模式忽略 */ }
+  el.addEventListener('change', () => {
+    try { localStorage.setItem(key, el.value.trim()); } catch (e) { /* 忽略 */ }
+  });
+}
+const EDIT_PROMPT = 'Replace the existing outfit with a navy jacket over a plain white shirt and dark trousers. Keep the person fully dressed and preserve facial identity, pose, background, framing, and lighting.';
+const routeCopy = {
+  t2i:['纯提示词', '用文字描述你想生成的画面。', '描述主体、场景、光线与画面风格，每行一张'],
+  edit:['改图', '上传一张原图，自动换成深蓝外套、白衬衫和深色长裤。', ''],
+  pose:['人物 + 姿势 + 提示词', '选择一张人物图和一个姿势，可用提示词补充内容或场景。', '描述衣着、场景、光线或画面风格'],
+};
+const libraryOpen = {portrait:false, pose:false};
+let portraitRequest = 0;
+let whitePoseRequest = 0;
+let focusedResult = '';
+let displayedResult;
+let collectionOnly = false;
+let favorites = new Set();
+try { favorites = new Set(JSON.parse(localStorage.getItem('imggen.favorites') || '[]')); } catch {}
+
+function setInput(target, file, key) {
+  if (target === 'pose') portraitRequest++;
+  const previous = state.inputs[target];
+  if (previous) {
+    if (!$('#lightbox').hidden) closeLb();
+    URL.revokeObjectURL(previous.url);
+  }
+  state.inputs[target] = file ? {file,key,url:URL.createObjectURL(file)} : null;
+  state.files = file ? [file] : [];
+  renderThumbs();
+  syncLibrarySelection();
+  renderQuickPicks();
+  updatePlan();
+}
+
+function syncLibrarySelection() {
+  renderRefPortraits($('#ref-portrait-search').value);
+  renderRefPoses($('#ref-pose-search').value);
+}
+
+function selectVnccs(item) {
+  state.poseKey = item.key;
+  state.poseLabel = item.label;
+  renderPoses($('#pose-search').value);
+  renderQuickPicks();
+  updatePlan();
+}
+
+const vastPosePreviews = {
+  'local_user_poses/uncategorized/standing':'Standing',
+  'local_user_poses/uncategorized/standing_hand_on_hip':'Standing Hand on Hip',
+  'local_user_poses/uncategorized/walking_profile':'Walking profile',
+};
+
+function vnccsThumb(item) {
+  const cachedName = vastPosePreviews[item.key];
+  const thumb = item.thumb || (cachedName && {repo:'local_user_poses', cat:'Uncategorized', name:cachedName, local:true});
+  if (!thumb) return '';
+  const {repo, cat, name, local} = thumb;
+  return 'api/pose_thumb?' + new URLSearchParams({repo,cat,name,local:local ? '1' : '0'});
+}
+
+function renderQuickPicks() {
+  const white = poseSource() === 'white';
+  const portraits = state.refPortraits.slice(0,3).map(item => ({
+    label:item.label, selected:item.name === state.inputs.pose?.key,
+    url:'api/ref_portrait_thumb/' + encodeURIComponent(item.name),
+    pick:() => pickPortrait(item.name),
+  }));
+  const available = state.refPoses.filter(item => item.family === 'full_single' && /_front\./.test(item.name));
+  const poses = white ? (available.length ? available : state.refPoses).slice(0,3).map(item => ({
+    label:item.label, selected:item.name === state.whitePose?.key,
+    url:'api/ref_pose_thumb/' + encodeURIComponent(item.name),
+    pick:() => pickRefPose(item.name),
+  })) : (Array.isArray(state.poses) ? state.poses : []).flatMap(group => group.items || []).filter(item => vnccsThumb(item)).slice(0,3).map(item => ({
+    label:item.label, selected:item.key === state.poseKey, url:vnccsThumb(item),
+    pick:() => selectVnccs(item),
+  }));
+  const chosen = white ? state.whitePose?.label : state.poseKey && state.poseLabel;
+  $('#selected-pose').textContent = chosen ? '已选姿势：' + chosen : '';
+  renderStrip($('#portrait-quick'), portraits, 'portrait');
+  renderStrip($('#pose-quick'), poses, 'pose');
+  if (!white && !poses.length) {
+    const note = document.createElement('p');
+    note.className = 'hint';
+    note.textContent = '在完整姿势库中查看当前平台可选的姿势。';
+    $('#pose-quick').append(note);
+  }
+}
+
+function renderStrip(strip, items, kind) {
+  const previews = items.map(item => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'quick-item';
+    button.title = item.label;
+    button.setAttribute('aria-label',item.label);
+    button.setAttribute('aria-pressed',String(item.selected));
+    const img = new Image();
+    img.alt = '';
+    img.src = item.url;
+    button.append(img);
+    button.addEventListener('click', item.pick);
+    return button;
+  });
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'library-toggle';
+  more.textContent = libraryOpen[kind] ? '收起' : '更多';
+  more.setAttribute('aria-expanded',String(libraryOpen[kind]));
+  more.addEventListener('click', () => toggleLibrary(kind));
+  strip.replaceChildren(...previews, more);
+}
+
+function toggleLibrary(kind, open = !libraryOpen[kind]) {
+  if (route() !== 'pose') $('input[name=route][value=pose]').checked = true;
+  libraryOpen[kind] = open;
+  syncRouteUi();
+  if (open) {
+    const search = kind === 'portrait' ? '#ref-portrait-search' :
+      poseSource() === 'white' ? '#ref-pose-search' : '#pose-search';
+    $(search).focus();
+  } else {
+    $(kind === 'portrait' ? '#portrait-quick .library-toggle' : '#pose-quick .library-toggle').focus();
+  }
+}
+
+function outputUrl(file) {
+  return 'out/' + file.split('/').map(encodeURIComponent).join('/');
+}
+
+function resultThumb(result, chosen) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('aria-label','查看生成结果 ' + result.file.split('/').pop());
+  button.setAttribute('aria-pressed',String(result.file === chosen?.file));
+  const img = new Image();
+  img.src = outputUrl(result.file);
+  img.alt = '生成结果缩略图';
+  img.loading = 'lazy';
+  button.appendChild(img);
+  button.addEventListener('click', () => {
+    focusedResult = result.file;
+    renderGallery();
+    $('#result-zoom').focus();
+  });
+  return button;
+}
+
+function showResult(result, activeJob) {
+  displayedResult = result;
+  const zoom = $('#result-zoom');
+  const download = $('#result-download');
+  const favorite = $('#result-favorite');
+  zoom.hidden = !result;
+  $('#result-empty').hidden = Boolean(result);
+  $('#result-empty p').textContent = collectionOnly ? '暂无收藏' : activeJob ? '正在等待任务结果' : '等待生成';
+  favorite.disabled = !result;
+  favorite.setAttribute('aria-pressed',String(Boolean(result && favorites.has(result.file))));
+  favorite.querySelector('span').textContent = result && favorites.has(result.file) ? '已收藏' : '收藏';
+  if (result) {
+    $('#result-image').src = outputUrl(result.file);
+    download.href = outputUrl(result.file);
+    download.setAttribute('aria-disabled','false');
+  } else {
+    $('#result-image').removeAttribute('src');
+    download.removeAttribute('href');
+    download.setAttribute('aria-disabled','true');
+  }
+}
+
+function setCollection(enabled) {
+  collectionOnly = enabled;
+  focusedResult = '';
+  $('#nav-favorites').classList.toggle('on',enabled);
+  renderGallery();
+}
+
+$('#upload-button').addEventListener('click', () => $('#files').click());
+$('#browse-portraits').addEventListener('click', () => toggleLibrary('portrait'));
+document.querySelectorAll('[data-source]').forEach(button => button.addEventListener('click', () => {
+  $('#pose-source').value = button.dataset.source;
+  syncRouteUi();
+}));
+$('#nav-portrait').addEventListener('click', () => { showTab('gen'); toggleLibrary('portrait',true); });
+$('#nav-pose').addEventListener('click', () => { showTab('gen'); toggleLibrary('pose',true); });
+$('#nav-history').addEventListener('click', () => {
+  showTab('gen');
+  setCollection(false);
+  $('.history').open = true;
+  $('#hist-summary').focus();
+});
+$('#nav-favorites').addEventListener('click', () => {
+  showTab('gen');
+  setCollection(!collectionOnly);
+  $('#recent-heading').focus();
+});
+$('#result-zoom').addEventListener('click', () => {
+  if (displayedResult) previewUrl(outputUrl(displayedResult.file), displayedResult.job);
+});
+$('#result-favorite').addEventListener('click', () => {
+  if (!displayedResult) return;
+  const {file} = displayedResult;
+  if (favorites.has(file)) favorites.delete(file);
+  else favorites.add(file);
+  try { localStorage.setItem('imggen.favorites',JSON.stringify([...favorites])); } catch {}
+  renderGallery();
+  if ($('#result-favorite').disabled) $('#recent-heading').focus();
+});
+
+rememberInstance($('#instance'), 'imggen.instance');
+rememberInstance($('#env-instance'), 'imggen.envInstance');
+
+setPlatform(platform);
+if (platform === 'vast') checkInstance();
+loadPromptLib();
+loadRefPoses();
+loadRefPortraits();
+loadJobs();
+</script>
+</body>
+</html>

@@ -31,10 +31,12 @@ from pathlib import Path
 from flask import Flask, Response, abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.security import safe_join
 
+import account_mail
 from user_system import (SESSION_COOKIE, UserStore, adult_access_for, can_access_job,
                          can_remove_watermark, client_ip, create_admin_blueprint,
-                         create_auth_blueprint, job_credit_cost, material_visible,
+                         create_auth_blueprint, csrf_required, job_credit_cost, material_visible,
                          oauth_enabled_providers)
+from nowpay import ImageQuotaStore, NowPayClient, NowPayError, PointsTopUpStore, REQUEST_ID as NOWPAY_REQUEST_ID
 from watermark import STILL_IMAGE_FORMATS, WATERMARK_VERSION, add_watermark
 
 try:  # 输入图传输前压缩（Pillow 缺失时自动跳过）
@@ -137,6 +139,7 @@ LORA = "qwen2_1-femaledVaginus-nsfw-v1.3-fine.safetensors"
 # LoRA 显示名不与文件名挂钩：文件名要匹配远端磁盘（不能改），
 # 但对用户展示的名字可以中性化。用「功能 + 版本」描述，
 # 不写具体内容指向，也不写推广名。
+TURBO_IMAGE_LORA = "chatrlabs-omni-turbo-4step-fp32.safetensors"
 LORA_PRESETS = [
     {"file": LORA,
      "label": "人像 v1.3 · 标准", "strength": 1.0, "cfg": 2.5,
@@ -153,7 +156,7 @@ LORA_PRESETS = [
     {"file": "qwen21-nsfw-image-edit.safetensors", "manual": False,
      "label": "图像编辑 v1（改图用）", "strength": 0.8, "cfg": 2.5,
      "width": 1184, "height": 1776, "steps": 20},
-    {"file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
+    {"file": TURBO_IMAGE_LORA,
      "label": "加速 4 步（仅人像 B）", "strength": 1.0, "cfg": 1.0,
      "width": 1184, "height": 1776, "steps": 4, "sampler": "euler", "scheduler": "simple",
      "model": "chatr"},
@@ -193,15 +196,12 @@ MINIMAX_VIDEO_STEPS = {"448p": (3,), "544p": (4, 8)}
 VIDEO_SIZES = {
     "448p": {"landscape": (800, 448), "portrait": (448, 800), "square": (576, 576)},
     "544p": {"landscape": (960, 544), "portrait": (544, 960), "square": (704, 704)},
-    "480p": {"landscape": (832, 480), "portrait": (480, 832), "square": (640, 640)},
-    "560p": {"landscape": (936, 560), "portrait": (560, 936), "square": (768, 768)},
-    "720p": {"landscape": (1280, 720), "portrait": (720, 1280), "square": (960, 960)},
 }
-VIDEO_MODELS = {
-    "14b": {"label": "Wan 2.2 14B（官方）", "fps": 16, "steps": 8, "cfg": 1.0},
-    "turbowan": {"label": "TurboWan 2.2（试用）", "fps": 16, "steps": 4, "cfg": 1.0},
-    "minimax": {"label": "MiniMax H3 · Sulphur‑3（试用）", "fps": 24, "steps": 8, "cfg": 1.0},
-}
+MINIMAX_VIDEO_FPS = 24
+MINIMAX_VIDEO_CFG = 1.0
+MINIMAX_REMOTE_PY = "/root/.venvs/artcat-minimax/bin/python"
+MINIMAX_REMOTE_WORKER = "/root/autodl-fs/tools/run_sulphur_i2v.py"
+
 
 FACESWAP_PROMPT = """[Task]
 Head swap: replace the entire head of the person in Image 1 with the entire head of the person in Image 2.
@@ -320,7 +320,7 @@ COMFY_WAIT = int(os.environ.get("COMFY_WAIT", "180"))
 COMFY_RESTORE_WAIT = int(os.environ.get("COMFY_RESTORE_WAIT", "900"))
 AUTODL_COMFY = "/root/ComfyUI"
 AUTODL_VNCCS_LIB = "/root/ComfyUI/custom_nodes/ComfyUI_VNCCS_Utils/PoseLibrary"
-AUTODL_FILE = APP_DIR / "data" / "autodl.json"
+AUTODL_FILE = Path(os.environ.get("AUTODL_CONFIG_FILE") or (APP_DIR / "data" / "autodl.json"))
 AUTODL_DEFAULT = {
     "host": os.environ.get("BACKEND_HOST") or os.environ.get("AUTODL_HOST", ""),
     "port": int(os.environ.get("BACKEND_PORT") or os.environ.get("AUTODL_PORT") or 0),
@@ -347,6 +347,23 @@ USER_STORE.init_db()
 app.extensions["user_store"] = USER_STORE
 app.register_blueprint(create_auth_blueprint(USER_STORE))
 app.register_blueprint(create_admin_blueprint(USER_STORE))
+NOWPAY_STORE = ImageQuotaStore(USER_STORE.connect)
+NOWPAY_STORE.init_db()
+try:
+    NOWPAY = NowPayClient.from_env()
+except (ImportError, OSError, KeyError, ValueError):
+    app.logger.error("Vibe Pay is enabled but its server configuration could not be loaded")
+    NOWPAY = None
+NOWPAY_POINTS = None
+NOWPAY_POINTS_STORE = None
+_points_product_id = os.environ.get("NOWPAY_POINTS_PRODUCT_ID", "").strip()
+if _points_product_id and NOWPAY is not None:
+    if _points_product_id == NOWPAY.product_id:
+        app.logger.error("Vibe Pay points and legacy products must have different IDs")
+    else:
+        NOWPAY_POINTS = NowPayClient.from_env(product_id=_points_product_id, quota_unit="POINT")
+        NOWPAY_POINTS_STORE = PointsTopUpStore(USER_STORE)
+        NOWPAY_POINTS_STORE.init_db()
 
 _STORAGE_CACHE: dict[int, tuple[float, dict]] = {}
 _STORAGE_CACHE_LOCK = threading.Lock()
@@ -487,6 +504,162 @@ def _require_login():
     g.user = user
     return None
 
+
+def _nowpay_error(exc):
+    if exc.status >= 500:
+        app.logger.warning("Vibe Pay request could not be completed (%s)", exc.code)
+    return jsonify({"error": str(exc), "code": exc.code}), exc.status
+
+
+@app.get("/api/account/credits")
+def api_account_credits():
+    kind = request.args.get("kind", "all")
+    before = request.args.get("before", type=int)
+    if kind not in ("all", "recharge") or ("before" in request.args and (before is None or not 0 < before < 2**63)):
+        return jsonify({"error": "无效的记录筛选"}), 400
+    where = ["user_id=?"]
+    params = [g.user["id"]]
+    if kind == "recharge":
+        where.append("reason='nowpay_points'")
+    if before is not None:
+        where.append("id<?")
+        params.append(before)
+    with contextlib.closing(USER_STORE.connect()) as con:
+        rows = con.execute(
+            "SELECT id, delta, balance_after, reason, created_at FROM credit_ledger WHERE "
+            + " AND ".join(where) + " ORDER BY id DESC LIMIT 31", params).fetchall()
+    return jsonify({"entries": [dict(row) for row in rows[:30]],
+                    "next_before": rows[29]["id"] if len(rows) > 30 else None}), 200, {"Cache-Control": "no-store", "Vary": "Cookie"}
+
+
+@app.get("/api/nowpay/config")
+def api_nowpay_config():
+    return jsonify({"enabled": (NOWPAY_POINTS is not None or NOWPAY is not None)
+                               and g.user.get("status") == "active",
+                    "unit": "POINT" if NOWPAY_POINTS is not None else "COUNT",
+                    "legacy_enabled": NOWPAY is not None})
+
+
+@app.get("/api/nowpay")
+def api_nowpay_info():
+    checkout = NOWPAY_POINTS or NOWPAY
+    if checkout is None or g.user.get("status") != "active":
+        return jsonify({"error": "生图次数包暂不可用"}), 404
+    user_id = g.user["id"]
+    balance_only = request.args.get("balance_only") == "1"
+    legacy = NOWPAY
+    if legacy is not None:
+        try:
+            NOWPAY_STORE.refresh_pending(user_id, legacy)
+        except NowPayError as exc:
+            if exc.code not in ("consume_pending", "consume_failed", "CONSUME_REQUEST_NOT_FOUND"):
+                app.logger.warning("Vibe Pay consumption status unavailable (%s)", exc.code)
+    data = {"remaining": None, "available_locally": NOWPAY_STORE.available(user_id),
+            "unit": "POINT" if NOWPAY_POINTS is not None else "COUNT",
+            "credits": g.user["credits"],
+            "requires_email_verification": not bool(g.user.get("email_verified_at")),
+            "status": None, "options": []}
+    if not balance_only or NOWPAY_POINTS is None:
+        try:
+            data["remaining"] = checkout.balance(user_id)
+        except NowPayError as exc:
+            app.logger.warning("Vibe Pay balance unavailable (%s)", exc.code)
+    if not balance_only:
+        try:
+            data.update(_nowpay_catalog(checkout))
+        except NowPayError as exc:
+            app.logger.warning("Vibe Pay catalog unavailable (%s)", exc.code)
+    if NOWPAY_POINTS is not None:
+        data["legacy_remaining"] = 0
+        if legacy is not None:
+            try:
+                data["legacy_remaining"] = legacy.balance(user_id)
+            except NowPayError:
+                data["legacy_remaining"] = None
+    return jsonify(data)
+
+
+_NOWPAY_CATALOG_LOCK = threading.Lock()
+_NOWPAY_CATALOG_TTL = 60
+_NOWPAY_CATALOG_FALLBACK = 240
+_NOWPAY_CATALOG_TRANSIENT = {"gateway_unknown", "SYSTEM_ERROR", "isp.unknow-error", "20000"}
+_nowpay_catalog_snapshot = None
+
+
+def _nowpay_catalog(checkout, *, allow_fallback=False):
+    global _nowpay_catalog_snapshot
+    with _NOWPAY_CATALOG_LOCK:
+        snapshot = _nowpay_catalog_snapshot
+        if snapshot is not None and snapshot[0] is not checkout:
+            snapshot = None
+        if snapshot is not None and snapshot[1] > time.monotonic():
+            return snapshot[2]
+        try:
+            data = checkout.catalog()
+        except NowPayError as exc:
+            if exc.code not in _NOWPAY_CATALOG_TRANSIENT:
+                raise
+            if allow_fallback and snapshot is not None and snapshot[1] + _NOWPAY_CATALOG_FALLBACK > time.monotonic():
+                app.logger.warning("Vibe Pay catalog refresh failed (%s), displaying last confirmed tiers", exc.code)
+                return {**snapshot[2], "catalog_stale": True}
+            data = checkout.catalog()
+        _nowpay_catalog_snapshot = (checkout, time.monotonic() + _NOWPAY_CATALOG_TTL, data)
+        return data
+
+
+@app.get("/api/nowpay/catalog")
+def api_nowpay_catalog():
+    checkout = NOWPAY_POINTS or NOWPAY
+    if checkout is None or g.user.get("status") != "active":
+        return jsonify({"error": "充值暂不可用"}), 404
+    try:
+        return jsonify({**_nowpay_catalog(checkout, allow_fallback=True), "unit": "POINT" if NOWPAY_POINTS else "COUNT",
+                        "requires_email_verification": not bool(g.user.get("email_verified_at"))})
+    except NowPayError as exc:
+        if exc.code in _NOWPAY_CATALOG_TRANSIENT:
+            return _nowpay_error(NowPayError(exc.code, "暂时无法加载充值档位，请点击刷新余额和档位。"))
+        return _nowpay_error(exc)
+
+
+@app.post("/api/nowpay/purchase")
+@csrf_required
+def api_nowpay_purchase():
+    checkout = NOWPAY_POINTS or NOWPAY
+    if checkout is None or g.user.get("status") != "active":
+        return jsonify({"error": "生图次数包暂不可用"}), 404
+    if not g.user.get("email_verified_at"):
+        return jsonify({"error": "购买前请先验证邮箱", "code": "email_unverified"}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "无效的购买请求"}), 400
+    sku_id, request_id = data.get("sku_id"), data.get("request_id")
+    if (not isinstance(sku_id, str) or not 0 < len(sku_id) <= 32
+            or not isinstance(request_id, str) or not NOWPAY_REQUEST_ID.fullmatch(request_id)):
+        return jsonify({"error": "无效的购买档位或请求编号"}), 400
+    try:
+        if not any(option["sku_id"] == sku_id for option in _nowpay_catalog(checkout)["options"]):
+            raise NowPayError("sku_unavailable", "该档位当前不可购买，请刷新", 409)
+        user_id = g.user["id"]
+        NOWPAY_STORE.remember_purchase(user_id, request_id, sku_id)
+        return jsonify(checkout.purchase(user_id, sku_id, request_id))
+    except NowPayError as exc:
+        return _nowpay_error(exc)
+
+
+@app.post("/api/nowpay/claim-points")
+@csrf_required
+def api_nowpay_claim_points():
+    if NOWPAY_POINTS is None or g.user.get("status") != "active":
+        return jsonify({"error": "积分充值暂不可用"}), 404
+    if not g.user.get("email_verified_at"):
+        return jsonify({"error": "领取充值积分前请先验证邮箱", "code": "email_unverified"}), 403
+    user_id = g.user["id"]
+    try:
+        added = NOWPAY_POINTS_STORE.claim(NOWPAY_POINTS, user_id)
+    except NowPayError as exc:
+        return _nowpay_error(exc)
+    return jsonify({"added": added, "credits": USER_STORE.get_user(user_id)["credits"]})
+
 def _adult_access() -> bool:
     """能否看无审查内容。**会员 + 已确认 18+**，管理员恒放行。
 
@@ -567,8 +740,7 @@ def _generation_execution_order(key: tuple[str, str]) -> list[dict]:
         return queued
     before, deferred = [], []
     for job in queued[:last_image + 1]:
-        is_minimax = job.get("route") == "i2v" and (job.get("params") or {}).get("video_model") == "minimax"
-        (deferred if is_minimax else before).append(job)
+        (deferred if job.get("route") == "i2v" else before).append(job)
     return before + deferred + queued[last_image + 1:]
 
 
@@ -585,6 +757,37 @@ def _enqueue_generation(job: dict) -> None:
         _save_jobs()
     if start_dispatcher:
         threading.Thread(target=_dispatch_generations, args=(key,), daemon=True).start()
+
+
+def _image_credit_rate(params: dict) -> int:
+    """定价以实际底模、LoRA 和步数为准。"""
+    if params.get("model") == QWEN_MODELS["chatr"][1] and params.get("lora") == TURBO_IMAGE_LORA:
+        steps = params["steps"]
+        if steps <= 3:
+            return 1
+        if steps == 4:
+            return 2
+    return 3
+
+
+def _enqueue_with_credits(job: dict, video_seconds: float = 0):
+    route = job["route"]
+    if route != "i2v":
+        job["credits_per_image"] = _image_credit_rate(job["params"])
+    cost = job_credit_cost(route, job["total"], video_seconds,
+                           image_unit_cost=job.get("credits_per_image", 1))
+    owner_id, job_id = job["owner_id"], job["id"]
+    if not USER_STORE.reserve_credits(owner_id, cost, job_id):
+        return jsonify({"error": "积分不足"}), 402
+    job["credits_charged"] = cost
+    job["credits_refunded"] = False
+    try:
+        _enqueue_generation(job)
+    except Exception:  # noqa: BLE001
+        USER_STORE.refund_credits(owner_id, cost, job_id)
+        job["credits_refunded"] = True
+        return jsonify({"error": "任务入队失败，积分已返还"}), 500
+    return None
 
 
 def _dispatch_generations(key: tuple[str, str]) -> None:
@@ -764,6 +967,11 @@ def _flush_jobs() -> None:
                         and _job.get("credits_charged") and not _job.get("credits_refunded")):
                     amount = int(_job.get("credits_charged") or 0)
                     owner = _job.get("owner_id")
+                    image_rate = _job.get("credits_per_image")
+                    if image_rate:
+                        delivered = sum(item.get("status") == "done" and bool(item.get("file"))
+                                        for item in _job.get("items", ()))
+                        amount -= delivered * image_rate
                     if amount > 0 and owner:
                         USER_STORE.refund_credits(owner, amount, _job.get("id"))
                     _job["credits_refunded"] = True
@@ -771,6 +979,13 @@ def _flush_jobs() -> None:
             hot_payload = json.dumps(hot, ensure_ascii=False)
             cold_ids = frozenset(cold)
             need_cold = _JOBS_ARCHIVE_STATE["ids"] != cold_ids
+            settled_jobs = [
+                (sum(item.get("status") == "done" and bool(item.get("file"))
+                     for item in job["items"]), job["id"])
+                for job in JOBS.values()
+                if job.get("nowpay_image") and not job.get("nowpay_settled")
+                and job.get("status") in ("done", "failed", "canceled")
+            ]
             cold_payload = json.dumps(cold, ensure_ascii=False) if need_cold else None
         try:
             _write_json_atomic(JOBS_FILE, hot_payload)
@@ -778,7 +993,18 @@ def _flush_jobs() -> None:
                 _write_json_atomic(JOBS_ARCHIVE_FILE, cold_payload)
                 _JOBS_ARCHIVE_STATE["ids"] = cold_ids
         except Exception:  # noqa: BLE001
-            pass
+            return
+        if settled_jobs:
+            try:
+                NOWPAY_STORE.settle_jobs(settled_jobs)
+            except sqlite3.Error:
+                app.logger.exception("Unable to finalize Vibe Pay image quotas")
+                _save_jobs()
+            else:
+                with JOBS_LOCK:
+                    for _, job_id in settled_jobs:
+                        if job_id in JOBS:
+                            JOBS[job_id]["nowpay_settled"] = True
 
 def _save_jobs(force: bool = False) -> None:
     """标记需要落盘，合并写入。
@@ -866,6 +1092,8 @@ def _load_jobs() -> None:
             _JOBS_ARCHIVE_STATE["ids"] = frozenset(cold) if isinstance(cold, dict) else frozenset()
         except Exception:  # noqa: BLE001
             _JOBS_ARCHIVE_STATE["ids"] = None
+    for job in NOWPAY_STORE.pending_jobs():
+        JOBS.setdefault(job["id"], job)
     owner = _default_owner_id()
     if owner:
         for job in JOBS.values():
@@ -1156,7 +1384,7 @@ def autodl_power_off() -> str:
                 "（uuid 以 pro- 开头），普通容器实例不支持 API 关机")
         if len(rows) > 1:
             raise RuntimeError(f"账号下有 {len(rows)} 台实例，无法确定关哪台；"
-                               "请在 data/autodl.json 里指定 uuid")
+                               "请在后端配置中指定 uuid")
         inst_uuid = str(rows[0].get("uuid") or rows[0].get("instance_uuid") or "")
         if not inst_uuid:
             raise RuntimeError("实例列表里没有 uuid 字段，无法关机")
@@ -1842,33 +2070,23 @@ def build_command(route: str, job_id: str, idx: int, item: dict, seed: int,
     batch_arg = f" --batch {batch}" if batch > 1 and route in ("t2i", "compose_none") else ""
 
     if route == "i2v":
-        vw = p.get("width") or 832
-        vh = p.get("height") or 480
-        length = p.get("length") or 49
-        vsteps = p.get("steps") or 20
-        varch = p.get("video_model") or "14b"
-        if varch in ("turbowan", "minimax"):
-            turbo = "/root/autodl-tmp/bench-i2v-20261205/venv/bin/python"
-            worker = "run_sulphur_i2v.py" if varch == "minimax" else "run_turbowan_i2v.py"
-            wrapper = "/root/autodl-fs/tools/" + worker
-            step_arg = f" --steps {int(vsteps)} --frames {int(p.get('length') or 73)}" if varch == "minimax" else ""
-            image_arg = f" --image {q(item['image'])}" if item.get("image") else ""
-            end_arg = f" --end-image {q(item['end_image'])}" if varch == "minimax" and item.get("end_image") else ""
-            video_prompt = item["prompt"]
-            if varch == "minimax" and item.get("negative"):
-                video_prompt += "\n\nAvoid: " + item["negative"]
-            return (f"{mk} test -x {turbo} && COMFYUI_URL={comfy_url} {turbo} {wrapper}"
-                    f"{image_arg}{end_arg} --prompt {q(video_prompt)}"
-                    f" --out {root}/out/{idx:02d}.webm --width {vw} --height {vh}"
-                    f" --seed {seed}{step_arg} --cancel-file {q(root + '/.cancel')}")
-        vfps = VIDEO_MODELS.get(varch, VIDEO_MODELS["14b"])["fps"]
-        neg_arg = f" --negative {q(item['negative'])}" if item.get("negative") else ""
+        if p.get("video_model") not in (None, "minimax"):
+            raise ValueError("当前仅支持 MiniMax H3 视频生成")
+        default_width, default_height = VIDEO_SIZES["448p"]["landscape"]
+        vw = p.get("width") or default_width
+        vh = p.get("height") or default_height
+        vsteps = int(p.get("steps") or MINIMAX_VIDEO_STEPS["448p"][0])
+        frames = int(p.get("length") or 73)
+        image_arg = f" --image {q(item['image'])}" if item.get("image") else ""
         end_arg = f" --end-image {q(item['end_image'])}" if item.get("end_image") else ""
-        return (f"{mk} {py} scripts/run_wan_i2v.py --image {q(item['image'])}"
-                f" --prompt {q(item['prompt'])} --out {root}/out/{idx:02d}.webm"
-                f" --name {name} --width {vw} --height {vh} --length {length}"
-                f" --steps {vsteps} --cfg {cfg} --seed {seed} --timeout 1800"
-                f" --architecture {varch} --fps {vfps} --cancel-file {q(root + '/.cancel')}{neg_arg}{end_arg}")
+        video_prompt = item["prompt"]
+        if item.get("negative"):
+            video_prompt += "\n\nAvoid: " + item["negative"]
+        runner = q(MINIMAX_REMOTE_PY)
+        return (f"{mk} test -x {runner} && COMFYUI_URL={comfy_url} {runner} {q(MINIMAX_REMOTE_WORKER)}"
+                f"{image_arg}{end_arg} --prompt {q(video_prompt)}"
+                f" --out {root}/out/{idx:02d}.webm --width {vw} --height {vh}"
+                f" --seed {seed} --steps {vsteps} --frames {frames} --cancel-file {q(root + '/.cancel')}")
     if route == "t2i":
         return (f"{mk} {py} scripts/qwen_pose_test.py --mode t2i --name {name}"
                 f" --prompt {q(item['prompt'])} --seed {seed} --out {out}"
@@ -1887,20 +2105,28 @@ def build_command(route: str, job_id: str, idx: int, item: dict, seed: int,
                 f" --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}"
                 f"{size_args}"
                 f"{lora_arg}{model_arg}")
+    # The specialized workflows use their script defaults unless the Turbo LoRA was selected.
+    pose_sampling = ""
+    if lora_raw == TURBO_IMAGE_LORA and (route == "faceswap" or
+                                         (route == "compose_both" and item.get("smart_pose"))):
+        pose_sampling = f" --steps {steps} --cfg {cfg} --sampler {sampler} --scheduler {scheduler}{lora_arg}"
     if route == "faceswap":
         return (f"{mk} {py} scripts/run_pose_transfer.py"
                 f" --pose-ref {q(item['pose_ref'])} --char {q(item['image'])}"
-                f" --prompt {q(item.get('prompt') or _faceswap_prompt())} --seed {seed} --out {out} --name {name}{model_arg}")
+                f" --prompt {q(item.get('prompt') or _faceswap_prompt())} --seed {seed} --out {out} --name {name}"
+                f"{model_arg}{pose_sampling}")
     if route == "compose_both":
         negative = item.get("negative")
-        neg_arg = f" --negative={q(negative)} --cfg {COMPOSE_BOTH_NEGATIVE_CFG}" if negative else ""
+        neg_arg = f" --negative={q(negative)}" if negative else ""
+        if negative and not pose_sampling:
+            neg_arg += f" --cfg {COMPOSE_BOTH_NEGATIVE_CFG}"
         prompt = item["prompt"] if item.get("smart_pose") else pose_transfer_prompt(
             item.get("prompt", ""), item.get("identity_label", ""), item.get("pose_label", ""))
         outfit_arg = f" --outfit-ref {q(item['outfit_ref'])}" if item.get("outfit_ref") else ""
         return (f"{mk} {py} scripts/run_pose_transfer.py"
                 f" --pose-ref {q(item['pose_ref'])} --char {q(item['image'])}"
                 f" --prompt {q(prompt)}"
-                f" --seed {seed} --out {out} --name {name}{model_arg}{neg_arg}{outfit_arg}")
+                f" --seed {seed} --out {out} --name {name}{model_arg}{pose_sampling}{neg_arg}{outfit_arg}")
     if route == "compose_reference":
         prompt = item["prompt"]
         references = [(number, item[key]) for number, key in enumerate(("image", "pose_ref", "outfit_ref"), 1)
@@ -2351,13 +2577,13 @@ def run_item(job: dict, idx: int, item: dict, seed: int, host: str, port: int,
                 raise InterruptedError("生成任务已取消")
             GENERATION_WORKERS[job_id] = (host, port, comfy_dir)
     command_params = job.get("params") or {}
-    trial = job["route"] == "i2v" and command_params.get("video_model") in ("turbowan", "minimax")
+    is_video = job["route"] == "i2v"
     try:
         rc, out = _run_detached(
             host, port,
             build_command(job["route"], job_id, idx, item, seed, comfy_url, py,
                           comfy_dir, vnccs_lib, params=command_params),
-            root, timeout=1380 if trial else TIMEOUT, job=job)
+            root, timeout=1380 if is_video else TIMEOUT, job=job)
     finally:
         if interruptible:
             with JOBS_LOCK:
@@ -2995,7 +3221,15 @@ def _ref_item_visible(it: dict) -> bool:
 
 def _ref_item_editable(it: dict) -> bool:
     return bool(g.user.get("role") == "admin" or (
-        it.get("owner_id") is not None and it.get("owner_id") == g.user.get("id")))
+        it.get("visibility", "public") != "public"
+        and it.get("owner_id") is not None and it.get("owner_id") == g.user.get("id")))
+
+
+def _ref_access_fields(it: dict) -> dict:
+    public = it.get("owner_id") is None or it.get("visibility", "public") == "public"
+    return {"library_scope": "public" if public else "personal",
+            "can_edit": _ref_item_editable(it),
+            "is_mine": it.get("owner_id") == g.user.get("id")}
 
 
 @app.get("/api/ref_poses")
@@ -3032,6 +3266,7 @@ def api_ref_poses():
                 "pose_prompt": guidance.get("pose_prompt", ""),
                 "scene_prompt": guidance.get("scene_prompt", ""),
                 "outfit_prompt": guidance.get("outfit_prompt", ""),
+                **_ref_access_fields(it),
             })
     cats = sorted({r["category"] for r in rows if r["category"]})
     return jsonify({"poses": rows, "categories": cats})
@@ -3204,6 +3439,7 @@ def api_ref_portraits():
                 "hair": it.get("发长") or "未标注",
                 "hairstyle": it.get("发型名称") or "",
                 "hot": bool(it.get("热门")),
+                **_ref_access_fields(it),
             })
     rows.sort(key=lambda r: (not r["hot"], r["label"]))
     cats = sorted({r["category"] for r in rows})
@@ -3382,7 +3618,8 @@ def _prompt_review_fields(m: dict) -> dict:
         "status": status,
         "owner_id": owner,
         "is_mine": mine,
-        "can_edit": bool(is_admin or mine),
+        "can_edit": _prompt_entry_editable(m),
+        "library_scope": "public" if status == "approved" and m.get("visibility", "public") == "public" else "personal",
         "can_submit": bool(mine and status in PROMPT_REVIEWABLE),
         "review_note": m.get("review_note") or "",
         "submitted_at": m.get("submitted_at") or "",
@@ -3395,7 +3632,8 @@ def _prompt_review_fields(m: dict) -> dict:
 
 def _prompt_entry_editable(m: dict) -> bool:
     return bool(g.user.get("role") == "admin" or (
-        m.get("owner_id") is not None and m.get("owner_id") == g.user.get("id")))
+        not (_prompt_status(m) == "approved" and m.get("visibility", "public") == "public")
+        and m.get("owner_id") is not None and m.get("owner_id") == g.user.get("id")))
 
 
 def _adult_ok_for(meta: dict, title: str = "", category: str = "") -> bool:
@@ -3476,7 +3714,7 @@ def api_prompt_save():
             return jsonify({"error": "同名提示词已存在，请换个文件名"}), 409
         meta = _read_prompt_meta()
         old_entry = meta.get(name, {})
-        if old_entry and not _prompt_entry_editable(old_entry):
+        if (p.exists() or old_entry) and not _prompt_entry_editable(old_entry):
             return jsonify({"error": "无权修改该提示词"}), 403
         entry = {**old_entry, "title": title, "category": category, "description": description}
         if not old_entry:
@@ -4046,6 +4284,18 @@ def api_studio_create():
     if quota_err:
         return quota_err
     mode = request.form.get("mode", "compose").strip()
+    use_nowpay = request.form.get("payment") == "nowpay"
+    nowpay_request_id = request.form.get("nowpay_request_id", "")
+    if use_nowpay and mode == "i2v":
+        return jsonify({"error": "生图次数仅适用于图片任务"}), 400
+    if use_nowpay and request.headers.get("X-CSRF-Token") != USER_STORE.csrf_from_session(
+        request.cookies.get(SESSION_COOKIE, "")
+    ):
+        return jsonify({"error": "CSRF 校验失败"}), 403
+    if use_nowpay and NOWPAY is None:
+        return jsonify({"error": "生图次数包暂不可用"}), 503
+    if use_nowpay and not NOWPAY_REQUEST_ID.fullmatch(nowpay_request_id):
+        return jsonify({"error": "无效的生图请求编号"}), 400
     generic = mode == "compose" and request.form.get("reference_layout") == "generic"
     prompt = (request.form.get("prompt") or "").strip()[:2000]
     prompt_template = (request.form.get("prompt_template") or "").strip()[:300]
@@ -4059,48 +4309,34 @@ def api_studio_create():
     end_label = (request.form.get("end_label") or "").strip()[:200]
     ratio = request.form.get("ratio", "3:4").strip()
     width, height = STUDIO_RATIOS.get(ratio, STUDIO_RATIOS["3:4"])
-    requested_video_size = (request.form.get("video_size") or "").strip()
-    video_size = requested_video_size or "480p"
-    if video_size not in VIDEO_SIZES:
-        video_size = "480p"
-    video_orient = (request.form.get("orientation") or "auto").strip()
-    if video_orient not in ("auto", "landscape", "portrait", "square"):
-        video_orient = "auto"
-    video_model = (request.form.get("video_model") or ("turbowan" if mode == "i2v" else "14b")).strip()
-    if mode == "i2v" and video_model not in ("turbowan", "minimax"):
-        return jsonify({"error": "请刷新工作台并选择 TurboWan 2.2"}), 400
-    if video_model not in VIDEO_MODELS:
-        video_model = "14b"
-    try:
-        video_seconds = int(float(request.form.get("duration") or 3))
-    except (TypeError, ValueError, OverflowError):
-        video_seconds = 3
-    video_seconds = max(1, min(8, video_seconds))
-    if mode == "i2v" and video_model in ("turbowan", "minimax"):
-        if video_model == "minimax":
-            video_size = requested_video_size or "544p"
-            if video_size not in MINIMAX_VIDEO_STEPS:
-                return jsonify({"error": "MiniMax 支持 448p 或 544p"}), 400
-            requested_duration = (request.form.get("duration") or "3").strip()
-            try:
-                video_seconds = float(requested_duration)
-            except ValueError:
-                video_seconds = 0
-            if not 1 <= video_seconds <= 5:
-                return jsonify({"error": "请输入 1 到 5 秒的单段时长"}), 400
-        else:
-            video_size = "720p"
-            video_seconds = 3
-    video_length = video_seconds * VIDEO_MODELS[video_model]["fps"] + 1
-    if mode == "i2v" and video_model == "minimax":
-        target_frames = video_seconds * VIDEO_MODELS[video_model]["fps"]
+    video_meta = {}
+    requested_seconds = 0.0
+    if mode == "i2v":
+        video_model = (request.form.get("video_model") or "").strip() or "minimax"
+        if video_model != "minimax":
+            return jsonify({"error": "当前仅支持 MiniMax H3 视频生成"}), 400
+        video_size = (request.form.get("video_size") or "").strip() or "448p"
+        if video_size not in MINIMAX_VIDEO_STEPS:
+            return jsonify({"error": "MiniMax 支持 448p 或 544p"}), 400
+        video_orient = (request.form.get("orientation") or "auto").strip()
+        if video_orient not in ("auto", "landscape", "portrait", "square"):
+            video_orient = "auto"
+        try:
+            requested_seconds = float(request.form.get("duration") or "3")
+        except ValueError:
+            requested_seconds = 0.0
+        if not 1 <= requested_seconds <= 5:
+            return jsonify({"error": "请输入 1 到 5 秒的单段时长"}), 400
+        target_frames = requested_seconds * MINIMAX_VIDEO_FPS
         video_length = 5 + 17 * int((target_frames - 5) / 17 + 0.5)
-        video_seconds = round(video_length / VIDEO_MODELS[video_model]["fps"], 2)
+        video_seconds = round(video_length / MINIMAX_VIDEO_FPS, 2)
+        video_meta = {"video_size": video_size, "duration": video_seconds,
+                      "length": video_length, "video_model": video_model}
     try:
         count = max(1, min(4, int(request.form.get("count", "1"))))
     except ValueError:
         count = 1
-    lora = (request.form.get("lora") or LORA).strip()
+    lora = (request.form.get("lora") or ("none" if mode == "i2v" else LORA)).strip()
     if lora == "none":
         lora_file = ""
         lora_preset = {"strength": 1.0, "cfg": DEFAULT_CFG, "steps": DEFAULT_STEPS}
@@ -4142,6 +4378,20 @@ def api_studio_create():
     if platform == "autodl":
         cfg = autodl_config()
         instance_id = f"{cfg['host']}:{cfg['port']}"
+        try:
+            rc, _, _ = _ssh(cfg["host"], cfg["port"], "true", timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            rc = 1
+        if rc:
+            if use_nowpay:
+                # A retry after a lost response may already have been queued while the GPU was online.
+                with JOBS_LOCK:
+                    previous = next((job["id"] for job in JOBS.values()
+                                     if job.get("owner_id") == g.user["id"]
+                                     and job.get("nowpay_request_id") == nowpay_request_id), None)
+                if previous:
+                    return jsonify({"job_id": previous})
+            return jsonify({"error": "GPU 离线，任务未加入队列", "code": "gpu_offline"}), 503
     else:
         instance_id = (request.form.get("instance_id") or "").strip()
         if not instance_id:
@@ -4182,8 +4432,8 @@ def api_studio_create():
     if mode == "i2v":
         if platform != "autodl":
             return jsonify({"error": "视频生成需要可用的后端实例"}), 400
-        if not source and (end_image or video_model != "minimax"):
-            return jsonify({"error": "使用尾帧前请先上传首帧图" if end_image else "请上传视频首帧图"}), 400
+        if not source and end_image:
+            return jsonify({"error": "使用尾帧前请先上传首帧图"}), 400
         if not prompt:
             return jsonify({"error": "请输入视频提示词"}), 400
         route = "i2v"
@@ -4198,25 +4448,18 @@ def api_studio_create():
                 orient = "portrait" if sh > sw else "landscape"
             except Exception:  # noqa: BLE001
                 orient = "landscape"
-        video_orient = orient
+        video_meta["orientation"] = orient
         width, height = VIDEO_SIZES[video_size][orient]
-        if video_model in ("turbowan", "minimax"):
-            if video_model == "turbowan" and (end_image or negative):
-                return jsonify({"error": "当前视频模型不支持这项参数"}), 400
-            steps = VIDEO_MODELS[video_model]["steps"]
-            if video_model == "minimax":
-                allowed_steps = MINIMAX_VIDEO_STEPS[video_size]
-                try:
-                    steps = int(request.form.get("steps") or allowed_steps[-1])
-                except ValueError:
-                    steps = 0
-                if steps not in allowed_steps:
-                    return jsonify({"error": "448p 支持 3 步，544p 支持 4 或 8 步"}), 400
-                if video_length != 73 and steps == 8:
-                    return jsonify({"error": "544p／8 步目前仅支持 3 秒"}), 400
-        else:
-            steps = int(_adv_num("steps", VIDEO_MODELS[video_model]["steps"], 1, 100))
-        lora_cfg = VIDEO_MODELS[video_model]["cfg"]
+        allowed_steps = MINIMAX_VIDEO_STEPS[video_size]
+        try:
+            steps = int(request.form.get("steps") or allowed_steps[-1])
+        except ValueError:
+            steps = 0
+        if steps not in allowed_steps:
+            return jsonify({"error": "448p 支持 3 步，544p 支持 4 或 8 步"}), 400
+        if video_length != 73 and steps == 8:
+            return jsonify({"error": "544p／8 步目前仅支持 3 秒"}), 400
+        lora_cfg = MINIMAX_VIDEO_CFG
         count = 1
         base_item = {"prompt": prompt, "negative": negative}
         if source:
@@ -4347,8 +4590,7 @@ def api_studio_create():
         "source_label": source_label, "target_label": target_label,
         "outfit_label": outfit_label, "image3_label": image3_label, "end_label": end_label,
         "model": model_file, "model_key": model_key,
-        "video_size": video_size, "duration": video_seconds, "length": video_length,
-        "orientation": video_orient, "video_model": video_model,
+        **video_meta,
     }
     if mode in ("compose", "smart_pose", "i2v"):
         meta["negative"] = negative
@@ -4368,8 +4610,7 @@ def api_studio_create():
         "mode": mode,
         "params": {"lora": lora_file, "lora_strength": lora_strength, "steps": steps,
                    "cfg": lora_cfg, "width": width, "height": height, "model": model_file,
-                   "length": video_length if route == "i2v" else None,
-                   "video_model": video_model if route == "i2v" else None,
+                   "length": video_meta.get("length"), "video_model": video_meta.get("video_model"),
                    "batch": batch,
                    "sampler": lora_preset.get("sampler") or "er_sde",
                    "scheduler": lora_preset.get("scheduler") or "beta"},
@@ -4385,19 +4626,59 @@ def api_studio_create():
         "created": datetime.now().isoformat(timespec="seconds"),
         "items": items,
     }
-    cost = job_credit_cost(route, count, video_seconds if mode == "i2v" else 0)
-    if not USER_STORE.reserve_credits(g.user["id"], cost, job_id):
-        return jsonify({"error": "积分不足"}), 402
-    job["credits_charged"] = cost
-    job["credits_refunded"] = False
-    try:
-        _enqueue_generation(job)
-    except Exception:  # noqa: BLE001
-        USER_STORE.refund_credits(g.user["id"], cost, job_id)
-        job["credits_refunded"] = True
-        return jsonify({"error": "任务入队失败，积分已返还"}), 500
+    if use_nowpay:
+        job["nowpay_image"] = True
+        job["nowpay_request_id"] = nowpay_request_id
+        try:
+            reserved_id = NOWPAY_STORE.reserve(job, NOWPAY)
+        except NowPayError as exc:
+            return _nowpay_error(exc)
+        if reserved_id != job_id:
+            return jsonify({"job_id": reserved_id})
+        try:
+            _enqueue_generation(job)
+        except Exception:  # noqa: BLE001
+            app.logger.exception("Unable to queue Vibe Pay image job %s", job_id)
+            with JOBS_LOCK:
+                job["status"] = "failed"
+                job["error"] = "任务入队失败，生图次数已保留"
+                JOBS[job_id] = job
+            _save_jobs()
+            return jsonify({"error": job["error"]}), 500
+        return jsonify({"job_id": job_id, "total": len(items), "platform": platform,
+                        "instance": instance_id, **_generation_position(job)})
+    payment_error = _enqueue_with_credits(job, requested_seconds)
+    if payment_error:
+        return payment_error
     return jsonify({"job_id": job_id, "total": len(items), "platform": platform,
                     "instance": instance_id, **_generation_position(job)})
+
+
+@app.route("/api/library/favorites", methods=["GET", "POST"])
+def api_library_favorites():
+    user_id = g.user["id"]
+    with contextlib.closing(USER_STORE.connect()) as con:
+        if request.method == "GET":
+            rows = con.execute(
+                "SELECT kind, item_key FROM library_favorites WHERE user_id=?", (user_id,)
+            ).fetchall()
+            return jsonify({"favorites": [dict(row) for row in rows]})
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "收藏参数不合法"}), 400
+        kind, key, saved = data.get("kind"), data.get("key"), data.get("saved")
+        if (kind not in ("avatar", "pose", "costume", "prompt")
+                or not isinstance(key, str) or not 1 <= len(key) <= 512
+                or not isinstance(saved, bool)):
+            return jsonify({"error": "收藏参数不合法"}), 400
+        with con:
+            if saved:
+                con.execute("INSERT OR IGNORE INTO library_favorites VALUES (?, ?, ?)",
+                            (user_id, kind, key))
+            else:
+                con.execute("DELETE FROM library_favorites WHERE user_id=? AND kind=? AND item_key=?",
+                            (user_id, kind, key))
+    return jsonify({"ok": True, "saved": saved})
 
 
 @app.post("/api/library/save")
@@ -4490,7 +4771,7 @@ def api_ref_costumes():
              and (_adult_access() or not _costume_text_adult(
                  metadata.get(path.stem, {}).get("label"), metadata.get(path.stem, {}).get("prompt")))]
     files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-    visible_meta = {k: v for k, v in metadata.items()
+    visible_meta = {k: {**v, **_ref_access_fields(v)} for k, v in metadata.items()
                     if _ref_item_visible(v)
                     and (_adult_access() or not _costume_text_adult(v.get("label"), v.get("prompt")))}
     return jsonify({"costumes": [{"name": path.name, "label": f"个人服装 · {path.stem[:6]}"} for path in files],
@@ -4509,7 +4790,7 @@ def _list_costume_outfits() -> list:
     with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
         _ensure_costume_outfit_schema(db)
         rows = db.execute("SELECT details FROM outfits ORDER BY updated DESC").fetchall()
-    return [d for d in (json.loads(row[0]) for row in rows)
+    return [{**d, **_ref_access_fields(d)} for d in (json.loads(row[0]) for row in rows)
             if _ref_item_visible(d)
             and (_adult_access() or not _costume_text_adult(d.get("label"), d.get("notes"), d.get("tags")))]
 
@@ -4610,6 +4891,52 @@ def _read_costume_metadata() -> dict:
         return {}
 
 
+@app.post("/api/ref_costumes/attributes")
+def api_ref_costume_attributes():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "服装标注格式不正确"}), 400
+    key, attributes = data.get("id"), data.get("attributes")
+    fields = {"color", "style", "material", "season"}
+    if (not isinstance(key, str) or not re.fullmatch(r"(builtin-\d{1,4}|[a-f0-9]{24})", key)
+            or not isinstance(attributes, dict) or set(attributes) != fields):
+        return jsonify({"error": "服装标注格式不正确"}), 400
+    clean = {}
+    for field, values in attributes.items():
+        if (not isinstance(values, list) or len(values) > 8
+                or any(not isinstance(value, str) or not value.strip() or len(value.strip()) > 20
+                       for value in values)):
+            return jsonify({"error": "每项标注最多 8 个标签，每个标签最多 20 字"}), 400
+        clean[field] = list(dict.fromkeys(value.strip() for value in values if value.strip() != "未标注"))
+    try:
+        with COSTUME_META_LOCK:
+            metadata = _read_costume_metadata()
+            old = metadata.get(key, {})
+            access = old
+            if not key.startswith("builtin-") and not (REF_COSTUME_DIR / (key + ".webp")).is_file():
+                if not COSTUME_OUTFIT_DB.is_file():
+                    return jsonify({"error": "服装不存在"}), 404
+                with sqlite3.connect(COSTUME_OUTFIT_DB) as db:
+                    row = db.execute("SELECT details FROM outfits WHERE id=?", (key,)).fetchone()
+                if not row:
+                    return jsonify({"error": "服装不存在"}), 404
+                access = json.loads(row[0])
+            if ((key.startswith("builtin-") and g.user.get("role") != "admin")
+                    or not _ref_item_editable(access)):
+                return jsonify({"error": "无权修改该服装的标注"}), 403
+            details = {**old, "attributes": clean,
+                       "owner_id": access.get("owner_id"),
+                       "visibility": access.get("visibility", "public")}
+            metadata[key] = details
+            REF_COSTUME_DIR.mkdir(parents=True, exist_ok=True)
+            pending = COSTUME_META_FILE.with_suffix(".tmp")
+            pending.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+            pending.replace(COSTUME_META_FILE)
+    except (OSError, ValueError, sqlite3.Error):
+        return jsonify({"error": "服装标注保存失败"}), 500
+    return jsonify({**details, **_ref_access_fields(details)})
+
+
 @app.post("/api/ref_costumes/metadata")
 def api_ref_costume_metadata():
     data = request.get_json(silent=True) or {}
@@ -4622,6 +4949,8 @@ def api_ref_costume_metadata():
         return jsonify({"error": "服装编号不正确"}), 400
     if not key.startswith("builtin-") and not (REF_COSTUME_DIR / (key + ".webp")).is_file():
         return jsonify({"error": "服装已不存在"}), 404
+    if key.startswith("builtin-") and g.user.get("role") != "admin":
+        return jsonify({"error": "公共服装仅管理员可修改"}), 403
     label, prompt = label.strip(), prompt.strip()
     if not label or len(label) > 80 or len(prompt) > 600:
         return jsonify({"error": "请填写服装名称，提示词最多 600 字"}), 400
@@ -4629,12 +4958,14 @@ def api_ref_costume_metadata():
         with COSTUME_META_LOCK:
             metadata = _read_costume_metadata()
             old = metadata.get(key, {})
+            if not old and g.user.get("role") != "admin":
+                return jsonify({"error": "无权修改该服装"}), 403
             if old and not _ref_item_editable(old):
                 return jsonify({"error": "无权修改该服装"}), 403
             details = {**old, "label": label, "prompt": prompt}
             if not old:
-                details["owner_id"] = g.user["id"]
-                details["visibility"] = "private"
+                details["owner_id"] = None if key.startswith("builtin-") else g.user["id"]
+                details["visibility"] = "public" if key.startswith("builtin-") else "private"
             metadata[key] = details
             REF_COSTUME_DIR.mkdir(parents=True, exist_ok=True)
             pending = COSTUME_META_FILE.with_suffix(".tmp")
@@ -4735,6 +5066,10 @@ def api_library_upload():
 
 @app.post("/api/jobs")
 def api_create():
+    if g.user.get("status") != "active":
+        return jsonify({"error": "账号未通过审核或已被封禁"}), 403
+    if int(g.user.get("credits") or 0) <= 0:
+        return jsonify({"error": "积分不足"}), 402
     quota_err = _check_storage_quota(g.user)
     if quota_err:
         return quota_err
@@ -4875,7 +5210,9 @@ def api_create():
         "created": datetime.now().isoformat(timespec="seconds"),
         "items": [dict(it, status="pending") for it in items],
     }
-    _enqueue_generation(job)
+    payment_error = _enqueue_with_credits(job)
+    if payment_error:
+        return payment_error
     return jsonify({"job_id": job_id, "total": len(items)})
 
 
@@ -5107,6 +5444,8 @@ def api_history_delete():
         job = JOBS.get(job_id)
         if job is None or not can_access_job(g.user, job):
             return jsonify({"error": "任务不存在"}), 404
+        if job.get("nowpay_image") and not job.get("nowpay_settled"):
+            return jsonify({"error": "生图次数仍在结算，请稍后删除"}), 409
         # 能看不等于能删：管理员能看到所有人的图，但删除是不可逆的（unlink）。
         # 如果不是自己的，必须显式带 confirm_other=true，
         # 否则在混在一起的历史里很容易误删别人的作品。
@@ -5198,7 +5537,8 @@ def purge_user_content(owner_id: int) -> dict:
 
     with JOBS_LOCK:
         mine = [job for job in JOBS.values() if job.get("owner_id") == uid]
-        busy = [job for job in mine if job.get("status") in ("queued", "running")]
+        busy = [job for job in mine if job.get("status") in ("queued", "running")
+                or (job.get("nowpay_image") and not job.get("nowpay_settled"))]
         if busy:
             raise RuntimeError("该账号还有 %d 个任务在排队或生成，等它结束再删" % len(busy))
         for job in mine:
@@ -5652,8 +5992,7 @@ def api_timing_stats():
     scope_all = g.user.get("role") == "admin"
     me = g.user.get("id")
     with JOBS_LOCK:
-        job_owner = {jid: job.get("owner_id") for jid, job in JOBS.items()}
-        snapshot = list(JOBS.values())
+        snapshot = dict(JOBS)
 
     def _mine(owner_id) -> bool:
         return scope_all or (owner_id is not None and owner_id == me)
@@ -5669,14 +6008,15 @@ def api_timing_stats():
         except Exception:  # noqa: BLE001
             continue
         # 老记录没有 owner_id：靠 JOBS 反查；查不到归属的一律不算给普通用户
-        if not _mine(rec.get("owner_id", job_owner.get(rec.get("job_id")))):
+        job = snapshot.get(rec.get("job_id"), {})
+        if not _mine(rec.get("owner_id", job.get("owner_id"))):
             continue
         vals = rec.get("items_done") if isinstance(rec.get("items_done"), dict) else (rec.get("items") or {})
         for v in vals.values():
             if isinstance(v, (int, float)) and v > 0:
                 rows.append((float(v), rec))
     logged = {rec.get("job_id") for _, rec in rows}
-    for job in snapshot:
+    for job in snapshot.values():
         if not _mine(job.get("owner_id")):
             continue
         if job["id"] in logged or job.get("route") in ("merge", "interp"):
@@ -5688,14 +6028,27 @@ def api_timing_stats():
                                          "route": job.get("route"), "mode": job.get("mode"),
                                          "steps": (job.get("params") or {}).get("steps")}))
     by_route: dict[str, list[float]] = {}
+    by_media: dict[str, list[float]] = {"images": [], "i2v": []}
     for v, rec in rows:
         by_route.setdefault(rec.get("route") or "unknown", []).append(v)
+        job = snapshot.get(rec.get("job_id"), {})
+        route = rec.get("route") or job.get("route") or ""
+        mode = rec.get("mode") or job.get("mode")
+        if route in ("merge", "interp") or mode in ("merge", "interp"):
+            continue
+        if "i2v" in (route, mode):
+            by_media["i2v"].append(v)
+        elif (route in ("edit", "faceswap", "pose", "vnccs", "t2i", "compose", "smart_pose")
+              or str(route).startswith("compose_")
+              or mode in ("edit", "faceswap", "smart_pose", "compose")):
+            by_media["images"].append(v)
     recent = [{"job_id": rec.get("job_id"), "route": rec.get("route"),
                "platform": rec.get("platform"), "steps": rec.get("steps"),
                "seconds": round(v, 1)} for v, rec in rows[-30:][::-1]]
     return jsonify({
         "scope": "all" if scope_all else "self",
         "overall": _timing_stats([v for v, _ in rows]),
+        "by_media": {key: _timing_stats(vals) for key, vals in by_media.items()},
         "by_route": [{"route": r, **_timing_stats(vals)} for r, vals in sorted(by_route.items())],
         "recent": recent,
     })
@@ -5939,6 +6292,8 @@ def _login_page_html() -> str:
             raw = path.read_text(encoding="utf-8")
             _LOGIN_HTML_CACHE["mtime"] = mtime
             _LOGIN_HTML_CACHE["raw"] = raw
+    raw = raw.replace('data-email-enabled="false"',
+                      'data-email-enabled="true"' if account_mail.enabled() else 'data-email-enabled="false"')
     try:
         providers = [p for p in oauth_enabled_providers() if p in OAUTH_BTN_LABEL]
     except Exception:  # noqa: BLE001
@@ -5977,6 +6332,15 @@ def advanced():
     return send_from_directory(APP_DIR / "static", "advanced.html")
 
 
+@app.get("/account/email")
+def account_email_page():
+    if not account_mail.enabled():
+        abort(404)
+    response = send_from_directory(APP_DIR / "static", "account-email.html", conditional=False)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
 @app.after_request
 def _cache_policy(resp):
     """按资源类型分档给缓存策略。
@@ -5996,7 +6360,7 @@ def _cache_policy(resp):
     path = request.path
     if path.startswith("/static/costume_sheets/"):
         resp.headers["Cache-Control"] = "public, max-age=604800"
-    elif path in ("/", "/login") or path.endswith(".html"):
+    elif path in ("/", "/login", "/account/email") or path.endswith(".html") or path.startswith("/api/nowpay"):
         # 页面内容随登录态变化（/ 可能是工作台也可能是登录页），
         # 所以不能缓存、也不能让浏览器拿缓存去比对 —— 否则会串页。
         # 真正的提速靠 app.css / app.js 的长缓存，HTML 只有 11.7KB(gzip)。
@@ -6041,6 +6405,9 @@ def _security_headers(resp):
 
 
 _start_recovery()   # 模块末尾调用：此时所有依赖函数都已定义
+if any(job.get("nowpay_image") and not job.get("nowpay_settled")
+       and job.get("status") in ("done", "failed", "canceled") for job in JOBS.values()):
+    _save_jobs()
 
 # 退出时把积压的 jobs 变更写下去。_save_jobs() 有 2 秒窗口，
 # 正常停止（systemctl stop / 重启部署）不应该丢掉那一段。

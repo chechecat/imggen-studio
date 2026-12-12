@@ -256,6 +256,9 @@
   .submit-btn:hover:not(:disabled) { filter: brightness(1.04); }
   .submit-btn:active:not(:disabled) { transform: translateY(1px); }
   .submit-btn:disabled { opacity: 0.6; cursor: default; }
+  #forgot-row { margin: 10px 0 0; text-align: center; }
+  #forgot-row[hidden] { display: none; }
+  #forgot-password { background: none; border: 0; color: #6133bf; cursor: pointer; font: inherit; text-decoration: underline; }
   /* ---- 社交登录 ---- */
   .oauth-block { margin-top: 14px; }
   .oauth-block[hidden] { display: none; }
@@ -330,7 +333,7 @@
           <li><span class="feature-dot">3</span><span>任务历史、收藏与积分消耗自动隔离管理</span></li>
         </ul>
       </div>
-      <div class="brand-foot">使用邀请码注册可立即激活；普通注册需等待管理员审核。</div>
+      <div class="brand-foot">使用兑换码注册可立即激活；普通注册需等待管理员审核。</div>
     </section>
 
     <section class="form-pane">
@@ -344,13 +347,13 @@
         <p id="form-subtitle">登录你的账号以进入创作工作台</p>
       </div>
 
-      <form id="auth-form" novalidate>
+      <form id="auth-form" data-email-enabled="false" novalidate>
         <div class="field">
           <label for="auth-email">邮箱</label>
           <input id="auth-email" type="email" autocomplete="username" placeholder="name@example.com" required>
         </div>
 
-        <div class="field">
+        <div class="field" id="password-field">
           <label for="auth-password">密码 <small id="pw-hint">至少 8 位</small></label>
           <div class="input-wrap">
             <input id="auth-password" class="has-toggle" type="password" autocomplete="current-password" placeholder="请输入密码" required>
@@ -369,7 +372,7 @@
         </div>
 
         <div class="field" id="invite-field" hidden>
-          <label for="auth-invite">邀请码 <small>有邀请码可免审核直接激活</small></label>
+          <label for="auth-invite">兑换码 <small>领取赠送积分前需验证邮箱</small></label>
           <input id="auth-invite" type="text" autocomplete="off" placeholder="选填，没有可留空">
         </div>
 
@@ -380,6 +383,7 @@
         <div class="notice" id="auth-notice" role="alert" hidden></div>
 
         <button type="submit" class="submit-btn" id="submit-btn">登录工作台</button>
+        <p id="forgot-row" hidden><button type="button" id="forgot-password">忘记密码</button></p>
       </form>
 
       <!--
@@ -567,29 +571,37 @@
       box.textContent = '';
     }
 
-    function setMode(isReg, { keepNotice = false } = {}) {
+    const emailEnabled = $('#auth-form').dataset.emailEnabled === 'true';
+    let forgotMode = false;
+
+    function setMode(isReg, { keepNotice = false, forgot = false } = {}) {
       registerMode = isReg;
+      forgotMode = forgot;
       $('#tab-login').setAttribute('aria-selected', String(!isReg));
       $('#tab-register').setAttribute('aria-selected', String(isReg));
-      $('#form-title').textContent = isReg ? '创建新账号' : '欢迎回来';
-      $('#form-subtitle').textContent = isReg
-        ? '注册后使用邀请码可直接激活，或等待管理员审核'
-        : '登录你的账号以进入创作工作台';
-      $('#name-field').hidden = !isReg;
-      $('#invite-field').hidden = !isReg;
+      $('#form-title').textContent = forgot ? '找回密码' : isReg ? '创建新账号' : '欢迎回来';
+      $('#form-subtitle').textContent = forgot
+        ? '输入已验证的邮箱。尚未验证邮箱的账号请联系管理员。'
+        : isReg ? '注册后可用兑换码激活，或等待管理员审核' : '登录你的账号以进入创作工作台';
+      $('#password-field').hidden = forgot;
+      $('#name-field').hidden = $('#invite-field').hidden = !isReg;
+      $('#forgot-row').hidden = !emailEnabled || isReg;
+      $('#forgot-password').textContent = forgot ? '返回登录' : '忘记密码';
       $('#turnstile-field').hidden = !(isReg && turnstileReady);
       $('#auth-password').autocomplete = isReg ? 'new-password' : 'current-password';
       // minlength 也跟着切：登录时不能卡位数（老账号可能是更短的），
       // 注册时才按 PWD_MIN 卡。
       $('#auth-password').minLength = isReg ? PWD_MIN : 1;
       $('#pw-hint').hidden = !isReg;
-      $('#submit-btn').textContent = isReg ? '注册账号' : '登录工作台';
+      $('#submit-btn').textContent = forgot ? '发送重置邮件' : isReg ? '注册账号' : '登录工作台';
       if (!keepNotice) hideNotice();
     }
-    setMode(false);   // 显式初始化：保证 minlength / 提示文案与当前模式一致
+    const entry = new URLSearchParams(location.search).get('auth');
+    setMode(entry === 'register', { forgot: emailEnabled && entry === 'forgot' });
 
     $('#tab-login').addEventListener('click', () => setMode(false));
     $('#tab-register').addEventListener('click', () => setMode(true));
+    $('#forgot-password').addEventListener('click', () => setMode(false, { forgot: !forgotMode }));
 
     /* ---- 社交登录：正常情况下按钮已由服务端渲染好 ----
        只有「直接打开 /static/login.html」这种没经过 Flask 的场景，
@@ -634,6 +646,7 @@
         provider_error: '第三方登录暂时不可用，请稍后再试或用密码登录。',
         blocked: '该账号已被停用，请联系管理员。',
         email_invalid: '这个账号的邮箱不能用于注册。',
+        account_exists: '这个邮箱已有 ArtCat 账号。请用原方式登录，再到设置的账户安全主动绑定。',
         too_many: '操作过于频繁，请稍后再试。',
       };
       const code = new URLSearchParams(location.search).get('oauth_error');
@@ -662,6 +675,24 @@
       if (!email || !email.includes('@')) {
         showNotice('error', '请输入有效的邮箱地址');
         $('#auth-email').focus();
+        return;
+      }
+      if (forgotMode) {
+        const submit = $('#submit-btn');
+        submit.disabled = true;
+        try {
+          const r = await fetch('/api/auth/forgot-password', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email }),
+          });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.error || '发送失败，请稍后再试。');
+          showNotice('ok', data.message);
+        } catch (error) {
+          showNotice('error', error.message);
+        } finally {
+          submit.disabled = false;
+        }
         return;
       }
       if (registerMode) {
@@ -736,7 +767,9 @@
           }
         }
         setMode(false, { keepNotice: true });
-        showNotice('ok', '注册成功！账号已提交管理员审核，审核通过后即可开始生成（也可先登录查看状态）。');
+        showNotice('ok', data.invite_requires_email_verification
+          ? '注册成功。请登录后验证邮箱，再到个人设置输入这个兑换码领取积分。'
+          : '注册成功！现在可以登录，账号已提交管理员审核。');
         $('#auth-password').focus();
       } catch (e) {
         showNotice('error', e.message || '操作失败');

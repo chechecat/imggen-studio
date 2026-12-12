@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -21,6 +22,7 @@ from pathlib import Path
 
 from flask import Blueprint, abort, current_app, g, jsonify, redirect, request
 from werkzeug.security import check_password_hash, generate_password_hash
+import account_mail
 
 SESSION_COOKIE = "imggen_session"
 OAUTH_STATE_COOKIE = "imggen_oauth_state"
@@ -31,6 +33,18 @@ _ATTEMPTS: dict[str, list[float]] = {}
 # 重建表风险大于收益，所以写一个哨兵值：任何密码都匹配不上，
 # 并且能一眼看出“这号没设密码”。
 OAUTH_NO_PASSWORD = "!oauth-only"
+EMAIL_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+EMAIL_ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+RECOVERY_NOTICE = "如果该邮箱可用于找回密码，我们会发送一封邮件。"
+INVALID_EMAIL_LINK = "邮件链接无效、已使用或已过期，请重新申请。"
+
+
+class InviteEmailVerificationRequired(Exception):
+    """The account must verify its email before receiving this invite's credits."""
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def has_usable_password(hash_value) -> bool:
@@ -261,7 +275,7 @@ def new_uid() -> str:
 
 
 CREDIT_COST_IMAGE = 1
-CREDIT_COST_VIDEO_SECOND = 5
+CREDIT_COST_VIDEO_SECOND = 2
 DEFAULT_STORAGE_QUOTA_MB = 2048  # 普通用户默认 2 GB；0 表示不限
 
 # 登录锁定：前 4 次失败只计数，第 5 次起递增锁定。
@@ -301,6 +315,7 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   uid TEXT,
   email TEXT NOT NULL UNIQUE,
+  email_verified_at TEXT,
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',
@@ -376,8 +391,18 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   state TEXT PRIMARY KEY,
   provider TEXT NOT NULL,
   created_at REAL NOT NULL,
+  expires_at REAL NOT NULL,
+  link_user_id INTEGER,
+  link_session_hash TEXT
+);
+CREATE TABLE IF NOT EXISTS account_email_tokens (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('register', 'verify', 'reset')),
+  email TEXT NOT NULL,
+  user_id INTEGER,
   expires_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_account_email_tokens_address ON account_email_tokens(email, kind);
 CREATE TABLE IF NOT EXISTS member_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -387,17 +412,24 @@ CREATE TABLE IF NOT EXISTS member_requests (
   resolved_at TEXT,
   resolved_by INTEGER
 );
+CREATE TABLE IF NOT EXISTS library_favorites (
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  item_key TEXT NOT NULL,
+  PRIMARY KEY (user_id, kind, item_key)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_member_req_pending
   ON member_requests(user_id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS idx_member_req_status ON member_requests(status, created_at);
 """
 
 
-def job_credit_cost(route: str, count: int, video_seconds: float = 0) -> int:
+def job_credit_cost(route: str, count: int, video_seconds: float = 0, *,
+                    image_unit_cost: int = CREDIT_COST_IMAGE) -> int:
     """Credits charged for one submitted job."""
     if route == "i2v":
-        return max(1, int(round(float(video_seconds) * CREDIT_COST_VIDEO_SECOND)))
-    return max(1, int(count) * CREDIT_COST_IMAGE)
+        return max(1, int(video_seconds * CREDIT_COST_VIDEO_SECOND + 0.5))
+    return max(1, int(count) * image_unit_cost)
 
 
 def can_access_job(user: dict | None, job: dict | None) -> bool:
@@ -437,6 +469,8 @@ class UserStore:
             # 用户对外 ID 是 6 位随机码；数值主键继续当内部外键用（jobs/素材都指着它）
             if "uid" not in cols:
                 con.execute("ALTER TABLE users ADD COLUMN uid TEXT")
+            if "email_verified_at" not in cols:
+                con.execute("ALTER TABLE users ADD COLUMN email_verified_at TEXT")
             self._fill_missing_uids(con)
             con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
             if "adult_allowed" not in cols:
@@ -458,11 +492,16 @@ class UserStore:
             scols = {row[1] for row in con.execute("PRAGMA table_info(sessions)").fetchall()}
             if "adult_unlocked" not in scols:
                 con.execute("ALTER TABLE sessions ADD COLUMN adult_unlocked INTEGER NOT NULL DEFAULT 0")
-            # 邀请码从“只能免审”扩成“免审 + 送积分”。
-            # 用 ALTER 而不是重建表：已有邀请码作废成本很高。
+            # 兑换码从“只能免审”扩成“免审 + 送积分”。
+            # 用 ALTER 而不是重建表：已有兑换码作废成本很高。
             icols = {row[1] for row in con.execute("PRAGMA table_info(invites)").fetchall()}
             if "credits_bonus" not in icols:
                 con.execute("ALTER TABLE invites ADD COLUMN credits_bonus INTEGER NOT NULL DEFAULT 0")
+            ocols = {row[1] for row in con.execute("PRAGMA table_info(oauth_states)")}
+            if "link_user_id" not in ocols:
+                con.execute("ALTER TABLE oauth_states ADD COLUMN link_user_id INTEGER")
+            if "link_session_hash" not in ocols:
+                con.execute("ALTER TABLE oauth_states ADD COLUMN link_session_hash TEXT")
 
     @staticmethod
     def _row(row) -> dict | None:
@@ -522,15 +561,109 @@ class UserStore:
         else:
             quota_mb = max(0, int(storage_quota_mb))
         with self.lock, self.connect() as con:
-            uid = self._free_uid(con)
-            cur = con.execute(
-                "INSERT INTO users (uid, email, password_hash, display_name, role, status, adult_allowed, credits, storage_quota_mb, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (uid, email, generate_password_hash(str(password)),
-                 str(display_name).strip() or email, role, status, int(bool(adult_allowed)), int(credits), quota_mb, utcnow()),
-            )
-            row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
-            return dict(row)
+            return self._insert_user(con, email, generate_password_hash(str(password)), display_name,
+                                     role, status, quota_mb, adult_allowed=adult_allowed, credits=credits)
+
+    def _insert_user(self, con, email, password_hash, display_name, role, status, quota_mb,
+                     *, adult_allowed=0, credits=0, verified=False):
+        now = utcnow()
+        cur = con.execute("""
+            INSERT INTO users (uid, email, password_hash, display_name, role, status,
+                               adult_allowed, credits, storage_quota_mb, created_at, email_verified_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (self._free_uid(con), email, password_hash, str(display_name).strip() or email, role,
+              status, int(bool(adult_allowed)), int(credits), quota_mb, now, now if verified else None))
+        return dict(con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def issue_email_token(self, kind, email, user_id=None):
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.lock, self.connect() as con:
+            con.execute("DELETE FROM account_email_tokens WHERE expires_at<=?", (now,))
+            con.execute("INSERT INTO account_email_tokens VALUES (?, ?, ?, ?, ?)",
+                        (_token_hash(token), kind, email, user_id, now + account_mail.ACTION_TTL[kind]))
+        return token
+
+    @staticmethod
+    def _email_token(con, kind, token):
+        if not EMAIL_TOKEN.fullmatch(token):
+            return None
+        return con.execute("""
+            SELECT * FROM account_email_tokens WHERE token_hash=? AND kind=? AND expires_at>?
+        """, (_token_hash(token), kind, time.time())).fetchone()
+
+    def registration_email(self, token):
+        with self.connect() as con:
+            row = self._email_token(con, "register", token)
+            return row["email"] if row else None
+
+    def register_account(self, email, password, display_name, invite_code, *, registration_token=""):
+        password_hash = generate_password_hash(password)
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            verified = bool(registration_token)
+            if verified:
+                row = self._email_token(con, "register", registration_token)
+                if not row or row["email"] != email:
+                    raise ValueError(INVALID_EMAIL_LINK)
+            invite_needs_verification = False
+            try:
+                invite = self._claim_invite(con, invite_code, email_verified=verified)
+            except InviteEmailVerificationRequired:
+                invite = None
+                invite_needs_verification = True
+            user = self._insert_user(con, email, password_hash, display_name, "user",
+                                     "active" if invite else "pending", DEFAULT_STORAGE_QUOTA_MB,
+                                     verified=verified)
+            bonus = int(invite["credits_bonus"]) if invite else 0
+            if bonus > 0:
+                user["credits"] = self._ledger(con, user["id"], bonus, "invite_register")
+            con.execute("DELETE FROM account_email_tokens WHERE kind='register' AND email=?", (email,))
+            return user, bonus, invite_needs_verification
+
+    def confirm_account_email(self, token, user_id):
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = self._email_token(con, "verify", token)
+            if not row or row["user_id"] != user_id:
+                return None
+            changed = con.execute("""
+                UPDATE users SET email_verified_at=COALESCE(email_verified_at, ?)
+                WHERE id=? AND email=? AND status!='blocked'
+            """, (utcnow(), row["user_id"], row["email"]))
+            if not changed.rowcount:
+                return None
+            con.execute("DELETE FROM account_email_tokens WHERE kind='verify' AND user_id=?", (row["user_id"],))
+            return dict(con.execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone())
+
+    def reset_password_by_email(self, token, password):
+        with self.connect() as con:
+            row = self._email_token(con, "reset", token)
+        if not row:
+            return None, ""
+        user = self.get_user(row["user_id"])
+        if (not user or user["email"] != row["email"] or not user["email_verified_at"]
+                or user["status"] == "blocked" or not has_usable_password(user["password_hash"])):
+            return None, ""
+        problem = password_problem(password, user["email"], user["display_name"])
+        if problem:
+            return None, problem
+        password_hash = generate_password_hash(password)
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not self._email_token(con, "reset", token):
+                return None, ""
+            changed = con.execute("""
+                UPDATE users SET password_hash=?
+                WHERE id=? AND email=? AND email_verified_at IS NOT NULL
+                  AND status!='blocked' AND password_hash=?
+            """, (password_hash, user["id"], user["email"], user["password_hash"]))
+            if not changed.rowcount:
+                return None, ""
+            con.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+            con.execute("DELETE FROM oauth_states WHERE link_user_id=?", (user["id"],))
+            con.execute("DELETE FROM account_email_tokens WHERE kind='reset' AND user_id=?", (user["id"],))
+            return user, ""
 
     def get_user(self, user_id: int) -> dict | None:
         with self.connect() as con:
@@ -593,7 +726,10 @@ class UserStore:
             user = dict(row)
             con.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
             con.execute("DELETE FROM oauth_identities WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM oauth_states WHERE link_user_id=?", (uid,))
+            con.execute("DELETE FROM account_email_tokens WHERE user_id=?", (uid,))
             con.execute("DELETE FROM member_requests WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM library_favorites WHERE user_id=?", (uid,))
             con.execute("DELETE FROM users WHERE id=?", (uid,))
         return user
 
@@ -697,6 +833,7 @@ class UserStore:
         with self.lock, self.connect() as con:
             con.execute("UPDATE users SET password_hash=? WHERE id=?",
                         (generate_password_hash(str(password)), user_id))
+            con.execute("DELETE FROM account_email_tokens WHERE kind='reset' AND user_id=?", (user_id,))
     # ---- 社交登录（OAuth）身份 ----
 
     def oauth_identity(self, provider: str, subject: str) -> dict | None:
@@ -712,16 +849,39 @@ class UserStore:
                 "WHERE user_id=? ORDER BY created_at", (int(user_id),)).fetchall()
         return [dict(r) for r in rows]
 
-    def link_oauth(self, provider: str, subject: str, user_id: int, email: str = "") -> None:
-        """绑定社交账号。同一个 (provider, subject) 重复登录只更新时间，不拆成两条。"""
+    @staticmethod
+    def _link_oauth(con, provider, subject, user_id, email):
         now = utcnow()
+        return bool(con.execute(
+            "INSERT INTO oauth_identities (provider, subject, user_id, email, created_at, last_login_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(provider, subject) DO UPDATE SET "
+            "email=excluded.email, last_login_at=excluded.last_login_at "
+            "WHERE oauth_identities.user_id=excluded.user_id",
+            (provider, subject, user_id, email, now, now)).rowcount)
+
+    def link_oauth(self, provider: str, subject: str, user_id: int, email: str = "") -> bool:
+        """绑定社交账号。同一个 (provider, subject) 重复登录只更新时间，不拆成两条。"""
         with self.lock, self.connect() as con:
-            con.execute(
-                "INSERT INTO oauth_identities (provider, subject, user_id, email, created_at, last_login_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(provider, subject) DO UPDATE SET "
-                "user_id=excluded.user_id, email=excluded.email, last_login_at=excluded.last_login_at",
-                (str(provider), str(subject), int(user_id), str(email or ""), now, now))
+            return self._link_oauth(con, provider, subject, user_id, email)
+
+    def bind_oauth_session(self, provider, profile, user_id, token):
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            user = con.execute("""
+                SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+                WHERE s.token_hash=? AND s.expires_at>? AND u.id=? AND u.status!='blocked'
+            """, (_token_hash(token), utcnow(), user_id)).fetchone()
+            if not user:
+                return "session_expired"
+            if user["email"] != profile["email"]:
+                return "email_mismatch"
+            existing = con.execute(
+                "SELECT subject FROM oauth_identities WHERE user_id=? AND provider=? AND subject!=?",
+                (user_id, provider, profile["subject"])).fetchone()
+            if existing or not self._link_oauth(con, provider, profile["subject"], user_id, profile["email"]):
+                return "identity_in_use"
+            return "linked"
 
     def unlink_oauth(self, provider: str, subject: str, user_id: int) -> bool:
         with self.lock, self.connect() as con:
@@ -744,43 +904,48 @@ class UserStore:
             raise ValueError("非法角色或状态")
         quota_mb = 0 if role == "admin" else DEFAULT_STORAGE_QUOTA_MB
         with self.lock, self.connect() as con:
-            uid = self._free_uid(con)
-            cur = con.execute(
-                "INSERT INTO users (uid, email, password_hash, display_name, role, status, "
-                "adult_allowed, credits, storage_quota_mb, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
-                (uid, email, OAUTH_NO_PASSWORD, str(display_name).strip() or email,
-                 role, status, quota_mb, utcnow()))
-            row = con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
-            return dict(row)
+            return self._insert_user(con, email, OAUTH_NO_PASSWORD, display_name, role, status, quota_mb)
+
+    def register_oauth_identity(self, provider, profile):
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            existing = con.execute(
+                "SELECT u.* FROM users u JOIN oauth_identities o ON o.user_id=u.id "
+                "WHERE o.provider=? AND o.subject=?", (provider, profile["subject"])).fetchone()
+            if existing:
+                return dict(existing), False
+            if con.execute("SELECT 1 FROM users WHERE email=?", (profile["email"],)).fetchone():
+                return None, False
+            user = self._insert_user(con, profile["email"], OAUTH_NO_PASSWORD, profile["name"],
+                                     "user", "pending", DEFAULT_STORAGE_QUOTA_MB)
+            if not self._link_oauth(con, provider, profile["subject"], user["id"], profile["email"]):
+                raise sqlite3.IntegrityError("OAuth identity already linked")
+            return user, True
 
     # ---- OAuth state（防登录 CSRF / 防重放）----
 
-    def new_oauth_state(self, provider: str, ttl: int = 600) -> str:
+    def new_oauth_state(self, provider: str, ttl: int = 600, *, link_user_id=None, session_token="") -> str:
         state = secrets.token_urlsafe(32)
         now = time.time()
         with self.lock, self.connect() as con:
             con.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
             con.execute(
-                "INSERT INTO oauth_states (state, provider, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                (state, str(provider), now, now + int(ttl)))
+                "INSERT INTO oauth_states (state, provider, created_at, expires_at, link_user_id, link_session_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (state, str(provider), now, now + int(ttl), link_user_id,
+                 _token_hash(session_token) if link_user_id else None))
         return state
 
     def consume_oauth_state(self, state: str, provider: str) -> bool:
-        """一次性消费。不管成败都删，同一个 state 不能用两次。"""
+        return self.take_oauth_state(state, provider) is not None
+
+    def take_oauth_state(self, state: str, provider: str) -> dict | None:
         now = time.time()
         with self.lock, self.connect() as con:
-            row = con.execute(
-                "SELECT provider, expires_at FROM oauth_states WHERE state=?",
-                (str(state),)).fetchone()
-            if not row:
-                return False
-            con.execute("DELETE FROM oauth_states WHERE state=?", (str(state),))
-            if str(row["provider"]) != str(provider):
-                return False
-            if float(row["expires_at"]) < now:
-                return False
-            return True
+            row = con.execute("DELETE FROM oauth_states WHERE state=? RETURNING *", (state,)).fetchone()
+            if row and row["provider"] == provider and row["expires_at"] > now:
+                return dict(row)
+            return None
 
     def _ledger(self, con, user_id, delta, reason, job_id=None) -> int:
         row = con.execute("SELECT credits FROM users WHERE id=?", (user_id,)).fetchone()
@@ -806,6 +971,7 @@ class UserStore:
         if amount <= 0:
             return True
         with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
             row = con.execute("SELECT credits FROM users WHERE id=?", (user_id,)).fetchone()
             if row is None or int(row["credits"]) < amount:
                 return False
@@ -815,14 +981,26 @@ class UserStore:
     def refund_credits(self, user_id, amount, job_id) -> None:
         if int(amount) > 0:
             with self.lock, self.connect() as con:
+                con.execute("BEGIN IMMEDIATE")
+                if con.execute(
+                    "SELECT 1 FROM credit_ledger WHERE user_id=? AND job_id=? AND reason='job_refund'",
+                    (user_id, job_id),
+                ).fetchone():
+                    return
                 self._ledger(con, user_id, int(amount), "job_refund", job_id)
 
-    def create_session(self, user_id, ip="", user_agent="") -> tuple[str, str]:
+    def create_session(self, user_id, ip="", user_agent="", *, expected_password_hash=None):
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(timespec="seconds")
         with self.lock, self.connect() as con:
+            if expected_password_hash is not None:
+                con.execute("BEGIN IMMEDIATE")
+                user = con.execute("SELECT 1 FROM users WHERE id=? AND password_hash=? AND status!='blocked'",
+                                   (user_id, expected_password_hash)).fetchone()
+                if not user:
+                    return None
             # 先清过期记录：sessions 只增不减会无限长大。
             con.execute("DELETE FROM sessions WHERE expires_at<=?", (utcnow(),))
             con.execute(
@@ -1047,7 +1225,7 @@ class UserStore:
 
     def create_invite(self, created_by, uses_left=1, expires_at=None,
                       credits_bonus=0) -> str:
-        """生成邀请码。
+        """生成兑换码。
 
         每个码**只能用一次**（用户明确要求：一次一用）。
         uses_left 参数保留只为兼容旧调用，实际恒为 1 ——
@@ -1065,54 +1243,56 @@ class UserStore:
         return code
 
     def consume_invite(self, code: str) -> dict | None:
-        """用掉一次，返回该邀请码（含 credits_bonus）。无效则 None。
+        """用掉一次，返回该兑换码（含 credits_bonus）。无效则 None。
 
         返回 dict 而不是 bool：调用方需要知道送多少积分。
         用 `if invited:` 判断真假的老代码不受影响。
         """
+        with self.lock, self.connect() as con:
+            return self._consume_invite(con, code)
+
+    @staticmethod
+    def _consume_invite(con, code):
         code = str(code or "").strip()
         if not code:
             return None
-        with self.lock, self.connect() as con:
-            row = con.execute("SELECT * FROM invites WHERE code=?", (code,)).fetchone()
-            if not row or int(row["uses_left"]) <= 0:
-                return None
-            if row["expires_at"] and row["expires_at"] < utcnow():
-                return None
-            con.execute("UPDATE invites SET uses_left=uses_left-1 WHERE code=?", (code,))
-            out = dict(row)
-            out["uses_left"] = int(row["uses_left"]) - 1
-            return out
+        row = con.execute("""
+            UPDATE invites SET uses_left=uses_left-1
+            WHERE code=? AND uses_left>0
+              AND (NULLIF(expires_at, '') IS NULL OR expires_at>=?) RETURNING *
+        """, (code, utcnow())).fetchone()
+        return dict(row) if row else None
+
+    def _claim_invite(self, con, code, *, email_verified):
+        code = str(code or "").strip()
+        if not code:
+            return None
+        if not email_verified:
+            needs_verification = con.execute("""
+                SELECT 1 FROM invites WHERE code=? AND uses_left>0 AND credits_bonus>0
+                  AND (NULLIF(expires_at, '') IS NULL OR expires_at>=?)
+            """, (code, utcnow())).fetchone()
+            if needs_verification:
+                raise InviteEmailVerificationRequired
+        return self._consume_invite(con, code)
 
     def redeem_invite(self, user_id: int, code: str) -> dict | None:
-        """登录后自助激活：扣邀请码 + 转 active + 送积分。
-
-        顺序很重要：先确认用户存在，再扣码。
-        反过来的话，用户不存在时码已经被扣掉、积分又加不上，
-        用户就白烧一个码（这个顺序错误被测试抓到过）。
-        """
-        if not self.get_user(int(user_id)):
-            return None
-        got = self.consume_invite(code)
-        if not got:
-            return None
-        bonus = int(got.get("credits_bonus") or 0)
-        try:
-            with self.lock, self.connect() as con:
-                # 只在 pending 时转 active：已 active 的用户不该被重新记激活时间
-                con.execute(
-                    "UPDATE users SET status='active', approved_at=COALESCE(approved_at, ?) "
-                    "WHERE id=? AND status='pending'",
-                    (utcnow(), int(user_id)))
-                if bonus > 0:
-                    self._ledger(con, int(user_id), bonus, "invite_redeem")
-        except Exception:
-            # 码已经扣了，但激活或加积分失败。
-            # 一码一用之后，这次失败等于用户永久损失一个码，必须退回。
-            # 不吞异常：抛出去让调用方知道失败了。
-            self.release_invite(got["code"])
-            raise
-        return {"code": got["code"], "credits_bonus": bonus}
+        """Redeem the code, activate the account and grant credits in one transaction."""
+        with self.lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            user = con.execute("SELECT status, email_verified_at FROM users WHERE id=?", (user_id,)).fetchone()
+            if not user or user["status"] == "blocked":
+                return None
+            got = self._claim_invite(con, code, email_verified=bool(user["email_verified_at"]))
+            if not got:
+                return None
+            bonus = int(got["credits_bonus"])
+            con.execute(
+                "UPDATE users SET status='active', approved_at=COALESCE(approved_at, ?) "
+                "WHERE id=? AND status='pending'", (utcnow(), user_id))
+            if bonus > 0:
+                self._ledger(con, user_id, bonus, "invite_redeem")
+            return {"code": got["code"], "credits_bonus": bonus}
 
     def list_invites(self) -> list[dict]:
         with self.connect() as con:
@@ -1438,6 +1618,7 @@ def _public_user(user: dict) -> dict:
     out["member_request"] = _member_request_state(user)
     # 只用社交登录的账号没有密码，前端要把“改密码”换成“设置密码”。
     out["has_password"] = has_usable_password(user.get("password_hash"))
+    out["email_verified"] = bool(user.get("email_verified_at"))
     return out
 
 
@@ -1452,7 +1633,9 @@ def _duplicate_email_message(user: dict | None) -> str:
         return "这个邮箱的账号已被停用，请联系管理员"
     if status == "pending":
         return ("这个邮箱已经注册过，目前还在等待管理员审核。"
-                "可以直接登录查看状态，或用邀请码立即激活")
+                "可以直接登录查看状态，或用兑换码立即激活")
+    if account_mail.enabled() and (user or {}).get("email_verified_at"):
+        return "这个邮箱已经注册过了，请直接登录，或在登录页找回密码。"
     return "这个邮箱已经注册过了，请直接登录；忘记密码请联系管理员重置"
 
 
@@ -1468,20 +1651,156 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             # 没配 client_id/secret 的 provider 不出现在列表里，前端就不画按钮。
             # 这样“接不接社交登录”只看 .env，不用改代码、不用发版。
             "oauth_providers": oauth_enabled_providers(),
+            "email_enabled": account_mail.enabled(),
         })
+
+    @bp.after_request
+    def private_auth_response(response):
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def mail_config():
+        if not account_mail.enabled():
+            return None
+        try:
+            return account_mail.configuration()
+        except (OSError, ValueError):
+            current_app.logger.error("Account email is enabled but its Resend configuration is incomplete")
+            return None
+
+    def mail_rate(kind, address):
+        return (_rate_allowed("account-mail:" + kind + ":" + client_ip(), limit=10, window=3600)
+                and _rate_allowed("account-mail:" + kind + ":" + _token_hash(address),
+                                  limit=3, window=3600))
+
+    def form_data():
+        data = request.get_json(silent=True)
+        return data if isinstance(data, dict) else {}
+
+    def unavailable():
+        return jsonify({"error": "邮箱服务暂不可用，请稍后再试"}), 503
+
+    @bp.post("/email/registration")
+    def start_email_registration():
+        config = mail_config()
+        if not config:
+            return unavailable()
+        data = form_data()
+        email = str(data.get("email") or "").strip().lower()
+        if len(email) > 254 or not EMAIL_ADDRESS.fullmatch(email):
+            return jsonify({"error": "请输入有效的邮箱地址"}), 400
+        if not mail_rate("register", email):
+            return jsonify({"error": "发送过于频繁，请稍后再试"}), 429
+        if turnstile_enabled() and not turnstile_verify(str(data.get("turnstile_token") or ""), client_ip()):
+            return jsonify({"error": "人机验证未通过，请重试"}), 400
+        def prepare_registration():
+            if not store.get_user_by_email(email):
+                return store.issue_email_token("register", email)
+            return None
+
+        if not account_mail.dispatch(config, "register", email, prepare=prepare_registration):
+            return unavailable()
+        return jsonify({"message": "如果该邮箱可以注册，我们会发送邮件。请打开邮件中的链接设置密码。"}), 202
+
+    @bp.post("/email/registration-details")
+    def email_registration_details():
+        if not account_mail.enabled():
+            return unavailable()
+        email = store.registration_email(str(form_data().get("token") or ""))
+        if not email:
+            return jsonify({"error": INVALID_EMAIL_LINK}), 400
+        return jsonify({"email": email})
+
+    @bp.get("/security")
+    @login_required
+    def security_settings():
+        return jsonify({"email_enabled": account_mail.enabled(),
+                        "providers": oauth_enabled_providers(),
+                        "linked": [row["provider"] for row in store.list_oauth_identities(g.user["id"])]})
+
+    @bp.post("/verify-email/send")
+    @login_required
+    @csrf_required
+    def send_email_verification():
+        config = mail_config()
+        if not config:
+            return unavailable()
+        user = g.user
+        if user["status"] == "blocked":
+            return jsonify({"error": "当前账号无法验证邮箱"}), 403
+        if user["email_verified_at"]:
+            return jsonify({"message": "邮箱已验证"})
+        if not mail_rate("verify", user["email"]):
+            return jsonify({"error": "发送过于频繁，请稍后再试"}), 429
+        token = store.issue_email_token("verify", user["email"], user["id"])
+        if not account_mail.dispatch(config, "verify", user["email"], token):
+            return unavailable()
+        return jsonify({"message": "验证邮件已提交发送，请打开邮件中的链接确认。"}), 202
+
+    @bp.post("/verify-email/confirm")
+    @login_required
+    @csrf_required
+    def verify_email():
+        if not account_mail.enabled():
+            return unavailable()
+        if not _rate_allowed("email-confirm:" + client_ip(), limit=20):
+            return jsonify({"error": "操作过于频繁，请稍后再试"}), 429
+        user = store.confirm_account_email(str(form_data().get("token") or ""), g.user["id"])
+        if not user:
+            return jsonify({"error": INVALID_EMAIL_LINK}), 400
+        store.audit(user, "auth.verify_email", user["uid"], "", client_ip())
+        return jsonify({"ok": True})
+
+    @bp.post("/forgot-password")
+    def forgot_password():
+        config = mail_config()
+        if not config:
+            return unavailable()
+        email = str(form_data().get("email") or "").strip().lower()
+
+        def prepare_reset():
+            user = store.get_user_by_email(email)
+            if (user and user["email_verified_at"] and user["status"] != "blocked"
+                    and has_usable_password(user["password_hash"])):
+                return store.issue_email_token("reset", email, user["id"])
+            return None
+
+        if len(email) <= 254 and EMAIL_ADDRESS.fullmatch(email) and mail_rate("reset", email):
+            account_mail.dispatch(config, "reset", email, prepare=prepare_reset)
+        return jsonify({"message": RECOVERY_NOTICE}), 202
+
+    @bp.post("/reset-password")
+    def reset_password():
+        config = mail_config()
+        if not config:
+            return unavailable()
+        if not _rate_allowed("email-reset:" + client_ip(), limit=10):
+            return jsonify({"error": "操作过于频繁，请稍后再试"}), 429
+        data = form_data()
+        user, problem = store.reset_password_by_email(
+            str(data.get("token") or ""), str(data.get("password") or ""))
+        if not user:
+            return jsonify({"error": problem or INVALID_EMAIL_LINK}), 400
+        store.audit(user, "auth.reset_password", user["uid"], "", client_ip())
+        account_mail.dispatch(config, "changed", user["email"])
+        return jsonify({"ok": True})
+
     @bp.post("/register")
     def register():
         ip = client_ip()
         if not _rate_allowed("register:" + ip, limit=5):
             return jsonify({"error": "注册过于频繁，请稍后再试"}), 429
-        data = request.get_json(silent=True) or {}
-        if turnstile_enabled() and not turnstile_verify(str(data.get("turnstile_token") or ""), ip):
+        data = form_data()
+        registration_token = str(data.get("registration_token") or "")
+        if not registration_token and turnstile_enabled() and not turnstile_verify(str(data.get("turnstile_token") or ""), ip):
             return jsonify({"error": "人机验证未通过，请重试"}), 400
         email = str(data.get("email") or "").strip().lower()
         password = str(data.get("password") or "")
         name = str(data.get("display_name") or "").strip()
-        if "@" not in email:
+        if len(email) > 254 or not EMAIL_ADDRESS.fullmatch(email):
             return jsonify({"error": "邮箱格式不正确"}), 400
+        if registration_token and store.registration_email(registration_token) != email:
+            return jsonify({"error": INVALID_EMAIL_LINK}), 400
         problem = password_problem(password, email, name)
         if problem:
             return jsonify({"error": problem}), 400
@@ -1491,34 +1810,31 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             # 用户看到的就是“失败但没有任何原因”。
             # 改成分状态说明：告诉他是哪个邮箱冲突、下一步该怎么做。
             return jsonify({"error": _duplicate_email_message(existing)}), 409
-        invited = store.consume_invite(str(data.get("invite_code") or ""))
         invite_code = str(data.get("invite_code") or "").strip()
         try:
-            user = store.create_user(email, password, name,
-                                     status="active" if invited else "pending")
+            user, bonus, invite_needs_verification = store.register_account(
+                email, password, name, invite_code, registration_token=registration_token)
         except ValueError as exc:
-            if invited:
-                store.release_invite(invite_code)
             return jsonify({"error": str(exc)}), 400
         except sqlite3.IntegrityError:
             # 并发注册同一邮箱：前面的预查通过了、插入时撞唯一索引。
             # 不接这个异常的话会 500，前端只会看到“注册失败”。
             # 码必须退回去，否则用户白烧一个邀请。
-            if invited:
-                store.release_invite(invite_code)
-            return jsonify({"error": _duplicate_email_message(
-                store.get_user_by_email(email))}), 409
+            duplicate = store.get_user_by_email(email)
+            if not duplicate:
+                raise
+            return jsonify({"error": _duplicate_email_message(duplicate)}), 409
         store.audit(user, "auth.register", str(user.get("uid") or ""),
                     "status=%s" % user.get("status"), ip)
-        # 邀请码带的额度走账本，不直接写 credits 字段 ——
+        # 兑换码带的额度走账本，不直接写 credits 字段 ——
         # 否则后台的积分明细里看不到这笔钱从哪来。
-        bonus = int((invited or {}).get("credits_bonus") or 0)
         if bonus > 0:
-            store.add_credits(user["id"], bonus, "invite_register")
-            user = store.get_user(user["id"])
             store.audit(user, "invite.redeem", str(user.get("uid") or ""),
                         "register +%d 积分" % bonus, ip)
-        return jsonify({"user": _public_user(user)}), 201
+        response = {"user": _public_user(user)}
+        if invite_needs_verification:
+            response["invite_requires_email_verification"] = True
+        return jsonify(response), 201
 
     @bp.post("/login")
     def login():
@@ -1548,7 +1864,11 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         if email:
             store.throttle_clear(email_key)
         _clear_rate("login:" + ip)
-        token, csrf = store.create_session(user["id"], ip, request.user_agent.string)
+        session = store.create_session(user["id"], ip, request.user_agent.string,
+                                       expected_password_hash=user["password_hash"])
+        if not session:
+            return jsonify({"error": "邮箱或密码错误"}), 401
+        token, csrf = session
         store.audit(user, "auth.login", str(user.get("uid") or ""),
                     (request.user_agent.string or "")[:120], ip)
         resp = jsonify({"user": _public_user(user), "csrf": csrf, "adult_unlocked": False})
@@ -1561,24 +1881,28 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
     @login_required
     @csrf_required
     def redeem_invite():
-        """登录后自助用邀请码：激活账号 + 领取邀请码额度。
+        """登录后自助用兑换码：激活账号 + 领取兑换码额度。
 
         GitHub 登录建出来的号是 pending，以前只能等管理员在后台点「通过」。
-        现在用户自己拿一个邀请码就能激活，不用等。
+        现在用户自己拿一个兑换码就能激活，不用等。
         """
         ip = client_ip()
-        # 邀请码是 12 字符随机串，暴力猜不现实；限流只是防止有人拿脚本刷。
+        # 兑换码是 12 字符随机串，暴力猜不现实；限流只是防止有人拿脚本刷。
         if not _rate_allowed("redeem:" + str(g.user["id"]), limit=10, window=600):
             return jsonify({"error": "尝试过于频繁，请稍后再试"}), 429
         data = request.get_json(silent=True) or {}
         code = str(data.get("code") or "").strip()
         if not code:
-            return jsonify({"error": "请输入邀请码"}), 400
-        got = store.redeem_invite(g.user["id"], code)
+            return jsonify({"error": "请输入兑换码"}), 400
+        try:
+            got = store.redeem_invite(g.user["id"], code)
+        except InviteEmailVerificationRequired:
+            return jsonify({"error": "领取兑换码赠送积分前请先验证邮箱。当前兑换码仍可使用。",
+                            "code": "email_unverified"}), 403
         if not got:
             store.audit(g.user, "invite.redeem_fail", str(g.user.get("uid") or ""),
                         "code=%s" % code[:20], ip)
-            return jsonify({"error": "邀请码无效、已用完或已过期"}), 400
+            return jsonify({"error": "兑换码无效、已用完或已过期"}), 400
         fresh = store.get_user(g.user["id"]) or g.user
         store.audit(fresh, "invite.redeem", str(fresh.get("uid") or ""),
                     "code=%s +%d 积分" % (got["code"][:20], got["credits_bonus"]), ip)
@@ -1737,15 +2061,7 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
 
     # ---- 社交登录 ----
 
-    @bp.get("/oauth/<provider>/start")
-    def oauth_start(provider):
-        ip = client_ip()
-        if not _rate_allowed("oauth:" + ip, limit=20):
-            return oauth_fail_redirect("too_many")
-        client = oauth_client(provider)
-        if not client:
-            return oauth_fail_redirect("not_configured")
-        state = store.new_oauth_state(provider)
+    def oauth_authorization(provider, client, state, *, binding=False):
         params = {
             "client_id": client["client_id"],
             "redirect_uri": oauth_redirect_uri(provider),
@@ -1758,13 +2074,48 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
         else:
             params["access_type"] = "online"
             params["prompt"] = "select_account"
-        resp = redirect(client["authorize"] + "?" + urllib.parse.urlencode(params))
+        url = client["authorize"] + "?" + urllib.parse.urlencode(params)
+        resp = jsonify({"url": url}) if binding else redirect(url)
         # state 同时写进 cookie：只存 DB 拦不住“把发起人自己的 callback 链接
         # 塞给受害者”的登录 CSRF，cookie 才能证明是这个浏览器发起的。
         resp.set_cookie(OAUTH_STATE_COOKIE, state, httponly=True, samesite="Lax",
                         secure=oauth_base_url().startswith("https://"),
                         max_age=600, path="/api/auth/oauth")
         return resp
+
+    @bp.get("/oauth/<provider>/start")
+    def oauth_start(provider):
+        if not _rate_allowed("oauth:" + client_ip(), limit=20):
+            return oauth_fail_redirect("too_many")
+        client = oauth_client(provider)
+        if not client:
+            return oauth_fail_redirect("not_configured")
+        return oauth_authorization(provider, client, store.new_oauth_state(provider))
+
+    @bp.post("/oauth/<provider>/bind")
+    @login_required
+    @csrf_required
+    def oauth_bind_start(provider):
+        client = oauth_client(provider)
+        if not client:
+            return jsonify({"error": "该第三方登录暂不可用"}), 404
+        user = g.user
+        if user["status"] == "blocked":
+            return jsonify({"error": "账号已停用"}), 403
+        if not _rate_allowed(f"oauth-bind:{user['id']}:{client_ip()}", limit=6):
+            return jsonify({"error": "操作过于频繁，请稍后再试"}), 429
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if has_usable_password(user["password_hash"]):
+            password = str(form_data().get("password") or "")
+            if not password or not check_password_hash(user["password_hash"], password):
+                return jsonify({"error": "请输入正确的当前密码"}), 403
+        else:
+            session = store._session_row(token)
+            cutoff = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
+            if not session or session["created_at"] < cutoff:
+                return jsonify({"error": "请重新登录后再绑定第三方账号"}), 403
+        state = store.new_oauth_state(provider, link_user_id=user["id"], session_token=token)
+        return oauth_authorization(provider, client, state, binding=True)
 
     @bp.get("/oauth/<provider>/callback")
     def oauth_callback(provider):
@@ -1774,51 +2125,59 @@ def create_auth_blueprint(store: UserStore) -> Blueprint:
             return oauth_fail_redirect("too_many")
         if not oauth_client(provider):
             return oauth_fail_redirect("not_configured")
-        if request.args.get("error"):
-            # 用户在 provider 页面上点了“取消”
-            return oauth_fail_redirect("denied")
         state = str(request.args.get("state") or "")
         cookie_state = str(request.cookies.get(OAUTH_STATE_COOKIE, ""))
         code = str(request.args.get("code") or "")
-        if (not code or not state or not cookie_state
-                or not secrets.compare_digest(state, cookie_state)):
+        if not state or not cookie_state or not secrets.compare_digest(state, cookie_state):
             return oauth_fail_redirect("state_mismatch")
-        if not store.consume_oauth_state(state, provider):
+        intent = store.take_oauth_state(state, provider)
+        if not intent:
             return oauth_fail_redirect("state_expired")
+        link_user_id = intent["link_user_id"]
+
+        def outcome(reason):
+            return redirect("/?oauth_bind=" + reason) if link_user_id else oauth_fail_redirect(reason)
+
+        if request.args.get("error"):
+            return outcome("denied")
+        if not code:
+            return outcome("state_mismatch")
+        session_token = request.cookies.get(SESSION_COOKIE, "")
+        if link_user_id and not secrets.compare_digest(_token_hash(session_token), intent["link_session_hash"] or ""):
+            return outcome("session_expired")
 
         try:
             profile = oauth_fetch_profile(provider, code, oauth_redirect_uri(provider))
         except Exception:  # noqa: BLE001
-            # 不把 provider 的原文带到前端：那段文本里可能带着 token
-            current_app.logger.warning("oauth %s profile fetch failed", provider, exc_info=True)
-            return oauth_fail_redirect("provider_error")
+            current_app.logger.warning("oauth %s profile fetch failed", provider)
+            return outcome("provider_error")
+
+        if link_user_id:
+            result = store.bind_oauth_session(provider, profile, link_user_id, session_token)
+            if result == "linked":
+                user = store.get_user(link_user_id)
+                if user:
+                    store.audit(user, "auth.oauth_bind", user["uid"], "provider=%s" % provider, ip)
+            response = outcome(result)
+            response.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/oauth")
+            return response
 
         identity = store.oauth_identity(provider, profile["subject"])
         user = store.get_user(int(identity["user_id"])) if identity else None
-        if identity and not user:
-            identity = None      # 绑定的账号已被删：当作没绑过，重新走下面流程
         if user is None:
-            existing = store.get_user_by_email(profile["email"])
-            if existing:
-                # provider 已验证过这个邮箱，才能信“邮箱相同就是同一个人”
-                store.link_oauth(provider, profile["subject"], existing["id"], profile["email"])
-                store.audit(existing, "auth.oauth_bind", str(existing.get("uid") or ""),
-                            "provider=%s" % provider, ip)
-                user = existing
-            else:
-                try:
-                    user = store.create_oauth_user(profile["email"], profile["name"],
-                                                   status="pending")
-                except ValueError:
-                    return oauth_fail_redirect("email_invalid")
-                store.link_oauth(provider, profile["subject"], user["id"], profile["email"])
+            if not EMAIL_ADDRESS.fullmatch(profile["email"]) or len(profile["email"]) > 254:
+                return oauth_fail_redirect("email_invalid")
+            user, created = store.register_oauth_identity(provider, profile)
+            if not user:
+                return oauth_fail_redirect("account_exists")
+            if created:
                 store.audit(user, "auth.oauth_register", str(user.get("uid") or ""),
                             "provider=%s status=pending" % provider, ip)
-        else:
-            store.link_oauth(provider, profile["subject"], user["id"], profile["email"])
 
         if user.get("status") == "blocked":
             return oauth_fail_redirect("blocked")
+        if not store.link_oauth(provider, profile["subject"], user["id"], profile["email"]):
+            return oauth_fail_redirect("account_exists")
 
         token, _csrf = store.create_session(user["id"], ip, request.user_agent.string)
         store.audit(user, "auth.oauth_login", str(user.get("uid") or ""),
@@ -1839,7 +2198,7 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
         """审计一条。目标写邮箱而不写内部数字 ID：日志要给人看。"""
         target = ""
         # 空字符串不能当 id：int("") 会抱 ValueError，直接把接口打成 500。
-        # 实测过：「生成邀请码」就是因为传了 "" 一直报错。
+        # 实测过：「生成兑换码」就是因为传了 "" 一直报错。
         if internal_id is not None and str(internal_id).strip() != "":
             try:
                 row = store.get_user(int(internal_id)) or {}
@@ -2059,7 +2418,7 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @admin_required
     @csrf_required
     def create_invite():
-        """生成邀请码。一码一用，所以不接受 uses_left。
+        """生成兑换码。一码一用，所以不接受 uses_left。
 
         想给多人用就生成多个码 —— 每个码独立计额度，叠加生效。
         """
@@ -2110,14 +2469,14 @@ def create_admin_blueprint(store: UserStore) -> Blueprint:
     @admin_required
     @csrf_required
     def update_invite(code):
-        """改已生成邀请码的额度/剩余次数。
+        """改已生成兑换码的额度/剩余次数。
 
         为什么需要：额度是后加的功能，之前生成的老码都是 0。
         重新生成会作废链接，所以得能就地改。
         """
         data = request.get_json(silent=True) or {}
         if not store.invite_exists(code):
-            return jsonify({"error": "邀请码不存在"}), 404
+            return jsonify({"error": "兑换码不存在"}), 404
         changes = []
         if "credits_bonus" in data:
             try:

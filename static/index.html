@@ -7,7 +7,7 @@
 <script>window.__earlyAuthPromise = fetch('api/auth/me', { cache: 'no-store' }).catch(() => null);</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGE2Y2ZmIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiNiMDZhYjMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjhmYzgiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHJ4PSIxMiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yMCA5LjVjLTYuNiAwLTExLjUgNC4zLTExLjUgOS44IDAgNC45IDMuNSA3LjcgNy4yIDcuNyAxLjUgMCAyLjQtLjggMi40LTIgMC0uNy0uMy0xLjItLjMtMS45IDAtMSAuOC0xLjggMi0xLjhoMi41YzQuNSAwIDguMi0yLjkgOC4yLTYuNyAwLTMuMS0zLjktNS4xLTEwLjUtNS4xeiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PGNpcmNsZSBjeD0iMTQuOCIgY3k9IjE0LjkiIHI9IjEuMiIgZmlsbD0iI2ZmZiIvPjxjaXJjbGUgY3g9IjE5LjkiIGN5PSIxMy4yIiByPSIxLjIiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIyNC42IiBjeT0iMTUuNSIgcj0iMS4yIiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTI5LjQgMjMuOGwuOSAyLjEgMi4xLjktMi4xLjktLjkgMi4xLS45LTIuMS0yLjEtLjkgMi4xLS45eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==">
 
-<link rel="stylesheet" href="/static/app.css?v=3b143d38f5">
+<link rel="stylesheet" href="/static/app.css?v=906c158843">
 </head>
 <body>
 <div class="app">
@@ -26,12 +26,17 @@
       <symbol id="studio-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.4"/><path d="m3 17 4-4 3 3 5-6 6 6"/></symbol>
       <symbol id="studio-sliders" viewBox="0 0 24 24"><path d="M3 7h9m4 0h5M3 17h5m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
       <symbol id="studio-upload" viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+      <symbol id="studio-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
       <symbol id="studio-cloud-upload" viewBox="0 0 24 24"><path d="M8 18H6a4.5 4.5 0 0 1-.5-9A6 6 0 0 1 17 8.2 5 5 0 0 1 18 18h-2m-4 2v-8m-3 3 3-3 3 3"/></symbol>
       <symbol id="studio-avatar" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20v-1a5.5 5.5 0 0 1 5.5-5.5h4a5.5 5.5 0 0 1 5.5 5.5v1z"/></symbol>
       <symbol id="studio-pose" viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="m5 9 4 2 3-2 3 2 4-2m-7 0v6m0 0-4 2-1 4m5-6 4 2 1 4"/></symbol>
       <symbol id="studio-book" viewBox="0 0 24 24"><path d="M12 6C9.5 4 5.5 4 3 5v13c3-1 6.6-.6 9 1 2.4-1.6 6-2 9-1V5c-2.5-1-6.5-1-9 1Zm0 0v13M6 9h3m-3 4h3m6-4h3m-3 4h3"/></symbol>
       <symbol id="studio-pencil" viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16ZM14 6l4 4"/></symbol>
       <symbol id="studio-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4 4"/></symbol>
+      <symbol id="studio-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></symbol>
+      <symbol id="studio-sort" viewBox="0 0 24 24"><path d="M7 20V4m-3 3 3-3 3 3m7-3v16m-3-3 3 3 3-3"/></symbol>
+      <symbol id="studio-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+      <symbol id="studio-select" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></symbol>
       <symbol id="studio-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
       <symbol id="studio-arrow-up" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></symbol>
       <symbol id="studio-undo" viewBox="0 0 24 24"><path d="m9 6-5 5 5 5M4 11h10a5 5 0 0 1 0 10"/></symbol>
@@ -83,14 +88,12 @@
       <p class="hint" id="auth-subtitle">登录后使用工作台</p>
       <label>邮箱<input id="auth-email" type="email" autocomplete="username" required></label>
       <label>密码<input id="auth-password" type="password" autocomplete="current-password" required></label>
-      <label id="auth-name-row" hidden>昵称<input id="auth-name" autocomplete="nickname"></label>
-      <label id="auth-invite-row" hidden>邀请码（可选）<input id="auth-invite" autocomplete="off"></label>
       <p class="auth-error" id="auth-error" role="alert"></p>
       <button type="submit" class="generate" id="auth-submit">登录</button>
-      <button type="button" class="mini" id="auth-switch">没有账号？注册</button>
+      <a href="/login">注册账号或找回密码</a>
     </form>
   </div>
-  <dialog id="change-password-dialog" aria-labelledby="chpwd-title">
+  <dialog class="account-dialog" id="change-password-dialog" aria-labelledby="chpwd-title">
     <form class="auth-card" id="chpwd-form">
       <div class="chpwd-head">
         <h2 id="chpwd-title">修改密码</h2>
@@ -108,7 +111,7 @@
       </div>
     </form>
   </dialog>
-  <dialog id="sessions-dialog" aria-labelledby="sd-title">
+  <dialog class="account-dialog" id="sessions-dialog" aria-labelledby="sd-title">
     <div class="auth-card">
       <div class="chpwd-head">
         <h2 id="sd-title">登录设备</h2>
@@ -122,7 +125,7 @@
       </div>
     </div>
   </dialog>
-  <dialog id="adult-ack-dialog" aria-labelledby="adult-ack-title" aria-describedby="adult-ack-body">
+  <dialog class="account-dialog" id="adult-ack-dialog" aria-labelledby="adult-ack-title" aria-describedby="adult-ack-body">
     <div class="auth-card">
       <div class="chpwd-head">
         <h2 id="adult-ack-title">无审查内容声明</h2>
@@ -139,22 +142,24 @@
       </div>
     </div>
   </dialog>
-  <dialog id="invite-redeem-dialog" aria-labelledby="invite-redeem-title">
+  <dialog class="account-dialog" id="invite-redeem-dialog" aria-labelledby="invite-redeem-title">
     <div class="auth-card">
       <div class="chpwd-head">
-        <h2 id="invite-redeem-title">输入邀请码</h2>
+        <h2 id="invite-redeem-title">输入兑换码</h2>
         <button type="button" class="pd-close" id="invite-redeem-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
       </div>
-      <p class="hint">邀请码会立即激活账号（如果还在待审核），并附带邀请码自带的积分。每个码只能用一次；多个码可以叠加积分。</p>
-      <label>邀请码<input id="invite-redeem-code" type="text" autocomplete="off" placeholder="粘贴管理员给你的邀请码" maxlength="64"></label>
+      <p class="hint">兑换码可以激活待审核账号。领取赠送积分前需验证邮箱，每个兑换码只能使用一次。</p>
+      <label>兑换码<input id="invite-redeem-code" type="text" autocomplete="off" placeholder="粘贴管理员给你的兑换码" maxlength="64"></label>
       <p class="auth-error" id="invite-redeem-error" role="alert"></p>
+      <button type="button" class="mini" id="invite-redeem-verify" hidden>发送验证邮件</button>
+      <p class="hint" id="invite-redeem-verify-status" role="status" hidden></p>
       <div class="chpwd-actions">
         <button type="button" class="mini" id="invite-redeem-cancel">取消</button>
-        <button type="button" class="generate" id="invite-redeem-confirm">激活</button>
+        <button type="button" class="generate" id="invite-redeem-confirm">兑换</button>
       </div>
     </div>
   </dialog>
-  <dialog id="delete-account-dialog" aria-labelledby="del-account-title">
+  <dialog class="account-dialog" id="delete-account-dialog" aria-labelledby="del-account-title">
     <div class="auth-card">
       <div class="chpwd-head">
         <h2 id="del-account-title">注销账号</h2>
@@ -171,28 +176,39 @@
     </div>
   </dialog>
   <main>
-    <!--
-      右上角状态条：GPU 灯 / 遮罩开关 / 获取会员 / 账号。
-      放在 main 里而不是 fixed 浮层：工作台右侧就是「最近生成」，浮动条会盖住缩略图。
-    -->
     <div class="studio-hud" id="studio-hud" data-gpu="checking">
-      <button type="button" class="hud-gpu" id="hud-gpu" title="正在检测后端 GPU 服务器" aria-live="polite">
-        <i class="hud-dot" aria-hidden="true"></i><span id="hud-gpu-text">检测中</span>
-      </button>
-      <button type="button" class="hud-btn" id="hud-mask" aria-pressed="false" title="为所有图片加上模糊遮罩">
-        <svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg><span>遮罩</span>
-      </button>
-      <button type="button" class="hud-btn hud-member" id="hud-member" hidden>
-        <svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg><span id="hud-member-text">获取会员</span>
-      </button>
-      <div class="account-box" id="account-box" hidden>
-        <div class="account-card" id="account-card">
-          <button type="button" class="account-profile-btn" id="account-profile-btn" title="个人设置">
-            <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
-            <span class="account-main"><b id="account-email"></b><span class="account-credits-pill" id="account-credits"></span></span>
-          </button>
-          <button type="button" class="account-logout" id="account-logout" title="退出登录" aria-label="退出登录"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg></button>
+      <div class="hud-groups">
+      <div class="hud-group">
+        <span class="hud-group-label"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>系统状态</span>
+        <div class="hud-gpu" id="hud-gpu" title="正在检测后端 GPU 服务器" role="status">
+          <i class="hud-dot" aria-hidden="true"></i><span id="hud-gpu-text">检测中</span>
         </div>
+      </div>
+      <div class="hud-group">
+        <span class="hud-group-label"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sliders"></use></svg>功能控制</span>
+        <button type="button" class="hud-btn switch" id="hud-mask" role="switch" aria-checked="false" title="开启模糊遮罩"><span>遮罩</span><i aria-hidden="true"></i></button>
+      </div>
+      <div class="hud-group" id="hud-balance" hidden>
+        <span class="hud-group-label"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>商业服务</span>
+        <div class="hud-balance"><span class="hud-balance-label">积分 <b id="account-credits"></b></span>
+        <button type="button" class="hud-nowpay" id="nowpay-open" aria-haspopup="dialog" aria-controls="nowpay-dialog" hidden>充值</button></div>
+      </div>
+      <div class="hud-group account-box" id="account-box" hidden>
+        <details class="account-menu" id="account-card">
+          <summary class="account-menu-trigger" aria-label="账户菜单">
+            <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
+            <span class="hud-account-copy"><span class="hud-account-title"><b id="hud-account-name"></b><span class="hud-vip" id="hud-vip" hidden>VIP</span></span>
+              <span class="hud-account-caption">个人中心</span></span>
+            <svg class="studio-icon account-chevron" aria-hidden="true"><use href="#studio-chevron-right"></use></svg>
+          </summary>
+          <div class="account-menu-panel">
+            <b id="account-email"></b>
+            <button type="button" id="account-profile-btn">个人设置</button>
+            <button type="button" id="hud-member" hidden><span id="hud-member-text">获取会员</span></button>
+            <button type="button" id="account-logout">退出登录</button>
+          </div>
+        </details>
+      </div>
       </div>
     </div>
     <!-- 创作工作台 -->
@@ -215,7 +231,7 @@
                 <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                 <strong>点击或拖拽图片到此处</strong>
                 <span id="edit-drop-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                <span id="edit-browse" class="edit-browse">浏览本地文件</span>
+                <span id="edit-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
               </button>
               <input id="edit-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
               <div id="edit-prev" class="material-preview" hidden></div>
@@ -270,7 +286,7 @@
                   <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                   <strong>点击或拖拽图片到此处</strong>
                   <span id="fs-identity-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                  <span id="fs-identity-browse" class="edit-browse">浏览本地文件</span>
+                  <span id="fs-identity-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
                 </button>
                 <input id="fs-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                 <div id="fs-identity-prev" class="material-preview" hidden></div>
@@ -296,7 +312,7 @@
                   <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                   <strong>点击或拖拽图片到此处</strong>
                   <span id="fs-target-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                  <span id="fs-target-browse" class="edit-browse">浏览本地文件</span>
+                  <span id="fs-target-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
                 </button>
                 <input id="fs-target" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                 <div id="fs-target-prev" class="material-preview" hidden></div>
@@ -327,7 +343,7 @@
                   <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                   <strong>点击或拖拽图片到此处</strong>
                   <span id="compose-identity-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                  <span id="compose-identity-browse" class="edit-browse">浏览本地文件</span>
+                  <span id="compose-identity-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
                 </button>
                 <input id="compose-id-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                 <div id="compose-identity-prev" class="material-preview" hidden></div>
@@ -355,7 +371,7 @@
                   <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                   <strong>点击或拖拽图片到此处</strong>
                   <span id="compose-pose-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                  <span id="compose-pose-browse" class="edit-browse">浏览本地文件</span>
+                  <span id="compose-pose-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
                 </button>
                 <input id="compose-pose-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                 <div id="compose-pose-prev" class="material-preview" hidden></div>
@@ -441,7 +457,7 @@
                   <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                   <strong>点击或拖拽图片到此处</strong>
                   <span id="i2v-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                  <span id="i2v-browse" class="edit-browse">浏览本地文件</span>
+                  <span id="i2v-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
                 </button>
                 <input id="i2v-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                 <div id="i2v-prev" class="material-preview" hidden></div>
@@ -462,7 +478,7 @@
                   <svg class="studio-icon" aria-hidden="true"><use href="#studio-cloud-upload"></use></svg>
                   <strong>点击或拖拽图片到此处</strong>
                   <span id="i2v-end-formats">支持 JPG、PNG、WEBP，也可按 Ctrl+V 粘贴</span>
-                  <span id="i2v-end-browse" class="edit-browse">浏览本地文件</span>
+                  <span id="i2v-end-browse" class="edit-browse"><svg class="studio-icon" aria-hidden="true"><use href="#studio-folder"></use></svg>浏览本地文件</span>
                 </button>
                 <input id="i2v-end-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                 <div id="i2v-end-prev" class="material-preview" hidden></div>
@@ -487,10 +503,10 @@
             <div class="prompt-head">
               <label id="prompt-label" for="prompt">提示词</label>
               <div class="prompt-head-actions">
-                <button type="button" id="prompt-reset" class="mini" title="恢复当前模式的默认提示词">重置</button>
-                <button type="button" id="prompt-copy" class="mini">复制</button>
-                <button type="button" id="prompt-clear" class="mini">清除</button>
-                <button type="button" id="prompt-lib-btn" class="mini" aria-haspopup="dialog" aria-controls="prompt-drawer">提示词库</button>
+                <button type="button" id="prompt-reset" class="mini" title="恢复当前模式的默认提示词"><svg class="studio-icon" aria-hidden="true"><use href="#studio-undo"></use></svg>重置</button>
+                <button type="button" id="prompt-copy" class="mini"><svg class="studio-icon" aria-hidden="true"><use href="#studio-copy"></use></svg>复制</button>
+                <button type="button" id="prompt-clear" class="mini"><svg class="studio-icon" aria-hidden="true"><use href="#studio-trash"></use></svg>清除</button>
+                <button type="button" id="prompt-lib-btn" class="mini" aria-haspopup="dialog" aria-controls="prompt-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-book"></use></svg>提示词库</button>
               </div>
             </div>
             <textarea id="prompt" placeholder="描述服装、场景、体型、光影、画面风格……"></textarea>
@@ -509,10 +525,10 @@
             <div class="prompt-head">
               <label for="fs-prompt">提示词</label>
               <div class="prompt-head-actions">
-                <button type="button" id="fs-prompt-reset" class="mini" title="恢复换脸默认提示词">重置</button>
-                <button type="button" id="fs-prompt-copy" class="mini">复制</button>
-                <button type="button" id="fs-prompt-clear" class="mini">清除</button>
-                <button type="button" id="fs-prompt-lib-btn" class="mini" aria-haspopup="dialog" aria-controls="prompt-drawer">提示词库</button>
+                <button type="button" id="fs-prompt-reset" class="mini" title="恢复换脸默认提示词"><svg class="studio-icon" aria-hidden="true"><use href="#studio-undo"></use></svg>重置</button>
+                <button type="button" id="fs-prompt-copy" class="mini"><svg class="studio-icon" aria-hidden="true"><use href="#studio-copy"></use></svg>复制</button>
+                <button type="button" id="fs-prompt-clear" class="mini"><svg class="studio-icon" aria-hidden="true"><use href="#studio-trash"></use></svg>清除</button>
+                <button type="button" id="fs-prompt-lib-btn" class="mini" aria-haspopup="dialog" aria-controls="prompt-drawer"><svg class="studio-icon" aria-hidden="true"><use href="#studio-book"></use></svg>提示词库</button>
               </div>
             </div>
             <textarea id="fs-prompt" rows="4" placeholder="默认使用服务端预设，可编辑"></textarea>
@@ -528,6 +544,7 @@
               <svg id="gen-start-icon" class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>
               <span class="gen-submit-spinner" id="gen-submit-spinner" aria-hidden="true" hidden></span>
               <span id="gen-button-label">开始生成</span>
+              <span id="gen-credit-quote" class="gen-credit-chip" aria-live="polite"></span>
             </button>
             <p id="gen-submit-status" class="hint" role="status"></p>
           </div>
@@ -561,8 +578,7 @@
             </div>
             <div class="video-duration-setting">
               <label for="i2v-duration">单段时长（秒）</label>
-              <input id="i2v-duration" type="number" min="1" max="5" step="0.1" value="3" required aria-describedby="i2v-duration-note">
-              <span class="hint" id="i2v-duration-note" aria-live="polite"></span>
+              <input id="i2v-duration" type="number" min="1" max="5" step="0.1" value="3" required>
             </div>
           </div>
           <details id="adv-panel">
@@ -687,7 +703,15 @@
           <div class="stage-wrap">
             <div class="result-stage" id="stage"></div>
             <template id="stage-idle">
-              <div class="ph"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><strong>等待生成</strong><span>生成完成后，图片或视频将在这里展示</span></div>
+              <div class="ph result-idle">
+                <div class="result-idle-art" aria-hidden="true">
+                  <span class="result-idle-platform"></span>
+                  <span class="result-idle-picture"><svg class="studio-icon"><use href="#studio-image"></use></svg></span>
+                  <svg class="studio-icon result-idle-stars"><use href="#studio-sparkles"></use></svg>
+                </div>
+                <strong>等待生成</strong>
+                <span>生成完成后，结果会显示在这里</span>
+              </div>
             </template>
             <div id="gen-progress" class="genbar" hidden>
               <div class="genbar-track"><i></i></div>
@@ -726,9 +750,9 @@
     </section>
 
     <!-- 头像库 -->
-    <section class="view" id="view-avatars" hidden>
+    <section class="view material-catalog" id="view-avatars" hidden>
       <div class="library-catalog-head">
-        <h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>头像库</h1>
+        <div class="library-title-group"><h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>头像库</h1><span class="library-total" id="avatar-total" aria-live="polite"></span></div>
         <button type="button" id="avatar-upload" class="pd-add">＋ 上传头像</button>
         <input id="avatar-upload-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
       </div>
@@ -737,19 +761,23 @@
           <svg class="studio-icon" aria-hidden="true"><use href="#studio-search"></use></svg>
           <input id="avatar-search" type="search" aria-label="搜索头像" placeholder="搜索发型、发色或编号" autocomplete="off">
         </label>
-        <div class="pd-categories" id="avatar-tabs" role="group" aria-label="头像分类"></div>
-        <div class="library-catalog-selects">
-          <select id="avatar-hairstyle" aria-label="筛选发型"><option value="">全部发型</option></select>
+        <div class="catalog-group-row avatar-filter-groups">
+          <div class="catalog-filter-group"><span class="facet-label">素材分类</span><div class="pd-categories" id="avatar-tabs" role="group" aria-label="头像分类"></div></div>
+          <div class="avatar-hair-filters">
+            <label class="catalog-filter-group">发型<select id="avatar-hairstyle" aria-label="筛选发型"><option value="">全部发型</option></select></label>
+            <label class="catalog-filter-group">头发长度<select id="avatar-hair-length" aria-label="筛选头发长度"><option value="">全部长度</option></select></label>
+          </div>
         </div>
+        <div class="catalog-filter-group library-scope-group"><span class="facet-label">素材范围</span></div>
       </div>
             <div class="grid" id="avatar-grid"></div>
       <div class="pager" id="avatar-pager"></div>
     </section>
 
     <!-- 姿势库 -->
-    <section class="view" id="view-poses" hidden>
+    <section class="view material-catalog" id="view-poses" hidden>
       <div class="library-catalog-head">
-        <h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-pose"></use></svg>姿势库</h1>
+        <div class="library-title-group"><h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-pose"></use></svg>姿势库</h1><span class="library-total" id="pose-total" aria-live="polite"></span></div>
         <button type="button" id="pose-upload" class="pd-add">＋ 上传姿势</button>
         <input id="pose-upload-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
       </div>
@@ -762,10 +790,11 @@
           <svg class="studio-icon" aria-hidden="true"><use href="#studio-search"></use></svg>
           <input id="pose-search" type="search" aria-label="搜索姿势" placeholder="搜索姿势名称、编号、分类或人数" autocomplete="off">
         </label>
+        <div class="pose-filter-row">
         <div class="pd-categories" id="pose-tabs" role="group" aria-label="姿势分类和人数"></div>
         <div class="library-catalog-selects">
           <select id="pose-repo" aria-label="姿势分组" hidden></select>
-          <select id="pose-view" aria-label="筛选视角">
+          <select id="pose-view" aria-label="筛选视角" hidden>
             <option value="">全部视角</option>
             <option>正面</option>
             <option>俯视</option>
@@ -773,15 +802,25 @@
             <option>侧面</option>
             <option>斜侧</option>
           </select>
+          <div class="pd-categories" id="pose-view-buttons" role="group" aria-label="筛选视角">
+            <span class="pose-tab-group">视角</span>
+            <button type="button" data-view="" aria-pressed="true">全部视角</button>
+            <button type="button" data-view="正面" aria-pressed="false">正面</button>
+            <button type="button" data-view="俯视" aria-pressed="false">俯视</button>
+            <button type="button" data-view="仰视" aria-pressed="false">仰视</button>
+            <button type="button" data-view="侧面" aria-pressed="false">侧面</button>
+            <button type="button" data-view="斜侧" aria-pressed="false">斜侧</button>
+          </div>
+        </div>
         </div>
       </div>
             <div class="grid" id="pose-grid"></div>
       <div class="pager" id="pose-pager"></div>
     </section>
 
-    <section class="view" id="view-costumes" hidden>
+    <section class="view material-catalog" id="view-costumes" hidden>
       <div class="library-catalog-head">
-        <h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg>服装库</h1>
+        <div class="library-title-group"><h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg>服装库</h1><span class="library-total" id="costume-total" aria-live="polite"></span></div>
         <div class="outfit-head-actions">
           <button type="button" id="costume-create-outfit" class="pd-add outfit-primary">＋ 创建套装</button>
           <button type="button" id="costume-upload" class="pd-add">＋ 上传服装</button>
@@ -798,6 +837,12 @@
             <button type="button" data-costume-kind="style" aria-pressed="false">套装（风格）</button>
           </div>
         <div class="pd-categories" id="costume-tabs" role="group" aria-label="服装分类"></div>
+        <div class="costume-facets" id="costume-facets">
+          <div class="costume-color-filter"><span class="facet-label">颜色</span><div id="costume-colors" role="group" aria-label="服装颜色"></div></div>
+          <label class="costume-facet">风格<select id="costume-style" aria-label="筛选服装风格"></select></label>
+          <label class="costume-facet">材质<select id="costume-material" aria-label="筛选服装材质"></select></label>
+          <label class="costume-facet">季节<select id="costume-season" aria-label="筛选服装季节"></select></label>
+        </div>
       </div>
                         <div class="grid" id="costume-grid"></div>
     </section>
@@ -865,9 +910,9 @@
     </dialog>
 
     <!-- 提示词库 -->
-    <section class="view" id="view-prompts" hidden>
+    <section class="view material-catalog" id="view-prompts" hidden>
       <div class="library-catalog-head">
-        <h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-book"></use></svg>提示词库</h1>
+        <div class="library-title-group"><h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-book"></use></svg>提示词库</h1><span class="library-total" id="prompt-total" aria-live="polite"></span></div>
         <button type="button" id="prompt-new" class="pd-add" aria-haspopup="dialog">＋ 新增提示词</button>
       </div>
       <div class="library-catalog-filter">
@@ -875,7 +920,10 @@
           <svg class="studio-icon" aria-hidden="true"><use href="#studio-search"></use></svg>
           <input id="prompt-search" type="search" placeholder="搜索名称、分类或关键词" aria-label="搜索提示词" autocomplete="off">
         </label>
-        <div class="pd-categories" id="prompt-tabs" role="group" aria-label="提示词分类"></div>
+        <div class="catalog-group-row prompt-filter-groups">
+          <div class="catalog-filter-group"><span class="facet-label">内容分类</span><div class="pd-categories" id="prompt-tabs" role="group" aria-label="提示词分类"></div></div>
+          <div class="catalog-filter-group library-scope-group"><span class="facet-label">素材范围</span></div>
+        </div>
       </div>
             <div class="pd-grid" id="prompt-grid"></div>
     </section>
@@ -887,18 +935,75 @@
 
     <!-- 历史 -->
     <section class="view" id="view-history" hidden>
-      <h1>历史</h1>
-      <div class="sub">最近的生成结果 · 点击缩略图查看</div>
-      <div id="history-media-options" class="seg" role="group" aria-label="历史结果类型">
-        <button type="button" data-history-media="images" class="on" aria-pressed="true" aria-controls="history-image-section">图片</button>
-        <button type="button" data-history-media="videos" aria-pressed="false" aria-controls="history-video-section">视频</button>
+      <h1><svg class="studio-icon" aria-hidden="true"><use href="#studio-clock"></use></svg>生成记录</h1>
+      <div class="history-metrics" id="history-metrics" role="group" aria-label="作品概览">
+        <button type="button" class="history-metric" data-history-mode="all" aria-pressed="true" aria-controls="history-image-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><span class="history-metric-copy"><b id="history-total">—</b><span class="history-metric-label">全部作品</span></span></button>
+        <button type="button" class="history-metric" data-history-mode="edit" aria-pressed="false" aria-controls="history-image-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shirt"></use></svg><span class="history-metric-copy"><b data-history-total-mode="edit">—</b><span class="history-metric-label">智能换衣</span></span></button>
+        <button type="button" class="history-metric" data-history-mode="faceswap" aria-pressed="false" aria-controls="history-image-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-face"></use></svg><span class="history-metric-copy"><b data-history-total-mode="faceswap">—</b><span class="history-metric-label">智能换脸</span></span></button>
+        <button type="button" class="history-metric" data-history-mode="smart_pose" aria-pressed="false" aria-controls="history-image-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pose"></use></svg><span class="history-metric-copy"><b data-history-total-mode="smart_pose">—</b><span class="history-metric-label">智能姿势</span></span></button>
+        <button type="button" class="history-metric" data-history-mode="compose" aria-pressed="false" aria-controls="history-image-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg><span class="history-metric-copy"><b data-history-total-mode="compose">—</b><span class="history-metric-label">自由组合</span></span></button>
+        <button type="button" class="history-metric" data-history-mode="i2v" aria-pressed="false" aria-controls="history-video-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-video"></use></svg><span class="history-metric-copy"><b data-history-total-mode="i2v">—</b><span class="history-metric-label">图生视频</span></span></button>
       </div>
-      <div class="hint" id="history-stats" style="margin-bottom:10px"></div>
-      <div class="filters"><div id="history-mode-buttons"></div></div>
-      <div class="filters">
-        <div id="history-prompt-buttons"></div>
-        <span class="hint" id="history-count"></span>
+      <section class="history-stats" id="history-performance" aria-labelledby="history-performance-heading" hidden>
+        <div class="history-stats-header" id="history-performance-heading">
+          <strong><svg class="studio-icon" aria-hidden="true"><use href="#studio-chart"></use></svg>生成性能统计</strong>
+          <span id="history-stats-scope"></span>
+        </div>
+        <div class="history-stats-groups">
+          <div class="history-stats-group"><b>生图</b><span id="history-image-stats"></span></div>
+          <div class="history-stats-group"><b>图生视频</b><span id="history-video-stats"></span></div>
+        </div>
+      </section>
+      <div class="history-filter-card">
+        <div class="history-tools">
+          <div id="history-media-options" role="group" aria-label="作品类型">
+            <button type="button" data-history-media="images" class="on" aria-pressed="true" aria-controls="history-image-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg>图片 <b id="history-image-total">0</b></button>
+            <button type="button" data-history-media="videos" aria-pressed="false" aria-controls="history-video-section"><svg class="studio-icon" aria-hidden="true"><use href="#studio-video"></use></svg>视频 <b id="history-video-total">0</b></button>
+          </div>
+          <div class="history-controls">
+            <label class="history-search"><svg class="studio-icon" aria-hidden="true"><use href="#studio-search"></use></svg><input id="history-search" type="search" aria-label="搜索作品" placeholder="搜索作品（标题、标签、ID…）" autocomplete="off"></label>
+            <div class="history-dropdown">
+              <button type="button" class="history-dropdown-trigger" id="history-time-filter" data-value="all" aria-haspopup="menu" aria-expanded="false" aria-controls="history-time-options"><svg class="studio-icon" aria-hidden="true"><use href="#studio-calendar"></use></svg><span>全部时间</span><svg class="studio-icon history-chevron" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></button>
+              <div class="history-dropdown-menu" id="history-time-options" role="menu" aria-label="生成时间" hidden>
+                <button type="button" role="menuitemradio" tabindex="-1" aria-checked="true" data-value="all">全部时间</button>
+                <button type="button" role="menuitemradio" tabindex="-1" aria-checked="false" data-value="today">今天</button>
+                <button type="button" role="menuitemradio" tabindex="-1" aria-checked="false" data-value="7">最近 7 天</button>
+                <button type="button" role="menuitemradio" tabindex="-1" aria-checked="false" data-value="30">最近 30 天</button>
+              </div>
+            </div>
+            <div class="history-dropdown">
+              <button type="button" class="history-dropdown-trigger" id="history-sort" data-value="newest" aria-haspopup="menu" aria-expanded="false" aria-controls="history-sort-options"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sort"></use></svg><span>最新生成</span><svg class="studio-icon history-chevron" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></button>
+              <div class="history-dropdown-menu" id="history-sort-options" role="menu" aria-label="排序" hidden>
+                <button type="button" role="menuitemradio" tabindex="-1" aria-checked="true" data-value="newest">最新生成</button>
+                <button type="button" role="menuitemradio" tabindex="-1" aria-checked="false" data-value="oldest">最早生成</button>
+              </div>
+            </div>
+            <div class="history-layouts" role="group" aria-label="作品布局">
+              <button type="button" data-history-layout="grid" aria-pressed="true" aria-label="网格视图" title="网格视图"><svg class="studio-icon" aria-hidden="true"><use href="#studio-grid"></use></svg></button>
+              <button type="button" data-history-layout="list" aria-pressed="false" aria-label="列表视图" title="列表视图"><svg class="studio-icon" aria-hidden="true"><use href="#studio-queue"></use></svg></button>
+              <button type="button" data-history-layout="compact" aria-pressed="false" aria-label="紧凑视图" title="紧凑视图"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></button>
+            </div>
+            <button type="button" class="mini" id="history-batch" aria-pressed="false" aria-controls="history-batch-bar"><svg class="studio-icon" aria-hidden="true"><use href="#studio-select"></use></svg><span>批量管理</span></button>
+          </div>
+        </div>
+        <div class="history-filter-row">
+          <strong id="history-tag-label">作品标签</strong>
+          <div id="history-prompt-buttons" role="group" aria-labelledby="history-tag-label">
+            <div id="history-main-tags"></div>
+            <button type="button" class="history-more-tags" id="history-more-tags" aria-expanded="false" aria-controls="history-extra-tags" hidden><span>更多标签</span><svg class="studio-icon history-chevron" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></button>
+            <div id="history-extra-tags" hidden></div>
+          </div>
+        </div>
+        <div class="history-batch-bar" id="history-batch-bar" hidden>
+          <div class="history-batch-status"><svg class="studio-icon" aria-hidden="true"><use href="#studio-select"></use></svg><span id="history-selection-count" role="status"></span></div>
+          <div class="history-batch-actions" role="group" aria-label="批量操作">
+            <button type="button" class="mini" id="history-select-page" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-check"></use></svg>全选本页</button>
+            <button type="button" class="mini" id="history-clear-page" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg>取消全选</button>
+            <button type="button" class="mini" id="history-delete-selected" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-trash"></use></svg>删除选中</button>
+          </div>
+        </div>
       </div>
+      <p class="sr-only" id="history-count" role="status"></p>
       <div id="history-image-section">
         <div class="grid history-grid" id="history-images"></div>
         <div class="pager" id="history-images-pager"></div>
@@ -921,7 +1026,7 @@
       <h1>管理后台</h1>
       <p class="sub">用户审核、额度和管理</p>
       <section class="card">
-        <div class="admin-head"><h2>邀请码</h2><button type="button" class="mini" id="admin-invite-create">生成邀请码</button></div>
+        <div class="admin-head"><h2>兑换码</h2><button type="button" class="mini" id="admin-invite-create">生成兑换码</button></div>
         <div id="admin-invites" class="admin-list"></div>
       </section>
       <section class="card" style="margin-top:16px">
@@ -944,49 +1049,53 @@
         <span class="profile-hero-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-settings"></use></svg></span>
         <div><h1>个人设置</h1><p>管理账户信息、生成偏好与使用情况</p></div>
       </div>
-      <!-- 非会员横幅：整页最先看到的一块，会员自动消失 -->
-      <div class="member-banner" id="profile-member-banner" hidden>
-        <span class="member-banner-icon"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg></span>
-        <div class="member-banner-text">
-          <b>开通会员，解锁去水印与无审查内容</b>
-          <span id="profile-member-apply-text">申请会发送给管理员，通过后可自行开启这两项</span>
-        </div>
-        <button type="button" class="generate" id="profile-member-apply">申请开通</button>
-      </div>
       <div class="settings-top">
-        <section class="card profile-card">
-          <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>账户资料</h2>
-          <div class="profile-main">
+        <section class="card profile-card"><h2 class="profile-card-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>账户资料</h2>
+          <div class="profile-main profile-overview">
             <div class="profile-avatar-wrap">
               <div class="profile-avatar" id="profile-avatar">未</div>
               <button type="button" class="profile-avatar-edit" id="profile-avatar-pick" title="更换头像" aria-label="更换头像"><svg class="studio-icon" aria-hidden="true"><use href="#studio-upload"></use></svg></button>
               <input id="profile-avatar-file" type="file" accept="image/*" hidden>
             </div>
+            <div class="profile-overview-info">
+              <div class="profile-overview-heading"><h2 id="profile-overview-name">账户资料</h2><span id="profile-overview-role" hidden></span></div>
+              <span id="profile-overview-email" class="hint"></span>
+              <p class="profile-overview-balance"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>当前积分 <b id="profile-overview-credits">—</b></p>
+              <div class="profile-summary"><span class="hint" id="profile-status">当前未登录</span><span class="hint" id="profile-user-id" hidden></span></div>
+            </div>
+            <button type="button" class="mini credit-primary" data-credit-buy disabled>充值</button>
+          </div>
+          <div class="profile-shortcuts">
+            <button type="button" class="mini" id="profile-edit" aria-expanded="false" aria-controls="profile-fields"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg>编辑资料</button>
+            <button type="button" class="mini" id="profile-password-shortcut" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</button>
+            <button type="button" class="mini" id="profile-bind-shortcut" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-copy"></use></svg>绑定账号</button>
+          </div>
+          <div class="profile-edit-panel" id="profile-fields" hidden>
             <div class="profile-fields">
               <label class="profile-field"><span>用户名</span><input id="profile-username" value="本机用户" readonly></label>
               <label class="profile-field"><span>邮箱</span><input id="profile-email" placeholder="未绑定" readonly></label>
               <label class="profile-field"><span>昵称</span><input id="profile-nickname" placeholder="给自己起个名字" maxlength="40"></label>
             </div>
-          </div>
           <div class="profile-actions">
-            <span class="hint" id="profile-status">当前未登录，资料只保存在本机浏览器</span>
             <button type="button" id="profile-login" class="mini">登录 / 注册</button>
             <button type="button" id="profile-save" class="generate profile-save-btn">保存资料</button>
           </div>
+          </div>
         </section>
         <section class="card usage-card">
-          <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-chart"></use></svg>使用概览</h2>
+          <div class="usage-heading"><h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-chart"></use></svg>使用概览</h2><span>本月统计</span></div>
           <div class="usage-list">
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg></span><span class="usage-name">图片生成</span><span class="usage-bar"><i id="usage-images-bar"></i></span><b id="usage-images">—</b><span class="hint">本月</span></div>
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-video"></use></svg></span><span class="usage-name">视频生成</span><span class="usage-bar"><i id="usage-videos-bar"></i></span><b id="usage-videos">—</b><span class="hint">本月</span></div>
-            <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></span><span class="usage-name">素材库</span><span class="usage-bar"><i id="usage-materials-bar"></i></span><b id="usage-materials">—</b><span class="hint">头像/姿势/服装</span></div>
+            <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></span><span class="usage-name">素材库</span><span class="usage-bar"><i id="usage-materials-bar"></i></span><b id="usage-materials">—</b><span class="hint">项</span></div>
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-book"></use></svg></span><span class="usage-name">提示词</span><span class="usage-bar"><i id="usage-prompts-bar"></i></span><b id="usage-prompts">—</b><span class="hint">条</span></div>
             <div class="usage-row"><span class="usage-ico"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sliders"></use></svg></span><span class="usage-name">存储空间</span><span class="usage-bar"><i id="usage-storage-bar"></i></span><b id="usage-storage">—</b><span class="hint" id="usage-storage-limit"></span></div>
           </div>
-          <div class="hint" style="margin-top:12px">统计来自生成记录和素材库，登录后可跨设备同步。</div>
+          
         </section>
       </div>
-      <section class="card pref-card">
+      <section class="card pref-card profile-preferences">
+        <div class="profile-preferences-fields">
         <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>生成偏好</h2>
         <div class="pref-grid">
           <label class="pref-item"><span>默认图片比例</span><select id="pref-ratio">
@@ -999,44 +1108,65 @@
           </select></label>
           <label class="pref-item"><span>默认生成数量</span><select id="pref-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
           <label class="pref-item"><span>默认视频分辨率</span><select id="pref-video-size"><option value="448p">448p</option><option value="544p">544p</option></select></label>
-          <div class="pref-item"><span>默认开启遮罩</span><button type="button" class="switch" id="pref-nsfw" role="switch" aria-checked="false"><i></i><em id="pref-nsfw-state">关</em></button></div>
         </div>
+        </div>
+        <section class="pref-member-content" aria-labelledby="profile-member-title">
+          <h3 id="profile-member-title">会员权益</h3>
+          <div class="pref-grid">
+            <div class="pref-item">
+              <span id="profile-adult-label">无审查内容</span>
+              <button type="button" class="switch" id="profile-adult" role="switch" aria-labelledby="profile-adult-label" aria-describedby="profile-member-hint" aria-checked="false" disabled>
+                <i aria-hidden="true"></i><em id="profile-adult-text" aria-hidden="true">关</em>
+              </button>
+            </div>
+          </div>
+          <p class="hint" id="profile-member-hint" hidden></p>
+          <div class="pref-member-apply" id="profile-member-banner" hidden>
+            <span class="hint" id="profile-member-apply-text"></span>
+            <button type="button" class="mini" id="profile-member-apply">申请开通</button>
+          </div>
+        </section>
       </section>
-      <section class="card pref-card">
-        <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>会员权益</h2>
-        <button type="button" class="settings-link" id="profile-watermark" disabled>
-          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg>去除水印</span>
-          <em><span id="profile-watermark-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
-        </button>
-        <button type="button" class="settings-link" id="profile-adult" disabled>
-          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>无审查内容</span>
-          <em><span id="profile-adult-text">登录后可见</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
-        </button>
-        <div class="hint" style="margin-top:10px" id="profile-member-hint">这两项属于会员权益，需要管理员开通。</div>
-      </section>
-      <section class="card pref-card">
-        <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>邀请码</h2>
-        <button type="button" class="settings-link" id="profile-invite" disabled>
-          <span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-check"></use></svg>输入邀请码</span>
-          <em><span id="profile-invite-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em>
-        </button>
-        <div class="hint" style="margin-top:10px" id="profile-invite-hint">邀请码可免审核激活账号，并附带积分。</div>
+      <section class="card pref-card profile-redeem">
+        <div class="profile-redeem-heading">
+          <span class="profile-gift" aria-hidden="true"><svg class="studio-icon" viewBox="0 0 24 24"><path d="M3 8h18v4H3zM5 12v8h14v-8M12 8v12m0-12H8a2.4 2.4 0 1 1 2.2-3.3L12 8Zm0 0h4a2.4 2.4 0 1 0-2.2-3.3L12 8Z"/></svg></span>
+          <div><h2>兑换码</h2><p class="hint" id="profile-invite-hint">兑换码可激活账号。领取赠送积分前需验证邮箱。</p></div>
+        </div>
+        <form id="profile-invite-form" class="profile-redeem-form">
+          <input id="profile-invite-code" aria-label="兑换码" placeholder="请输入兑换码" autocomplete="off" required disabled>
+          <button type="submit" class="mini credit-primary" id="profile-invite" disabled><span id="profile-invite-text">立即兑换</span></button>
+          <p class="hint" id="profile-invite-status" role="status"></p>
+        </form>
       </section>
       <div class="settings-bottom">
-        <section class="card">
+        <section class="card" id="profile-security-card" tabindex="-1">
           <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>账户安全</h2>
+          <button type="button" class="settings-link" id="profile-verify-email" hidden>
+            <span class="settings-link-main">邮箱验证</span><em id="profile-verify-email-state">发送验证邮件</em>
+          </button>
+          <button type="button" class="settings-link" id="profile-bind-github" data-bind-provider="github" hidden>
+            <span class="settings-link-main">GitHub</span><em>绑定</em>
+          </button>
+          <button type="button" class="settings-link" id="profile-bind-google" data-bind-provider="google" hidden>
+            <span class="settings-link-main">Google</span><em>绑定</em>
+          </button>
+          <p class="hint" id="profile-security-status" role="status" hidden></p>
           <button type="button" class="settings-link" id="profile-change-password" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-lock"></use></svg>修改密码</span><em><span id="profile-password-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link" id="profile-sessions" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-shield"></use></svg>登录设备</span><em><span id="profile-sessions-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link danger" id="profile-delete-account" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg>注销账号</span><em><span id="profile-delete-text">登录后可用</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
           <button type="button" class="settings-link" id="profile-logout" disabled><span class="settings-link-main"><svg class="studio-icon" aria-hidden="true"><use href="#studio-logout"></use></svg>退出登录</span><em><span id="profile-logout-text">未登录</span> <svg class="studio-icon" aria-hidden="true"><use href="#studio-chevron-right"></use></svg></em></button>
         </section>
-        <section class="card">
-          <h2><svg class="studio-icon" aria-hidden="true"><use href="#studio-avatar"></use></svg>账户状态</h2>
-          <div class="profile-account">
-            <div><span class="hint">登录状态</span><b id="profile-login-state">未登录</b></div>
-            <div><span class="hint">用户 ID</span><b id="profile-user-id">—</b></div>
+        <section class="card credit-center" aria-labelledby="credit-center-title">
+          <h2 id="credit-center-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>积分中心</h2>
+          <div class="credit-center-balance">
+            <div><span id="profile-credits-label">可用积分</span><output aria-labelledby="profile-credits-label"><strong id="profile-credits">—</strong> 积分</output></div>
+            <span class="credit-center-coin" aria-hidden="true"><svg class="studio-icon"><use href="#studio-sparkles"></use></svg></span>
           </div>
-          <div class="hint" style="margin-top:10px" id="profile-account-hint">当前未登录，请先登录账号。</div>
+          <div class="credit-center-actions">
+            <button type="button" id="profile-credit-buy" class="mini credit-primary" data-credit-buy disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-plus"></use></svg>充值积分</button>
+            <button type="button" class="mini" data-credit-history="recharge" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-queue"></use></svg>充值记录</button>
+            <button type="button" class="mini" data-credit-history="all" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-chart"></use></svg>积分明细</button>
+          </div>
         </section>
       </div>
       <div id="legacy-platform-settings" hidden>
@@ -1074,8 +1204,13 @@
   <header class="lb-header">
     <div class="lb-header-title"><svg class="studio-icon" aria-hidden="true"><use href="#studio-image"></use></svg><span>作品详情</span><span class="lb-badge" id="lb-mode-badge" hidden></span></div>
     <div class="lb-header-actions">
-      <button type="button" id="lb-compare" hidden aria-pressed="false" aria-label="对比原图" title="对比原图"><svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg></button>
-      <button type="button" id="lb-watermark" hidden aria-pressed="false" aria-label="隐藏水印" title="隐藏水印"><svg class="studio-icon" aria-hidden="true"><use href="#studio-mask"></use></svg></button>
+      <button type="button" class="switch" id="lb-compare" role="switch" aria-checked="false" title="开启原图对比" hidden>
+        <span>对比原图</span><i aria-hidden="true"></i>
+      </button>
+      <button type="button" class="switch" id="lb-watermark" role="switch" aria-checked="true" title="关闭水印" hidden>
+        <span>水印</span><i aria-hidden="true"></i>
+      </button>
+      <button type="button" id="lb-favorite" aria-label="收藏" aria-pressed="false" title="收藏" hidden><svg class="studio-icon" aria-hidden="true"><use href="#studio-heart"></use></svg></button>
       <button type="button" id="lb-download" title="下载"><svg class="studio-icon" aria-hidden="true"><use href="#studio-download"></use></svg></button>
       <button type="button" id="lb-close" title="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
     </div>
@@ -1344,6 +1479,7 @@
       <div id="smart-costume-info">
         <h4>服装提示词</h4>
         <p class="pd-body" id="smart-costume-prompt"></p>
+        <dl class="costume-attributes" id="costume-attributes-summary" aria-label="服装属性"></dl>
         <div id="smart-costume-outfit-info" hidden>
           <h4>搭配信息</h4>
           <p class="pd-body" id="smart-costume-outfit-notes"></p>
@@ -1359,12 +1495,26 @@
           <p id="smart-costume-edit-status" class="hint" role="status"></p>
         </fieldset>
       </form>
+      <form class="pd-editor" id="costume-attributes-form" aria-labelledby="costume-attributes-title" hidden>
+        <h3 id="costume-attributes-title">编辑服装标注</h3>
+        <fieldset>
+          <div class="costume-attribute-fields">
+            <label>颜色<input id="costume-attribute-color" maxlength="160" placeholder="如 白色、蓝色"></label>
+            <label>风格<input id="costume-attribute-style" maxlength="160" placeholder="如 通勤、休闲"></label>
+            <label>材质<input id="costume-attribute-material" maxlength="160" placeholder="如 牛仔、针织"></label>
+            <label>季节<input id="costume-attribute-season" maxlength="160" placeholder="如 春季、秋季"></label>
+          </div>
+          <p id="costume-attributes-status" role="status"></p>
+          <div class="pd-action-row costume-attribute-actions"><button type="button" class="mini" id="costume-attributes-cancel">取消</button><button type="submit" class="generate">保存标注</button></div>
+        </fieldset>
+      </form>
       </div>
   </div>
   <footer class="pd-footer" id="smart-costume-detail-actions">
     <div class="pd-action-row">
       <button type="button" class="mini" id="smart-costume-edit"><svg class="studio-icon" aria-hidden="true"><use href="#studio-pencil"></use></svg><span id="smart-costume-edit-label">编辑</span></button>
       <button type="button" class="mini" id="smart-costume-edit-outfit" hidden>编辑搭配</button>
+      <button type="button" class="mini" id="costume-attributes-edit" hidden>编辑标注</button>
       <button type="button" class="generate" id="smart-costume-apply"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg><span id="smart-costume-apply-label">应用服装</span></button>
     </div>
   </footer>
@@ -1519,17 +1669,76 @@
   <footer class="quick-manager-foot"><button type="button" id="quick-add-btn" class="pd-add">＋ 添加快捷描述</button></footer>
 </dialog>
 <div id="recent-modal" class="modal" hidden>
-  <div class="box">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="recent-modal-title">
+    <div class="recent-modal-head">
       <h3 id="recent-modal-title">最近生成</h3>
-      <button id="recent-modal-close" class="mini">关闭</button>
+      <button type="button" id="recent-modal-close" class="mini" aria-label="关闭最近生成"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button>
     </div>
     <div id="recent-modal-grid"></div>
   </div>
 </div>
 <div id="quick-menu" role="group" aria-label="快捷提示操作" hidden></div>
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status"></div>
 
-<script src="/static/app.js?v=139e60d2a5"></script>
+<dialog class="nowpay-dialog" id="nowpay-dialog" aria-labelledby="nowpay-title">
+  <header>
+    <h2 id="nowpay-title-wrap"><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg><span id="nowpay-title">ArtCat 积分充值</span></h2>
+    <form method="dialog"><button class="mini nowpay-close" aria-label="关闭"><svg class="studio-icon" aria-hidden="true"><use href="#studio-close"></use></svg></button></form>
+  </header>
+  <p class="hint" id="nowpay-desc-count" hidden>每生成 1 张图片使用 1 次。次数仅用于图片任务。</p>
+  <div class="nowpay-balance-card">
+    <div class="nowpay-balance-summary">
+      <svg class="studio-icon" aria-hidden="true"><use href="#studio-layers"></use></svg>
+      <div><div id="nowpay-balance-label">可用积分</div><output id="nowpay-balance" aria-labelledby="nowpay-balance-label"><strong id="nowpay-balance-value">—</strong> <span id="nowpay-balance-unit">积分</span></output><p class="hint" id="nowpay-balance-note" hidden></p></div>
+    </div>
+    <div class="nowpay-rates" id="nowpay-rates" aria-labelledby="nowpay-rates-title">
+      <div id="nowpay-rates-title">生成扣费</div>
+      <dl>
+        <dt>极速模式</dt><dd><b data-credit-rate="turbo"></b> 积分／张</dd>
+        <dt>快速模式</dt><dd><b data-credit-rate="fast"></b> 积分／张</dd>
+        <dt>加强模式</dt><dd><b data-credit-rate="enhanced"></b> 积分／张</dd>
+        <dt>图生视频</dt><dd><b data-credit-rate="videoSecond"></b> 积分／秒</dd>
+      </dl>
+    </div>
+  </div>
+  <label class="nowpay-legacy-option" id="nowpay-controls" hidden><input type="checkbox" id="nowpay-use"> <span id="nowpay-use-label">生图优先使用旧余额</span></label>
+  <fieldset class="nowpay-packages" id="nowpay-packages" disabled>
+    <legend>选择购买档位</legend>
+    <div id="nowpay-options" class="nowpay-options"></div>
+  </fieldset>
+  <div class="nowpay-purchase-actions">
+    <button type="button" id="nowpay-buy" disabled><svg class="studio-icon" aria-hidden="true"><use href="#studio-sparkles"></use></svg>立即购买</button>
+    <button type="button" id="nowpay-refresh" class="mini">刷新余额和档位</button>
+  </div>
+  <button type="button" class="mini" id="nowpay-verify-email" hidden>发送验证邮件</button>
+  <div id="nowpay-checkout" hidden>
+    <img id="nowpay-qr" width="164" height="164" referrerpolicy="no-referrer" alt="支付宝付款二维码">
+    <p id="nowpay-scan-label" hidden>支付宝扫码付款</p>
+    <a id="nowpay-app-link" rel="noreferrer" hidden>打开支付宝付款</a>
+    <p class="hint" id="nowpay-expiry"></p>
+  </div>
+  <p class="hint" id="nowpay-status" role="status"></p>
+</dialog>
+<dialog class="nowpay-dialog credit-history-dialog" id="credit-history-dialog" aria-labelledby="credit-history-title">
+  <header><h2 id="credit-history-title">积分明细</h2><form method="dialog"><button class="mini">关闭</button></form></header>
+  <p id="credit-history-status" class="hint" role="status"></p>
+  <ul id="credit-history-list"></ul>
+  <button type="button" id="credit-history-more" class="mini" hidden>加载更多</button>
+</dialog>
+<dialog class="nowpay-dialog" id="oauth-bind-dialog" aria-labelledby="oauth-bind-title">
+  <header>
+    <h2 id="oauth-bind-title">绑定第三方账号</h2>
+    <button type="button" class="mini" id="oauth-bind-close">关闭</button>
+  </header>
+  <form id="oauth-bind-form">
+    <p class="hint">请选择使用相同邮箱的第三方账号。</p>
+    <label id="oauth-bind-password-field">当前密码
+      <input type="password" id="oauth-bind-password" autocomplete="current-password">
+    </label>
+    <p id="oauth-bind-status" class="hint" role="status"></p>
+    <button type="submit" class="mini" id="oauth-bind-submit">继续授权</button>
+  </form>
+</dialog>
+<script src="/static/app.js?v=5a2f0ce3a2"></script>
 </body>
 </html>
