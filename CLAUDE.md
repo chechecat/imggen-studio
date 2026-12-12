@@ -10,7 +10,7 @@
 
 - 公开仓库：`https://github.com/chechecat/imggen-studio`（账号 `chechecat`）
 - GitHub Pages 静态预览：`https://chechecat.github.io/imggen-studio/`
-- 生产部署：**artcat.uk（RackNerd VPS，198.44.32.106）**，`/srv/imggen`，用户 `imggen`，gunicorn，`127.0.0.1:18700`，Cloudflare 前置；SSH 私钥 `~/.ssh/racknerd_ed25519`
+- 生产部署：**artcat.uk（RackNerd VPS）**，`/srv/imggen`，用户 `imggen`，gunicorn，`127.0.0.1:18700`，Cloudflare 前置；SSH/路径细节见本地交接文档
 - GPU：AutoDL RTX 4090D 24GB，ComfyUI 8188；MiniMax 隔离 ComfyUI 8189
 
 ## 关键文件
