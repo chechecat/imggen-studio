@@ -1960,8 +1960,15 @@ function addLibraryCardActions(card, kind, key, actions) {
   card.append(scope, heart, row);
 }
 
-document.addEventListener('click', event => {
-  document.querySelectorAll('.library-card-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });
+function closeCardMenusExcept(target) {
+  document.querySelectorAll('.library-card-menu[open], .history-tile-menu[open]').forEach(menu => {
+    if (!target || !menu.contains(target)) menu.open = false;
+  });
+}
+document.addEventListener('pointerdown', event => closeCardMenusExcept(event.target), true);
+document.addEventListener('click', event => closeCardMenusExcept(event.target), true);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeCardMenusExcept(null);
 });
 
 for (const [kind, view] of Object.entries({ avatar: 'avatars', pose: 'poses', costume: 'costumes', prompt: 'prompts' })) {
@@ -7769,7 +7776,13 @@ function historyTile(row, navList, navIndex) {
     syncSelected();
     updateHistoryBatch();
   };
-  const menu = tile.querySelector('details');
+  const menu = tile.querySelector('.history-tile-menu');
+  menu.addEventListener('toggle', () => {
+    if (!menu.open) return;
+    document.querySelectorAll('.history-tile-menu[open]').forEach(other => {
+      if (other !== menu) other.open = false;
+    });
+  });
   tile.querySelector('[data-meta]').onclick = () => { menu.open = false; open(); };
   tile.querySelector('[data-delete]').onclick = async () => {
     menu.open = false;

@@ -34,3 +34,12 @@ def test_all_four_libraries_apply_jump_to_workbench():
     assert "async function applyCostumeSelection(" in js
     # Prompts apply directly via loadPrompt(p) -> applyLoadedPrompt -> showView('workbench')
     assert "apply: () => loadPrompt(p)," in js
+
+
+def test_history_tile_menu_closes_on_outside_click_and_escape():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+
+    assert ".history-tile-menu[open]" in js
+    assert "function closeCardMenusExcept(target)" in js
+    assert "menu.addEventListener('toggle'" in js
+    assert "event.key === 'Escape'" in js
